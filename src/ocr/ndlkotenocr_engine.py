@@ -12,9 +12,9 @@ ndlocr-lite(일반)와의 차이:
 한글은 학습 데이터에 포함되지 않아 인식 불가.
 국한문(한자+한글 혼용) 문헌에서는 한글 부분이 깨진다.
 
-기본 모델 (lite): ~74MB, 자동 다운로드.
+기본 모델 (lite): 약 79MB, 자동 다운로드.
   - RTMDet-S: rtmdet-s-1280x1280.onnx (~38MB)
-  - PARSeq tiny: parseq-ndl-32x384-tiny-10.onnx (~37MB)
+  - PARSeq tiny: parseq-ndl-32x384-tiny-10.onnx (~40MB, 1.4.0에서 교체)
 
 정확도 한계:
   lite 모델은 용량 대비 실용적이지만, 일부 행에서 □(U+25A1) 오인식,
@@ -96,12 +96,12 @@ class NdlkotenOcrEngine(BaseOcrEngine):
 
     제한:
       - 한문(CJK 한자)/일본어 고전적만 지원. 한글 인식 불가.
-      - 모델 파일(~74MB)이 필요. 첫 사용 시 자동 다운로드.
+      - 모델 파일(약 79MB)이 필요. 첫 사용 시 자동 다운로드.
       - RTMDet 모델이 실제로 다중 클래스를 구분하는지는 모델 의존적.
     """
 
     engine_id = "ndlkotenocr"
-    display_name = "NDL古典籍OCR-Lite 1.3.1 (고전적 전용·오프라인)"
+    display_name = "NDL古典籍OCR-Lite 1.4.3 (고전적 전용·오프라인)"
     requires_network = False
     supports_page_level = True
     supports_layout_detection = True
@@ -403,7 +403,7 @@ class NdlkotenOcrEngine(BaseOcrEngine):
 
         info["device"] = ort_device()
         info["model_source"] = (
-            "ndl-lab/ndlkotenocr-lite 1.3.1 — RTMDet-s 1280 (레이아웃) + PARSeq-tiny 32x384 (인식)"
+            "ndl-lab/ndlkotenocr-lite 1.4.3 — RTMDet-s 1280 (레이아웃) + PARSeq-tiny 32x384 (인식)"
         )
         if self._unavailable_reason:
             info["unavailable_reason"] = self._unavailable_reason
@@ -416,7 +416,7 @@ class NdlkotenOcrEngine(BaseOcrEngine):
 
         모델 파일이 없으면 자동 다운로드를 시도한다.
         RTMDet는 ndlkotenocr 패키지에서,
-        PARSeq는 ndlocr 패키지의 클래스를 공유하되 ndlkotenocr 모델/config를 사용.
+        PARSeq도 ndlkotenocr 패키지의 것(원본 1.4.3 그대로)을 쓴다.
         """
         # 두 모델이 모두 초기화되었으면 재로딩 불필요
         if self._rtmdet is not None and self._parseq is not None:
@@ -428,7 +428,7 @@ class NdlkotenOcrEngine(BaseOcrEngine):
         if model_dir is None:
             raise OcrEngineUnavailableError(
                 "NDL古典籍OCR-Lite 모델 파일을 찾을 수 없고, 다운로드에도 실패했습니다. "
-                "수동 다운로드: https://github.com/ndl-lab/ndlkotenocr-lite/tree/1.3.1/src/model"
+                "수동 다운로드: https://github.com/ndl-lab/ndlkotenocr-lite/tree/1.4.3/src/model"
             )
 
         config_dir = get_config_dir()
@@ -437,10 +437,36 @@ class NdlkotenOcrEngine(BaseOcrEngine):
 
         from yaml import safe_load
 
+        from .ndlkotenocr import PARSEQ_MODEL, RTMDET_MODEL
+
+        # PARSeq는 ndlkotenocr-lite 자신의 parseq.py를 쓴다. ndlocr-lite 2.0.0의 parseq.py는
+        # 전처리가 다르다(cv2 리사이즈·회전 조건 h>w*0.8) — 섞으면 인식이 달라진다.
+        from .ndlkotenocr.parseq import PARSEQ as _UpstreamParseq
         from .ndlkotenocr.rtmdet import RTMDet
 
-        # PARSeq 클래스는 ndlocr 패키지에서 공유 (동일한 아키텍처)
-        from .ndlocr.parseq import PARSEQ
+        class PARSEQ(_UpstreamParseq):
+            """원본 PARSEQ에서 세션 만드는 자리만 덮는다.
+
+            왜: 원본(1.4.3)은 providers를 ['CPU', 'CUDA'] 순서로 준다. onnxruntime은 앞의 것을
+            먼저 쓰므로 device="cuda"를 줘도 **CPU로 돈다**. 벤더링 파일은 원본 그대로 두고
+            (다음 판으로 올릴 때 diff가 깨끗해야 한다) 여기서 순서만 바로잡는다.
+            전처리·후처리는 건드리지 않는다.
+            """
+
+            def create_session(self) -> None:
+                import onnxruntime
+
+                providers = ["CPUExecutionProvider"]
+                if self.device.casefold() == "cuda":
+                    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                self.session = onnxruntime.InferenceSession(self.model_path, providers=providers)
+                self.model_inputs = self.session.get_inputs()
+                self.input_names = [i.name for i in self.model_inputs]
+                self.input_shape = self.model_inputs[0].shape
+                self.model_output = self.session.get_outputs()
+                self.output_names = [o.name for o in self.model_output]
+                self.input_height, self.input_width = self.input_shape[2:]
+
         from .ort_device import ort_device
 
         # RTMDet 레이아웃/행 탐지기 (ndlkotenocr 전용 모델)
@@ -448,7 +474,7 @@ class NdlkotenOcrEngine(BaseOcrEngine):
         # 이전에 0.25를 사용했으나 저품질 탐지가 포함되어 결과 품질 저하.
         if self._rtmdet is None:
             self._rtmdet = RTMDet(
-                model_path=str(model_dir / "rtmdet-s-1280x1280.onnx"),
+                model_path=str(model_dir / RTMDET_MODEL),
                 class_mapping_path=str(config_dir / "ndl.yaml"),
                 score_threshold=0.3,
                 conf_threshold=0.3,
@@ -457,11 +483,16 @@ class NdlkotenOcrEngine(BaseOcrEngine):
             )
 
         # PARSeq 문자 인식기 (단일 모델 — 캐스케이드 없음)
-        # ndlkotenocr 전용 문자셋(config/NDLmoji.yaml) 사용
-        # ★ bgr_input=False: ndlkotenocr 모델은 RGB로 학습됨 ★
-        # ndlocr 모델은 BGR로 학습되어 기본값(True)을 사용하지만,
-        # ndlkotenocr의 PARSeq 모델은 RGB 입력을 기대한다.
-        # BGR로 넣으면 빨강↔파랑 채널이 뒤바뀌어 인식 품질이 크게 저하됨.
+        # ndlkotenocr 전용 문자셋(config/NDLmoji.yaml) 사용.
+        #
+        # ★ 입력 채널은 BGR이다 (1.4.0부터) ★
+        # 1.3.1의 모델은 RGB로 학습돼 있어 이 자리에 bgr_input=False를 두었다(D-041).
+        # 원본이 1.4.0에서 모델을 다시 내면서(같은 파일명, 다른 내용) parseq.py에
+        # `resized = resized[:,:,::-1]` 한 줄을 더했다 — 새 모델은 BGR을 기대한다.
+        # 그래서 채널 처리를 이쪽 인자로 들지 않고 **그 판의 원본 parseq.py를 그대로** 쓴다
+        # (src/ocr/ndlkotenocr/parseq.py). 모델 파일과 전처리가 한 판으로 묶여야 하기 때문이다:
+        # 옛 모델 + 새 전처리, 새 모델 + 옛 전처리 모두 예외 없이 《조용히 틀린 글자》를 낸다.
+        # 옛 모델 파일은 크기가 달라 ensure_models()가 다시 받는다.
         if self._parseq is None:
             char_config = config_dir / "NDLmoji.yaml"
             with open(char_config, encoding="utf-8") as f:
@@ -469,9 +500,8 @@ class NdlkotenOcrEngine(BaseOcrEngine):
             charlist = list(charobj["model"]["charset_train"])
 
             self._parseq = PARSEQ(
-                model_path=str(model_dir / "parseq-ndl-32x384-tiny-10.onnx"),
+                model_path=str(model_dir / PARSEQ_MODEL),
                 charlist=charlist,
-                bgr_input=False,  # ndlkotenocr = RGB 입력
                 device=ort_device(),
             )
 

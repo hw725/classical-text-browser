@@ -207,6 +207,8 @@ target-version = "py310"
 line-length = 100
 extend-exclude = [
     "src/ocr/ndlocr",
+    # 원본 1.4.3 그대로 둔다(D-150) — 같은 폴더의 rtmdet.py 는 이쪽에서 손본 파일이라 린트 대상이다.
+    "src/ocr/ndlkotenocr/parseq.py",
 ]
 
 [tool.ruff.lint]

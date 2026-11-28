@@ -147,6 +147,8 @@ ctb ocr "논문.pdf" --execute
 > ([ndlocr-lite](https://github.com/ndl-lab/ndlocr-lite) ·
 > [ndlkotenocr-lite](https://github.com/ndl-lab/ndlkotenocr-lite) ·
 > [ndlkotenocr_cli](https://github.com/ndl-lab/ndlkotenocr_cli)).
+> NDLOCR-Lite는 2.0.0, 古典籍 Lite는 1.4.3의 모델을 씁니다. NDLOCR-Lite 2.0.0의 레이아웃 모델은
+> DINOv3를 증류한 것이라 [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md)도 따릅니다.
 >
 > Python은 3.10~3.12를 씁니다(paddlepaddle 휠이 3.13까지 나와 있지 않습니다).
 

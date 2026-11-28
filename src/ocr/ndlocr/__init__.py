@@ -1,19 +1,27 @@
 """NDLOCR-Lite 벤더링 패키지.
 
-원본: https://github.com/ndl-lab/ndlocr-lite
+원본: https://github.com/ndl-lab/ndlocr-lite (태그 2.0.0, 2026-11-24)
 라이선스: CC BY 4.0 (National Diet Library, Japan)
+  - 레이아웃 모델(DEIMv2)의 백본이 DINOv3를 증류한 것이라 DINOv3 License도 따른다
+    (원본 README·LICENCE_DEPENDENCEIES).
 
 이 패키지는 ndlocr-lite의 핵심 소스를 벤더링한 것이다.
-ONNX 모델 파일(~147MB)은 첫 사용 시 GitHub에서 자동 다운로드된다.
+  - deim.py·parseq.py·ndl_parser.py·tcy_wrapper.py·character_inclusion.py·tablecenternet.py와
+    config/ 는 2.0.0 원본 그대로다(줄바꿈만 LF). 고칠 일이 생기면 이 파일들이 아니라
+    감싸는 쪽(src/ocr/ndlocr_engine.py)을 고친다 — 다음 판으로 올릴 때 diff가 깨끗해야 한다.
+ONNX 모델 파일(인식 4개 약 150MB, 표 구조 1개 약 27MB)은 첫 사용 시 자동으로 받는다.
 
 지원 언어: 한문(CJK 한자), 일본어. 한글은 인식 불가.
 """
 
 from __future__ import annotations
+
 import logging
 import os
 from pathlib import Path
 from typing import Optional
+
+from .. import model_fetch
 
 logger = logging.getLogger(__name__)
 
@@ -22,22 +30,39 @@ logger = logging.getLogger(__name__)
 # 모델 캐시 디렉토리
 _DEFAULT_MODEL_DIR = Path.home() / ".cache" / "classical-text-browser" / "ndlocr-models"
 
-# GitHub 원본 저장소에서 모델 다운로드 (raw URL)
-# 원본 저장소의 **태그**에 고정한다. master를 가리키던 때 원본이 v1.2.0(2026-04-21)에서
-# PARSeq 모델 셋을 통째로 바꿨다(16px → 24px 입력, r8data-202604 학습본, 파일명 변경).
-# 그 뒤로 아래 MODEL_FILES 중 셋이 404가 나 새 설치에서 자동 다운로드가 실패했다.
-# 이 파일명들은 1.1.3 태그의 것이다. 새 모델로 올리려면 MODEL_FILES와 이 태그를
-# 함께 바꾸고 실제 이미지로 인식 결과를 확인해야 한다 — 글자 사전(charset)이 다를 수 있다.
-MODEL_VERSION = "1.1.3"
+# 모델은 원본 저장소의 **태그**에 고정한다. master를 가리키던 때 원본이 v1.2.0에서
+# PARSeq 모델 셋을 통째로 바꿔(파일명 변경) 새 설치의 자동 다운로드가 404로 죽었다.
+# 판을 올릴 때는 MODEL_VERSION·MODELS(파일명·SHA-256·크기)를 함께 바꾸고
+# 실제 이미지로 인식 결과를 확인한다.
+MODEL_VERSION = "2.0.0"
 _GITHUB_RAW_BASE = f"https://raw.githubusercontent.com/ndl-lab/ndlocr-lite/{MODEL_VERSION}/src/model/"
+# 원본이 공식 배포처로 적은 주소(원본 src/model_download.py). 판 번호가 주소에 들어 있다(v2).
+_NDL_DIST_BASE = "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/"
+# 받는 순서: 태그 고정 GitHub raw → NDL 배포처. 어느 쪽에서 받든 SHA-256이 같아야 쓴다.
+MODEL_BASE_URLS = (_GITHUB_RAW_BASE, _NDL_DIST_BASE)
 
-# 필요한 ONNX 모델 파일 목록
-MODEL_FILES = [
-    "deim-s-1024x1024.onnx",
-    "parseq-ndl-16x256-30-tiny-192epoch-tegaki3.onnx",
-    "parseq-ndl-16x384-50-tiny-146epoch-tegaki2.onnx",
-    "parseq-ndl-16x768-100-tiny-165epoch-tegaki2.onnx",
-]
+# 모델 파일명 (엔진이 이 이름으로 연다)
+DEIM_MODEL = "deim-s-1024x1024-261124.onnx"  # 이름은 1024지만 입력은 800×800이다
+PARSEQ30_MODEL = "parseq-ndl-24x256-30-tiny-499epoch-261124.onnx"
+PARSEQ50_MODEL = "parseq-ndl-24x384-50-tiny-278epoch-261124.onnx"
+PARSEQ100_MODEL = "parseq-ndl-24x768-100-tiny-153epoch-261124.onnx"
+TABLE_MODEL = "tablecenternet_s_800_v3.onnx"
+
+# 인식에 꼭 필요한 모델: 파일명 → (SHA-256, 바이트 크기).
+# SHA-256은 원본 src/model_download.py가 공표한 값이다.
+MODELS: dict[str, tuple[str, int]] = {
+    DEIM_MODEL: ("f9a41c8453dd687f370bee199fd6d47ecf583cc14f1d839a0b416db39b356e8c", 40280965),
+    PARSEQ30_MODEL: ("063ec5b3201bce79d56c3ad73b5726cf76ec6a82f42e11a89466ae683755296c", 36738502),
+    PARSEQ50_MODEL: ("d3dd9e7733aeff5c9f50687c7da6e8d01915a0bf07cfbefe1d9ac58241c61471", 37808553),
+    PARSEQ100_MODEL: ("06462b0dbd5b0b8508545c8c3d485cf20dbf4ffa652fe145e69c9e7457080602", 42588187),
+}
+# 표 구조 추정을 켰을 때만 받는 모델(쪽에 표가 처음 나올 때).
+TABLE_MODELS: dict[str, tuple[str, int]] = {
+    TABLE_MODEL: ("fc26e20e0ece97be0d03b495481c33a3982f268966920297061b8c90215cdefa", 28483157),
+}
+
+# 옛 코드·시험이 읽던 이름(파일명 목록).
+MODEL_FILES = list(MODELS)
 
 
 def get_model_dir() -> Path:
@@ -54,72 +79,36 @@ def get_model_dir() -> Path:
 
 
 def models_available() -> bool:
-    """모든 ONNX 모델 파일이 존재하는지 확인한다."""
-    model_dir = get_model_dir()
-    return all((model_dir / fname).exists() for fname in MODEL_FILES)
+    """인식 모델 넷이 모두 제 크기로 있는지 확인한다(옛 판 파일은 이름이 달라 세지 않는다)."""
+    return model_fetch.models_ok(get_model_dir(), MODELS)
 
 
 def ensure_models(auto_download: bool = True) -> Optional[Path]:
-    """모델 파일을 확인하고, 없으면 다운로드한다.
+    """인식 모델을 확인하고, 없으면 받는다.
 
-    입력:
-      auto_download: True이면 모델이 없을 때 자동 다운로드 시도.
-
-    출력:
-      모델 디렉토리 경로 (성공 시), None (실패 시)
+    입력: auto_download — True이면 없을 때 자동으로 받는다.
+    출력: 모델 디렉토리 경로(성공), None(실패).
     """
-    model_dir = get_model_dir()
+    return model_fetch.ensure_models(
+        get_model_dir(), MODELS, MODEL_BASE_URLS, "NDLOCR-Lite", auto_download=auto_download
+    )
 
-    if models_available():
-        return model_dir
 
-    if not auto_download:
-        logger.warning(
-            f"NDLOCR-Lite 모델 파일이 없습니다: {model_dir}\n"
-            f"설치 방법: 환경변수 NDLOCR_MODEL_PATH를 설정하거나, "
-            f"자동 다운로드를 허용하세요."
-        )
-        return None
+def table_model_available() -> bool:
+    """표 구조 모델이 제 크기로 있는지 확인한다."""
+    return model_fetch.models_ok(get_model_dir(), TABLE_MODELS)
 
-    # 자동 다운로드 시도
-    logger.info(f"NDLOCR-Lite 모델 다운로드 시작 → {model_dir}")
-    model_dir.mkdir(parents=True, exist_ok=True)
 
-    try:
-        import httpx
-    except ImportError:
-        logger.error("httpx가 설치되지 않아 모델 다운로드 불가")
-        return None
-
-    all_ok = True
-    for fname in MODEL_FILES:
-        target = model_dir / fname
-        if target.exists():
-            logger.info(f"  이미 존재: {fname}")
-            continue
-
-        url = _GITHUB_RAW_BASE + fname
-        logger.info(f"  다운로드 중: {fname} ({url})")
-        try:
-            with httpx.stream("GET", url, follow_redirects=True, timeout=300.0) as resp:
-                resp.raise_for_status()
-                with open(target, "wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=8192):
-                        f.write(chunk)
-            logger.info(f"  완료: {fname} ({target.stat().st_size / 1024 / 1024:.1f} MB)")
-        except Exception as e:
-            logger.error(f"  다운로드 실패: {fname} — {e}")
-            # 불완전한 파일 삭제
-            if target.exists():
-                target.unlink()
-            all_ok = False
-
-    if all_ok:
-        logger.info("NDLOCR-Lite 모델 다운로드 완료")
-        return model_dir
-    else:
-        logger.error("일부 모델 다운로드 실패. 수동 다운로드 필요.")
-        return None
+def ensure_table_model(auto_download: bool = True) -> Optional[Path]:
+    """표 구조 모델 파일의 경로를 돌려준다. 없으면 받는다(실패하면 None)."""
+    model_dir = model_fetch.ensure_models(
+        get_model_dir(),
+        TABLE_MODELS,
+        MODEL_BASE_URLS,
+        "NDLOCR-Lite 표 구조",
+        auto_download=auto_download,
+    )
+    return None if model_dir is None else model_dir / TABLE_MODEL
 
 
 def get_config_dir() -> Path:
