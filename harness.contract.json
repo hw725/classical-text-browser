@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-7908d7b0",
-    "ts": "2026-11-11T17:10:40",
+    "request": "A-8609a1c5",
+    "ts": "2026-11-29T08:23:06",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "82b380ae3fc84c494d248d52b297081a6beec58e3a4c62db5de7be04076b0e45",
@@ -665,10 +665,11 @@
       "tests/test_ocr_image_utils.py": "b7a411ade56b673088d94172dae906939f480f7775028f7082daa4dd9e89ad01",
       "tests/test_ocr_integration.py": "4415d3e1908cdfecc15e0a90250fd62675c1a21566ffb3df490bda8a3095b791",
       "tests/test_ocr_kotenocr_contract.py": "d809c43e71ff3fa4268c27eccf535f9f76ca022d102bae4b031d255e9742461a",
+      "tests/test_ocr_ndlocr_contract.py": "2691eda7df24971cef20a06f98d080980357882d1a3cbf14e3d7cb75f1644bfd",
       "tests/test_ocr_paddle.py": "6772d84d3c01f02176c51c69f7d578290df6982bc032f02872a88a83c069e4e6",
       "tests/test_ocr_pipeline.py": "289d366b021cde0ec5d680bc329bdf967876e9d73bb2d9af20bbbefc3720b38e",
       "tests/test_ocr_prompt.py": "637a40b70acb06af1559225ccf534582486275a84e2c1a88655cbab6ede225cd",
-      "tests/test_ocr_registry.py": "75b9d4eba8638da1c431743462cf435660e4363607657de51a0bb353984e01c8",
+      "tests/test_ocr_registry.py": "2ab9ed5fee30a2392261f4bb0fcc3850783578e8ebe575733541b89a4b67ee1b",
       "tests/test_onboarding_api.py": "58b6c45bfdb212c69d487d603964e932542e38ed59f034025e87abf207bcfcbf",
       "tests/test_openrouter_decider.py": "761c2985a0dc4cb6c03c56dce2bc954c8a9f7c1d75d719ee5c131bdee7f16c79",
       "tests/test_ort_device.py": "79a2f812034f90fd3978325dbbdb717c1015363705fbc7dcc912e9a557215437",

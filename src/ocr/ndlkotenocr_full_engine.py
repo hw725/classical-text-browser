@@ -386,7 +386,7 @@ class NdlkotenOcrFullEngine(BaseOcrEngine):
         # 여기서는 그 대신 Lite의 RTMDet ONNX를 쓰고 인식기(model-ver2 TrOCR)만 같다 — D-044.
         info["model_source"] = (
             "인식: ndl-lab/ndlkotenocr_cli model-ver2 (kotenseki-trocr-honkoku-ver2) · "
-            "레이아웃: ndlkotenocr-lite 1.3.1 RTMDet-s (원본 CLI의 layout_ver3.pth 대신)"
+            "레이아웃: ndlkotenocr-lite 1.4.3 RTMDet-s (원본 CLI의 layout_ver3.pth 대신)"
         )
 
         # device 정보 추가
@@ -424,7 +424,7 @@ class NdlkotenOcrFullEngine(BaseOcrEngine):
                 raise OcrEngineUnavailableError(
                     "RTMDet ONNX 모델 파일을 찾을 수 없고, 다운로드에도 실패했습니다. "
                     "수동 다운로드: https://github.com/ndl-lab/ndlkotenocr-lite/"
-                    "tree/1.3.1/src/model"
+                    "tree/1.4.3/src/model"
                 )
 
             config_dir = get_config_dir()

@@ -1,10 +1,11 @@
 """NDL古典籍OCR-Lite 벤더링 패키지.
 
-원본: https://github.com/ndl-lab/ndlkotenocr-lite
+원본: https://github.com/ndl-lab/ndlkotenocr-lite (태그 1.4.3)
 라이선스: CC BY 4.0 (National Diet Library, Japan)
 
 이 패키지는 ndlkotenocr-lite의 핵심 소스를 벤더링한 것이다.
-ONNX 모델 파일(~74MB)은 첫 사용 시 GitHub에서 자동 다운로드된다.
+ONNX 모델 파일(약 79MB)은 첫 사용 시 GitHub(태그 1.4.3)에서 자동 다운로드된다.
+parseq.py·rtmdet.py·config/ 는 원본 그대로다(parseq.py는 1.4.3, 나머지는 1.3.1과 같다).
 
 ndlocr-lite(일반)와의 차이:
   - RTMDet 레이아웃 탐지기 (DEIM 대신)
@@ -23,6 +24,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from .. import model_fetch
+
 logger = logging.getLogger(__name__)
 
 # ── 모델 파일 관리 ──────────────────────────────────────
@@ -31,15 +34,29 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MODEL_DIR = Path.home() / ".cache" / "classical-text-browser" / "ndlkotenocr-models"
 
 # GitHub 안정 릴리즈 태그에서 모델 다운로드 (raw URL)
-# master가 아닌 1.3.1 태그를 고정하여 재현성을 보장한다.
-# 주의: 이 저장소의 태그에는 'v' 접두사가 없다 (v1.3.1 ✗ → 1.3.1 ✓).
-_GITHUB_RAW_BASE = "https://raw.githubusercontent.com/ndl-lab/ndlkotenocr-lite/1.3.1/src/model/"
+# master가 아닌 태그를 고정하여 재현성을 보장한다.
+# 주의: 이 저장소의 태그에는 'v' 접두사가 없다 (v1.4.3 ✗ → 1.4.3 ✓).
+MODEL_VERSION = "1.4.3"
+_GITHUB_RAW_BASE = (
+    f"https://raw.githubusercontent.com/ndl-lab/ndlkotenocr-lite/{MODEL_VERSION}/src/model/"
+)
 
-# 필요한 ONNX 모델 파일 목록 (2개, 총 ~74MB)
-MODEL_FILES = [
-    "rtmdet-s-1280x1280.onnx",  # ~38.3 MB — RTMDet 레이아웃/행 탐지
-    "parseq-ndl-32x384-tiny-10.onnx",  # ~36.0 MB — PARSeq 고전적 문자 인식
-]
+RTMDET_MODEL = "rtmdet-s-1280x1280.onnx"
+PARSEQ_MODEL = "parseq-ndl-32x384-tiny-10.onnx"
+
+# 파일명 → (SHA-256, 바이트 크기). 총 약 79MB.
+#
+# ★ PARSeq는 1.4.0에서 **같은 파일명으로 내용이 바뀌었다**(「破損が疑われるモデルの更新」,
+#   37,752,180 → 42,442,247 바이트). 새 모델은 BGR 입력을 기대한다(원본 parseq.py에 한 줄 추가).
+#   이름만 보면 옛 파일을 그대로 쓰게 되므로 크기로 판을 가린다 — 옛 파일이 있으면 다시 받는다.
+#   SHA-256은 1.4.3 태그의 파일을 받아 잰 값이다(원본이 해시를 공표하지 않는다).
+MODELS: dict[str, tuple[str, int]] = {
+    RTMDET_MODEL: ("f46267754d406431f6e035f9e20b8552af8ff1ab5ca13bcac8f4b1abbd02090c", 40188733),
+    PARSEQ_MODEL: ("fd75b2c435d053fab9f9e563393ee5b6654a41434b2358b50fb63498a2c85b79", 42442247),
+}
+
+# 옛 코드·시험이 읽던 이름(파일명 목록).
+MODEL_FILES = list(MODELS)
 
 
 def get_model_dir() -> Path:
@@ -56,72 +73,23 @@ def get_model_dir() -> Path:
 
 
 def models_available() -> bool:
-    """모든 ONNX 모델 파일이 존재하는지 확인한다."""
-    model_dir = get_model_dir()
-    return all((model_dir / fname).exists() for fname in MODEL_FILES)
+    """모델 둘이 모두 **이 판의 크기로** 있는지 확인한다(1.3.1의 PARSeq는 세지 않는다)."""
+    return model_fetch.models_ok(get_model_dir(), MODELS)
 
 
 def ensure_models(auto_download: bool = True) -> Optional[Path]:
-    """모델 파일을 확인하고, 없으면 다운로드한다.
+    """모델 파일을 확인하고, 없거나 옛 판이면 받는다.
 
-    입력:
-      auto_download: True이면 모델이 없을 때 자동 다운로드 시도.
-
-    출력:
-      모델 디렉토리 경로 (성공 시), None (실패 시)
+    입력: auto_download — True이면 자동으로 받는다.
+    출력: 모델 디렉토리 경로(성공), None(실패).
     """
-    model_dir = get_model_dir()
-
-    if models_available():
-        return model_dir
-
-    if not auto_download:
-        logger.warning(
-            f"NDL古典籍OCR-Lite 모델 파일이 없습니다: {model_dir}\n"
-            f"설치 방법: 환경변수 NDLKOTENOCR_MODEL_PATH를 설정하거나, "
-            f"자동 다운로드를 허용하세요."
-        )
-        return None
-
-    # 자동 다운로드 시도
-    logger.info(f"NDL古典籍OCR-Lite 모델 다운로드 시작 → {model_dir}")
-    model_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        import httpx
-    except ImportError:
-        logger.error("httpx가 설치되지 않아 모델 다운로드 불가")
-        return None
-
-    all_ok = True
-    for fname in MODEL_FILES:
-        target = model_dir / fname
-        if target.exists():
-            logger.info(f"  이미 존재: {fname}")
-            continue
-
-        url = _GITHUB_RAW_BASE + fname
-        logger.info(f"  다운로드 중: {fname} ({url})")
-        try:
-            with httpx.stream("GET", url, follow_redirects=True, timeout=300.0) as resp:
-                resp.raise_for_status()
-                with open(target, "wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=8192):
-                        f.write(chunk)
-            logger.info(f"  완료: {fname} ({target.stat().st_size / 1024 / 1024:.1f} MB)")
-        except Exception as e:
-            logger.error(f"  다운로드 실패: {fname} — {e}")
-            # 불완전한 파일 삭제
-            if target.exists():
-                target.unlink()
-            all_ok = False
-
-    if all_ok:
-        logger.info("NDL古典籍OCR-Lite 모델 다운로드 완료")
-        return model_dir
-    else:
-        logger.error("일부 모델 다운로드 실패. 수동 다운로드 필요.")
-        return None
+    return model_fetch.ensure_models(
+        get_model_dir(),
+        MODELS,
+        (_GITHUB_RAW_BASE,),
+        "NDL古典籍OCR-Lite",
+        auto_download=auto_download,
+    )
 
 
 def get_config_dir() -> Path:

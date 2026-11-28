@@ -1,6 +1,6 @@
 # 체크포인트 — 결정의 지금 결론
 
-> `DECISIONS.md`(약 9,070줄, 결정 147개 — D-001~D-149, 번호만 있는 D-008·D-011 제외)를 처음부터 다 읽지 않아도 되게 만든 요약이다.
+> `DECISIONS.md`(약 9,070줄, 결정 148개 — D-001~D-150, 번호만 있는 D-008·D-011 제외)를 처음부터 다 읽지 않아도 되게 만든 요약이다.
 > **고치기 전에 이 문서를 읽고, 건드리는 자리의 D 번호만 원문에서 찾아 읽는다.**
 > 원문은 근거이고 이 문서는 색인이다 — 둘이 다르면 원문과 코드가 이긴다. 이 문서를 고친다.
 > 2026-10-11 작성: DECISIONS.md 1~8,678행 전부를 읽고(D-001~D-138, 번호만 있고 본문 머리가 없는
@@ -48,6 +48,7 @@
 - **사람이 만든 것은 서고에, 앱이 들고 다니는 것은 앱에** — API 키(서고 `.env`)·이체자 사전(서고 `resources/`)(D-102·D-104). 앱 폴더에 쓰면 자동 업데이트가 막힌다.
 - **JSON 저장은 `write_json_atomic`**(L5~L7 포함), PDF는 `resolve_part_pdf`, `fitz.open()`은 `with`(D-069·D-127). 시험 `test_forbidden_patterns.py`가 지킨다.
 - **추정값은 파일에 적지 않는다** — 역할 추정(D-096), bbox 재측정(D-111), 본문(D-092)은 읽을 때 만든다.
+- **NDL 계열 OCR의 벤더링 파일은 원본 그대로, 모델과 전처리는 한 판으로** — `src/ocr/ndlocr/`(2.0.0)·`ndlkotenocr/parseq.py`(1.4.3)는 손대지 않고 엔진에서 고친다. 모델은 `ocr/model_fetch.py`가 크기로 판을 가리고 받을 때 SHA-256을 맞춘다(같은 이름의 옛 모델을 쓰면 조용히 틀린 글자). 판을 올리면 원본 추론 함수를 직접 돌려 줄 단위로 맞춘다. 행 순서는 XML 문서 순서, 縦中横·이체자 포섭은 기본 꺼짐(D-150, 시험 `test_ocr_ndlocr_contract.py`).
 - **서고 저장소 커밋은 `core/git_commit_guard.py`로** — 로컬 `core.hooksPath`가 없으면 빈 폴더로 훅을 끄고, 그래도 훅이 막으면(HEAD 그대로) `committed: False`·`reason: "hook_blocked"`. `repo.index.commit()`의 `HookExecutionError`를 삼키고 `repo.head.commit`을 돌려주지 않는다. `src/`에서 `index.commit(`·`git commit`을 직접 부르지 않는다 — 되돌리기·백업 복원·스냅샷·폴더 가져오기도 이 길이다(D-149, 시험 `test_commit_hook_paths_20261111.py`).
 - **삭제는 서고 `.trash/`로**(D-023). 마이그레이션은 옛 폴더를 지우지 않고 이름만 바꾼다.
 
