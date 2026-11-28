@@ -111,6 +111,8 @@ class NdlocrEngine(BaseOcrEngine):
         self._parseq50 = None  # PARSeq 50자 이하 모델
         self._parseq100 = None  # PARSeq 100자 이하 (기본) 모델
         self._tcy = None  # 縦中横 보정을 씌운 인식기 셋 (enable_tcy일 때 처음 만든다)
+        self._table = None  # 표 구조 인식기 (쪽에 표가 처음 나올 때 만든다)
+        self._table_unavailable: Optional[str] = None  # 표 구조를 못 쓰는 이유(한 번 정해지면 유지)
         self._available: Optional[bool] = None
         self._unavailable_reason: Optional[str] = None
 
@@ -259,9 +261,18 @@ class NdlocrEngine(BaseOcrEngine):
             )
 
         # 2. DEIM + ndl_parser + XY-Cut + PARSeq
-        lines_with_text = self._process_detections(
+        lines_with_text, page_xml = self._process_page(
             np_image, self._deim.detect(np_image), enable_tcy=bool(kwargs.get("enable_tcy"))
         )
+
+        # 표 구조(D-151): 쪽에 表組 블록이 있을 때만 돈다. 끄려면 enable_table=False.
+        tables_by_block: dict[str, list[dict]] = {}
+        if kwargs.get("enable_table", True) and lines_with_text:
+            tables = self._infer_tables(np_image, lines_with_text, page_xml)
+            if tables:
+                from .ndlocr_table import assign_tables_to_blocks
+
+                tables_by_block = assign_tables_to_blocks(tables, blocks)
 
         if progress_callback:
             progress_callback(
@@ -277,6 +288,9 @@ class NdlocrEngine(BaseOcrEngine):
         block_results = self._match_lines_to_blocks(lines_with_text, blocks)
 
         # 4. 결과 구성
+        # 표의 셀은 줄을 번호로 가리킨다(D-151). 쪽 기준 번호를 블록 기준으로 바꾸려고
+        # 행 객체 → 쪽 번호를 적어 둔다(match_lines_to_blocks는 같은 객체를 돌려준다).
+        page_index = {id(line): i for i, line in enumerate(lines_with_text)}
         results = []
         for idx, block in enumerate(blocks):
             block_id = block.get("block_id", "unknown")
@@ -298,12 +312,22 @@ class NdlocrEngine(BaseOcrEngine):
                     line_dict["characters"] = chars
                 line_dicts.append(line_dict)
 
-            results.append(
-                {
-                    "layout_block_id": block_id,
-                    "lines": line_dicts,
+            result_item = {
+                "layout_block_id": block_id,
+                "lines": line_dicts,
+            }
+            if tables_by_block.get(block_id):
+                from .ndlocr_table import localize_table
+
+                page_to_local = {
+                    page_index[id(line_info)]: local
+                    for local, line_info in enumerate(matched_lines)
+                    if id(line_info) in page_index
                 }
-            )
+                result_item["tables"] = [
+                    localize_table(t, page_to_local) for t in tables_by_block[block_id]
+                ]
+            results.append(result_item)
 
             if progress_callback:
                 progress_callback(
@@ -392,6 +416,12 @@ class NdlocrEngine(BaseOcrEngine):
             "ndl-lab/ndlocr-lite 2.0.0 — DEIMv2-s 800 (레이아웃) + "
             "PARSeq-tiny 24px ×3 (30/50/100자 캐스케이드)"
         )
+        # 표 구조는 onnxruntime 1.25 이상에서만 돈다(DeformConv). 아직 써 보지 않았으면 None.
+        tried = self._table is not None or bool(self._table_unavailable)
+        info["table_structure"] = {
+            "available": (self._table is not None) if tried else None,
+            "reason": self._table_unavailable,
+        }
         if self._unavailable_reason:
             info["unavailable_reason"] = self._unavailable_reason
         return info
@@ -494,7 +524,63 @@ class NdlocrEngine(BaseOcrEngine):
         detections: list[dict],
         enable_tcy: bool = False,
     ) -> list[dict]:
-        """DEIM 탐지 결과를 처리하여 텍스트가 포함된 LINE 목록을 반환한다.
+        """탐지 결과 → 글이 든 LINE 목록. _process_page()에서 행만 돌려주는 짧은 길이다."""
+        return self._process_page(np_image, detections, enable_tcy=enable_tcy)[0]
+
+    def _infer_tables(
+        self, np_image: np.ndarray, lines: list[dict], page_xml: str
+    ) -> list[dict]:
+        """쪽의 표 구조를 추정해 OcrTable 목록으로 돌려준다. 못 쓰는 환경이면 빈 목록.
+
+        왜 조용히 빈 목록인가: 표 구조는 덧붙임이다. 표 모델을 못 올린다고 쪽의 글자 인식까지
+        실패로 만들면 안 된다. 대신 이유를 get_info()의 table_structure.reason에 남겨
+        화면이 《이 환경에서는 표 구조를 쓸 수 없다》고 말할 수 있게 한다.
+        """
+        if self._table_unavailable:
+            return []
+        # 表組 블록이 없는 쪽에서는 모델을 올리지도 받지도 않는다(대부분의 쪽이 그렇다).
+        if "表組" not in page_xml:
+            return []
+        try:
+            if self._table is None:
+                from .ndlocr import ensure_table_model
+                from .ndlocr.tablecenternet import TableCenterNetRecognizer
+                from .ort_device import ort_device
+
+                model_path = ensure_table_model(auto_download=True)
+                if model_path is None:
+                    raise RuntimeError("표 구조 모델을 받지 못했습니다. 네트워크를 확인하세요.")
+                self._table = TableCenterNetRecognizer(
+                    model_path, device=ort_device()
+                ).load()
+        except Exception as e:  # noqa: BLE001 — 옛 onnxruntime(DeformConv 없음)·내려받기 실패
+            self._table = None
+            msg = str(e)
+            if "DeformConv" in msg or "NOT_IMPLEMENTED" in msg:
+                msg = (
+                    "이 환경의 onnxruntime이 표 구조 모델의 DeformConv 연산을 실행하지 못합니다. "
+                    "onnxruntime 1.25 이상이 필요합니다(파이썬 3.11 이상)."
+                )
+            self._table_unavailable = msg
+            logger.warning("NDLOCR 표 구조 추정을 쓸 수 없습니다: %s", msg)
+            return []
+        try:
+            from .ndlocr_table import tables_from_page
+
+            return tables_from_page(np_image, lines, page_xml, self._table)
+        except Exception as e:  # noqa: BLE001 — 표 하나 때문에 쪽 인식을 버리지 않는다
+            logger.warning("NDLOCR 표 구조 추정 실패(이 쪽은 표 없이 저장): %s", e)
+            return []
+
+    def _process_page(
+        self,
+        np_image: np.ndarray,
+        detections: list[dict],
+        enable_tcy: bool = False,
+    ) -> tuple[list[dict], str]:
+        """DEIM 탐지 결과를 처리하여 (글이 든 LINE 목록, 쪽 XML)을 반환한다.
+
+        쪽 XML은 읽기 순서까지 매긴 <PAGE> 요소다 — 표 구조 추정이 여기서 表組 블록을 찾는다.
 
         원본 ocr.py의 _run_ocr_on_image_array()를 따른다:
           1. ndl_parser로 탐지 결과 → XML 문자열 구성
@@ -502,7 +588,7 @@ class NdlocrEngine(BaseOcrEngine):
           3. 각 LINE을 이미지에서 크롭
           4. PARSeq 캐스케이드로 각 LINE 인식
 
-        출력: [{"text": "인식결과", "bbox": [x,y,x2,y2], "order": 0}, ...]
+        출력: ([{"text": "인식결과", "bbox": [x,y,x2,y2], "order": 0}, ...], page_xml)
         """
         from .ndlocr.ndl_parser import convert_to_xml_string3
         from .ndlocr.reading_order.xy_cut.eval import eval_xml
@@ -579,8 +665,11 @@ class NdlocrEngine(BaseOcrEngine):
                 lineimg = np_image[ymin:ymax, xmin:xmax, :]
                 alllineobj.append(_RecogLine(lineimg, len(alllineobj), pred_char_cnt))
 
+        page_elem = root.find("PAGE")
+        page_xml = ET.tostring(page_elem, encoding="unicode") if page_elem is not None else ""
+
         if not alllineobj:
-            return []
+            return [], page_xml
 
         # PARSeq 캐스케이드 인식
         resultlinesall = self._cascade_recognize(alllineobj, enable_tcy=enable_tcy)
@@ -609,7 +698,7 @@ class NdlocrEngine(BaseOcrEngine):
                 }
             )
 
-        return lines_with_text
+        return lines_with_text, page_xml
 
     def _cascade_recognize(self, alllineobj: list, enable_tcy: bool = False) -> list[str]:
         """PARSeq 캐스케이드 인식 — 원본 ocr.py의 process_cascade()와 같은 규칙.

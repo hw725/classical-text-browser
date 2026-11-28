@@ -397,7 +397,7 @@ def recommend(report: dict) -> list[dict]:
                     "CPU로 돕니다(みんなで翻刻 한 쪽 22초, GPU면 6초). GPU판으로 바꾸려면: "
                     "`uv pip uninstall --python .venv-gpu\\Scripts\\python.exe onnxruntime` 뒤 "
                     "`uv pip install --python .venv-gpu\\Scripts\\python.exe "
-                    "onnxruntime-gpu==1.24.4` "
+                    "onnxruntime-gpu==1.26.0` "
                     "(둘을 같이 두면 서로 덮어씁니다 — 반드시 빼고 넣으세요).",
                 }
             )
