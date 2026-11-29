@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Optional
 
-from .. import credentials
+from .. import credentials, provider_catalog
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -34,24 +34,11 @@ _BUDGET_THINKING_MODELS = (
 class AnthropicProvider(BaseLlmProvider):
     """Anthropic Claude API 직접 호출."""
 
+    # 이름·과금·설정 방법·키 칸·기본 모델 칸은 연결 정의(src/llm/providers.json)에서 온다
+    # (BaseLlmProvider.__init_subclass__). 키는 화면(설정 ▸ LLM 연결)에서 넣는다(D-102·D-153).
     provider_id = "anthropic"
-    display_name = "Claude (Anthropic)"
     supports_image = True
-    billing_model = "metered"  # 쓴 만큼 과금된다
-    DEFAULT_MODEL = "claude-sonnet-5"
-
-    # 키는 화면(설정 ▸ LLM 연결)에서 넣는다 — 서고 .env에 저장된다(D-102).
-    setup_kind = "env_key"
-    setup_steps = (
-        "https://console.anthropic.com/settings/keys 에서 키 발급",
-        "설정 ▸ LLM 연결의 입력 칸에 붙여 넣고 「저장」",
-    )
-    # 설정 화면 칸(base.connection_info). 기본 모델은 서고 .env ANTHROPIC_MODEL(③에서 고른다)
-    KEY_ID = "anthropic"
-    KEY_REQUIRED = True
-    KEY_PLACEHOLDER = "API 키 붙여 넣기"
-    HELP_URL = "https://console.anthropic.com/settings/keys"
-    MODEL_FIELD = "anthropic_model"
+    DEFAULT_MODEL = provider_catalog.builtin_model("anthropic")
 
     def default_model(self) -> str:
         """모델을 지정하지 않은 호출(「자동」)이 쓸 모델. .env ANTHROPIC_MODEL이 있으면 그것."""

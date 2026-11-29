@@ -9457,7 +9457,7 @@ onnxruntime-gpu 올리기, 브라우저 엔진. 원본 릴리스 노트의 읽�
 
 1. **한 흐름 넷.** ① 연결을 고르면 ②③④가 그 연결의 것으로 바뀐다. 연결은 종류로 묶어 보인다 — 자사 전용(Anthropic·OpenAI·
    Gemini) / 중계(OpenRouter·호환 주소) / 이 PC에서 도는 것(Ollama·LM Studio) / 구독 로그인(OpenAI OAuth·Claude CLI).
-   종류는 공급자의 `group()`이 정하고 화면은 받아 쓴다(`/api/llm/accounts`의 `connection` 정의 — 표를 두 번 적지 않는다).
+   연결 정의는 `src/llm/providers.json` 한 곳(스키마 검증) — 공급자 클래스·설정 화면·웹 판(`web/data/` 사본, `scripts/sync_web_shared.py`)이 같이 읽는다.
    Ollama의 종류는 《구독 로그인》에서 《이 PC》로 옮겼다(로그인 방식 `setup_kind`는 그대로).
 2. **키는 기본으로 이 브라우저에 저장한다**(localStorage `ctb.llmKeys`). 《키는 이 브라우저에만 저장됩니다》 한 줄과, 저장된 키가
    있을 때만 보이는 「이 브라우저에서 지우기」. 키 원문은 다시 그리지 않는다(끝 4글자). 서고 `.env`에 저장하는 길은 「고급」으로

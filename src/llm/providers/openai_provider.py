@@ -12,7 +12,7 @@ import re
 import time
 from typing import Optional
 
-from .. import credentials
+from .. import credentials, provider_catalog
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -25,26 +25,12 @@ from .base import (
 class OpenAiProvider(BaseLlmProvider):
     """OpenAI API 호출. 비전 포함."""
 
+    # 이름·과금·설정 방법·키 칸·기본 모델 칸은 연결 정의(src/llm/providers.json)에서 온다
+    # (BaseLlmProvider.__init_subclass__). 상속하는 OAuth는 자기 id의 정의로, 호환 셋은 인스턴스마다
+    # 자기 정의로 덮는다. 기본 모델은 서고 .env OPENAI_MODEL(③에서 고른다)이 이긴다.
     provider_id = "openai"
-    display_name = "OpenAI"
     supports_image = True
-    billing_model = "metered"  # 쓴 만큼 과금된다
-    DEFAULT_MODEL = "gpt-5.4-mini"  # 비용 효율적 기본 모델 (2026-09 기준 mini 최신)
-
-    # 키는 화면(설정 ▸ LLM 연결)에서 넣는다 — 서고 .env에 저장된다(D-102).
-    setup_kind = "env_key"
-    setup_steps = (
-        "https://platform.openai.com/api-keys 에서 키 발급",
-        "설정 ▸ LLM 연결의 입력 칸에 붙여 넣고 「저장」",
-    )
-    # 설정 화면 칸(base.connection_info). 상속하는 OAuth·호환 셋은 자기 값으로 덮는다
-    KEY_ID = "openai"
-    KEY_REQUIRED = True
-    KEY_PLACEHOLDER = "API 키 붙여 넣기"
-    HELP_URL = "https://platform.openai.com/api-keys"
-    # 기본 모델은 서고 .env OPENAI_MODEL(③에서 고른다). OAuth·호환은 MODEL_FIELD·default_model을
-    # 자기 것으로 덮으므로 이 값을 읽지 않는다.
-    MODEL_FIELD = "openai_model"
+    DEFAULT_MODEL = provider_catalog.builtin_model("openai")
 
     def _create_client(self):
         """AsyncOpenAI 클라이언트 생성.

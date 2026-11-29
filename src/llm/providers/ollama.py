@@ -18,6 +18,7 @@ import time
 
 import httpx
 
+from .. import provider_catalog
 from ..ollama_catalog import DEFAULT_VISION_MODEL
 from .base import (
     TRUNCATED_MARK,
@@ -72,7 +73,6 @@ class OllamaProvider(BaseLlmProvider):
     """Ollama 로컬 서버를 통한 LLM 호출. 기본 모델은 글·이미지 모두 kimi-k3:cloud."""
 
     provider_id = "ollama"
-    display_name = "Ollama"
     supports_image = True
 
     # 용도별 기본 모델
@@ -87,7 +87,8 @@ class OllamaProvider(BaseLlmProvider):
     #   넣기」 JSON을 실측에서 통과한 모델이다(glm-5.3:cloud는 같은 말에 JSON 해석 실패).
     #   PC마다 받아 둔 모델이 다르므로 .env `OLLAMA_TEXT_MODEL`(설정 화면에서도 고른다)이 이긴다
     #   — default_text_model().
-    DEFAULT_TEXT_MODEL = "kimi-k3:cloud"
+    #   값은 연결 정의(src/llm/providers.json의 builtin_model, D-157)에서 읽는다.
+    DEFAULT_TEXT_MODEL = provider_catalog.builtin_model("ollama")
     DEFAULT_MODELS = {
         "text": DEFAULT_TEXT_MODEL,
         "vision": DEFAULT_VISION_MODEL,
@@ -171,27 +172,16 @@ class OllamaProvider(BaseLlmProvider):
                 "OLLAMA_TEXT_MODEL=<모델 이름>을 적으세요."
             )
 
-    # 로컬 실행이 기본이지만 `:cloud` 모델은 구독 한도를 쓴다.
-    billing_model = "free"
+    # 과금(free — 로컬 실행이 기본이지만 `:cloud` 모델은 구독 한도를 쓴다, billing_for_model)·
+    # 설정 방법(cli_signin — `:cloud` 모델을 쓰려면 터미널에서 ollama.com 로그인)·주소 칸·기본 글
+    # 모델 칸·화면 묶음은 연결 정의(src/llm/providers.json)에서 온다
+    # (BaseLlmProvider.__init_subclass__).
+    # 묶음은 local이다 — setup_kind는 cli_signin 그대로(로그인 안내·계정 조회가 그 값을 본다)이고
+    # 묶음만 다르다. 사용자 결정(2026-11-29 설정 화면): Ollama·LM Studio는 《이 PC에서 도는 것》.
 
-    # 로컬 모델만 쓸 거면 설치·기동으로 끝난다. `:cloud` 모델을 쓰려면
-    # ollama.com 계정으로 로그인해야 하고, 그것은 터미널에서만 된다.
-    setup_kind = "cli_signin"
-    setup_steps = (
-        "ollama serve   (서버가 이미 떠 있으면 생략)",
-        "ollama signin  (클라우드 모델을 쓸 때만 — 브라우저가 열립니다)",
-    )
-    # 설정 화면 칸(base.connection_info) — 키 없음, 주소·기본 글 모델은 서고 .env
-    URL_FIELD = "ollama_url"
-    MODEL_FIELD = "ollama_text_model"
-
-    def group(self) -> str:
-        """화면 묶음은 《이 PC에서 도는 것》(local)이다 — 로그인이 필요한 것은 클라우드 모델뿐이다.
-
-        setup_kind는 cli_signin 그대로 둔다(로그인 안내·계정 조회가 그 값을 본다). 묶음만 다르게 —
-        사용자 결정(2026-11-29 설정 화면): Ollama·LM Studio는 《이 PC에서 도는 것》.
-        """
-        return "local"
+    def builtin_model(self) -> str | None:
+        """설정 화면 「앱 기본」 — 글 기본 모델(DEFAULT_TEXT_MODEL)."""
+        return self.DEFAULT_TEXT_MODEL
 
     def connection_url(self) -> str | None:
         """지금 부르는 주소 — 사용자 이름·쿼리가 든 주소는 보이지 않는다(키가 묻어 있을 수 있다)."""
@@ -202,12 +192,6 @@ class OllamaProvider(BaseLlmProvider):
         except Exception:  # noqa: BLE001 — 원격 요청이면 주소를 보이지 않는다
             return None
         return url if validate_base_url(url) is None else None
-
-    def connection_info(self) -> dict:
-        info = super().connection_info()
-        info["url_default"] = "http://127.0.0.1:11434"
-        info["builtin_model"] = self.DEFAULT_TEXT_MODEL
-        return info
 
     async def account_info(self) -> dict | None:
         """ollama.com 로그인 계정을 조회한다.
@@ -261,7 +245,7 @@ class OllamaProvider(BaseLlmProvider):
         # 모든 HTTP 호출이 이 주소를 거치므로 마지막 그물로 여기서도 막는다(llm/credentials.py).
         # 호출 입구(call 등)는 접속 객체를 만들기 전에 따로 막는다.
         self._deny_remote()
-        default = "http://127.0.0.1:11434"
+        default = self.URL_DEFAULT  # 연결 정의(providers.json)의 기본 주소
         url = self.config.get("ollama_url", default)
         # 사람이 .env에 localhost로 적어 두어도 127.0.0.1로 부른다 — Windows의 IPv6 우선 시도가
         # 호출마다 2초를 버리고, 느린 기기에서는 제한 시간을 넘겨 《Ollama 없음》으로 오판한다
@@ -430,7 +414,7 @@ class OllamaProvider(BaseLlmProvider):
 
         if credentials.subscription_blocked_reason(self.provider_id):
             return False
-        default = "http://127.0.0.1:11434"
+        default = self.URL_DEFAULT  # 연결 정의(providers.json)의 기본 주소
         configured = self.config.get("ollama_url", default).replace(
             "://localhost:", "://127.0.0.1:"
         )

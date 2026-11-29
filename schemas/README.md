@@ -43,6 +43,12 @@
 
 단일 JSON으로 문서 상태를 스냅샷. 내보내기/가져오기용. (v7 섹션 11.2)
 
+### config/ — 설정 정의 (저장 데이터가 아니다)
+
+| 스키마 | 설명 | 근거 |
+|--------|------|------|
+| `llm_providers.schema.json` | LLM 연결 정의 `src/llm/providers.json`(정본)과 웹 판 사본 `web/data/llm-providers.json`의 형식 — 공급자별 정적 값(키 칸·주소 칸·기본 모델·과금·묶음·웹 판에서 부를 수 있는가). 공급자 클래스·설정 화면·웹 판이 같이 읽는다. 사본은 `scripts/sync_web_shared.py`로 만든다 | D-157 |
+
 ## 용어 규칙 (DECISIONS.md D-003)
 
 "Block"이라고만 쓰지 않는다. 항상 다음 세 이름 중 하나를 사용한다:

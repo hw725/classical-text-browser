@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from .. import provider_catalog
 from .base import BaseLlmProvider, LlmProviderError, LlmResponse
 
 # 한 번 호출 상한. 소량 실측 약 11초(BRIEF 2026-10-27). 긴 JSON 답(주석·표점)은
@@ -58,23 +59,16 @@ def find_claude() -> Optional[str]:
 class ClaudeCliProvider(BaseLlmProvider):
     """이 PC 에 로그인된 Claude Code(`claude -p`)로 텍스트 호출."""
 
+    # 이름·과금·설정 방법·칸은 연결 정의(src/llm/providers.json의 claude_cli)에서 온다
+    # (BaseLlmProvider.__init_subclass__):
+    #   billing subscription — Claude 구독(Claude Code 로그인) 한도를 쓴다. 금액은 0으로 적지만
+    #     공짜가 아니다(D-056).
+    #   overflow_only — 자동 순서에서는 OAuth 넘침분에만 쓴다(라우터가 OVERFLOW_ONLY를 본다).
+    #   model_list false — 모델 목록을 받을 길이 없어 ③은 직접 입력이다. 비우면 CLI가 정한 기본
+    #     모델(--model을 넘기지 않는다). 서고 .env CLAUDE_CLI_MODEL
     provider_id = "claude_cli"
-    display_name = "Claude (Claude Code CLI)"
     supports_image = False
-    # Claude 구독(Claude Code 로그인) 한도를 쓴다 — 금액은 0으로 적지만 공짜가 아니다(D-056).
-    billing_model = "subscription"
-    setup_kind = "cli_signin"
-    setup_steps = (
-        "Claude Code 설치(npm i -g @anthropic-ai/claude-code)",
-        "터미널에서 claude 를 한 번 실행해 로그인",
-    )
-    # 자동 순서에서는 OAuth 넘침분에만 쓴다(라우터가 본다).
-    OVERFLOW_ONLY = True
-    DEFAULT_MODEL = "claude (CLI 기본)"
-    # 설정 화면 칸(base.connection_info) — 모델 목록을 받을 길이 없어 ③은 직접 입력이다.
-    # 비우면 CLI가 정한 기본 모델(--model을 넘기지 않는다). 서고 .env CLAUDE_CLI_MODEL
-    MODEL_LIST = False
-    MODEL_FIELD = "claude_cli_model"
+    DEFAULT_MODEL = provider_catalog.builtin_model("claude_cli")
 
     def default_model(self) -> str:
         return (self.config.get("claude_cli_model") or "").strip() or self.DEFAULT_MODEL

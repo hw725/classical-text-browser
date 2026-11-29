@@ -12,7 +12,7 @@
     - 라우터별 라우트 수:  src/app/routers/*.py 의 @router.<verb>( 데코레이터
     - 라우트 총수·라우터 모듈 수
     - JS 모듈 수:          src/app/static/js/*.js
-    - 스키마 수:           schemas/**/*.json (원본·해석·코어·교환 그룹별 포함)
+    - 스키마 수:           schemas/**/*.json (원본·해석·코어·교환·설정 그룹별 포함)
     - 테스트 파일 수:      tests/test_*.py
 
 어디에 적힌 수치와 대조하는가:
@@ -133,6 +133,8 @@ def measure_facts(root: Path = ROOT) -> dict:
         "core": len(list((schemas_dir / "core").glob("*.json"))),
         # 교환 스키마(exchange.schema.json)는 하위 폴더 없이 루트에 있다.
         "exchange": len(list(schemas_dir.glob("*.json"))),
+        # 설정 스키마(LLM 연결 정의, D-157) — 저장 데이터가 아니라 앱·웹 판이 같이 읽는 정의
+        "config": len(list((schemas_dir / "config").glob("*.json"))),
     }
 
     return {
@@ -221,6 +223,9 @@ CLAIM_PATTERNS: list[tuple[str, re.Pattern, list[str]]] = [
         ["schema_group:interp"],
     ),
     ("코어 스키마 수", re.compile(r"코어\s*엔티티\s*스키마\s*\((\d+)개\)"), ["schema_group:core"]),
+    # 「… + 교환 1 + 설정 1」의 꼬리(위 그룹별 패턴이 교환까지 잡는다)·「설정 스키마 (1개)」 — D-157
+    ("설정 스키마 수", re.compile(r"\+\s*설정\s*(\d+)"), ["schema_group:config"]),
+    ("설정 스키마 수", re.compile(r"설정\s*스키마\s*\((\d+)개"), ["schema_group:config"]),
 ]
 
 
@@ -418,7 +423,8 @@ def main() -> int:
         f"실측: 라우트 {facts['route_total']} (라우터 {facts['router_count']}개), "
         f"JS 모듈 {facts['js_count']}개, 스키마 {facts['schema_total']}개 "
         f"(원본 {facts['schema_groups']['source_repo']}·해석 {facts['schema_groups']['interp']}·"
-        f"코어 {facts['schema_groups']['core']}·교환 {facts['schema_groups']['exchange']}), "
+        f"코어 {facts['schema_groups']['core']}·교환 {facts['schema_groups']['exchange']}·"
+        f"설정 {facts['schema_groups']['config']}), "
         f"테스트 {facts['test_file_count']}파일"
     )
 

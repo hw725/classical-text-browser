@@ -12,6 +12,7 @@ import re
 import time
 from typing import Optional
 
+from .. import provider_catalog
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -24,25 +25,12 @@ from .base import (
 class GeminiProvider(BaseLlmProvider):
     """Google Gemini API 호출. 비전 포함."""
 
+    # 이름·과금·설정 방법·키 칸·기본 모델 칸은 연결 정의(src/llm/providers.json)에서 온다
+    # (BaseLlmProvider.__init_subclass__). 기본 모델은 서고 .env GEMINI_MODEL(③에서 고른다)이
+    # 이기고, 비우면 DEFAULT_MODEL.
     provider_id = "gemini"
-    display_name = "Google Gemini"
     supports_image = True
-    billing_model = "metered"  # 쓴 만큼 과금된다
-    DEFAULT_MODEL = "gemini-2.5-flash"  # 비용 효율적 기본 모델
-
-    # 배포판에서는 각자 자기 키를 .env에 넣는다.
-    setup_kind = "env_key"
-    setup_steps = (
-        "https://aistudio.google.com/apikey 에서 키 발급",
-        ".env에 GOOGLE_API_KEY=... 를 적고 서버 재시작",
-    )
-    # 설정 화면 칸(base.connection_info)
-    KEY_ID = "gemini"
-    KEY_REQUIRED = True
-    KEY_PLACEHOLDER = "API 키 붙여 넣기"
-    HELP_URL = "https://aistudio.google.com/apikey"
-    # 기본 모델은 서고 .env GEMINI_MODEL(설정 「LLM 연결」 ③에서 고른다). 비우면 DEFAULT_MODEL
-    MODEL_FIELD = "gemini_model"
+    DEFAULT_MODEL = provider_catalog.builtin_model("gemini")
 
     def default_model(self) -> str:
         """모델을 지정하지 않은 호출(「자동」)이 쓸 모델. .env GEMINI_MODEL이 있으면 그것."""

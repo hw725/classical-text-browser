@@ -34,7 +34,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from .. import credentials
+from .. import credentials, provider_catalog
 from .base import LlmProviderError, LlmResponse
 from .openai_provider import OpenAiProvider
 
@@ -45,86 +45,55 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 @dataclass(frozen=True)
 class CompatSpec:
-    """OpenAI 호환 공급자 하나의 설정표.
+    """OpenAI 호환 공급자 하나의 설정표 — 연결 정의(src/llm/providers.json)에서 만든다(_spec).
 
     provider_id   : 라우터·요청 키·화면이 쓰는 이름.
     group         : 화면 묶음 — "relay"(여러 회사 중계)·"local"(이 PC). None이면 주소로 가린다.
-    default_url   : 주소 설정이 비었을 때 쓸 주소. None이면 사람이 반드시 넣어야 한다.
+    default_url   : 주소 설정이 비었을 때 쓸 주소 — 정의의 url_default(주소 칸이 있을 때) 또는
+                    api_base(주소 고정). None이면 사람이 반드시 넣어야 한다.
     url_key       : 주소를 읽을 설정 이름(LlmConfig.get — 환경변수는 대문자). None이면 주소 고정.
     key_id        : 키를 읽을 이름(LlmConfig.get_api_key·요청 키 id). None이면 키를 쓰지 않는다.
     key_required  : 키가 없으면 사용 불가인가.
     model_key     : 기본 모델을 읽을 설정 이름.
-    modality_list : 모델 목록이 `architecture.input_modalities`를 주는가(OpenRouter).
+    modality_list : 모델 목록이 `architecture.input_modalities`를 주는가(OpenRouter). 목록 응답을
+                    읽는 법이라 화면·웹 판이 볼 값이 아니어서 정의에 두지 않는다.
+
+    이름·과금·설정 방법은 여기 두지 않는다 — 인스턴스가 정의에서 직접 얹는다
+    (provider_catalog.apply).
     """
 
     provider_id: str
-    display_name: str
     group: Optional[str]
     default_url: Optional[str]
     url_key: Optional[str]
     key_id: Optional[str]
     key_required: bool
     model_key: str
-    billing_model: str
-    setup_kind: str
-    setup_steps: tuple[str, ...]
     modality_list: bool = False
 
 
-OPENROUTER = CompatSpec(
-    provider_id="openrouter",
-    display_name="OpenRouter (여러 회사 중계)",
-    group="relay",
-    default_url="https://openrouter.ai/api/v1",
-    url_key=None,
-    key_id="openrouter",
-    key_required=True,
-    model_key="openrouter_model",
-    billing_model="metered",
-    setup_kind="env_key",
-    setup_steps=(
-        "https://openrouter.ai/settings/keys 에서 키 발급(판정 모델과 같은 키)",
-        "설정 ▸ LLM 연결의 OpenRouter 칸에 붙여 넣고 「저장」",
-        "모델은 `vendor/model` 꼴로 고른다(서고 .env OPENROUTER_MODEL)",
-    ),
-    modality_list=True,
-)
+def _spec(provider_id: str, *, modality_list: bool = False) -> CompatSpec:
+    """연결 정의 한 항목으로 설정표를 만든다 — 값을 이 파일에 다시 적지 않는다(D-157)."""
+    e = provider_catalog.entry(provider_id)
+    return CompatSpec(
+        provider_id=provider_id,
+        group=e["group"],
+        default_url=e["url_default"] or e["api_base"],
+        url_key=e["url_field"],
+        key_id=e["key_id"],
+        key_required=e["key_required"],
+        model_key=e["model_field"],
+        modality_list=modality_list,
+    )
 
-LMSTUDIO = CompatSpec(
-    provider_id="lmstudio",
-    display_name="LM Studio (이 PC)",
-    group="local",
-    default_url="http://127.0.0.1:1234/v1",
-    url_key="lmstudio_url",
-    key_id=None,
-    key_required=False,
-    model_key="lmstudio_model",
-    billing_model="free",
-    setup_kind="local",
-    setup_steps=(
-        "LM Studio에서 모델을 받고 Developer ▸ Start Server",
-        "주소가 다르면 서고 .env에 LMSTUDIO_URL=http://127.0.0.1:<포트>/v1",
-        "쓸 모델은 서고 .env LMSTUDIO_MODEL 또는 화면의 「모델」 칸",
-    ),
-)
 
-OPENAI_COMPAT = CompatSpec(
-    provider_id="openai_compat",
-    display_name="OpenAI 호환 주소",
-    group=None,
-    default_url=None,
-    url_key="openai_compat_url",
-    key_id="openai_compat",
-    key_required=False,
-    model_key="openai_compat_model",
-    # 무엇이 붙을지 모른다 — 《청구될 수 있다》 쪽으로 둔다(무료로 오해하게 하지 않는다)
-    billing_model="metered",
-    setup_kind="env_key",
-    setup_steps=(
-        "서고 .env에 OPENAI_COMPAT_URL=https://…/v1 (OpenAI Chat Completions 꼴을 받는 주소)",
-        "키가 필요하면 OPENAI_COMPAT_API_KEY, 쓸 모델은 OPENAI_COMPAT_MODEL",
-    ),
-)
+# OpenRouter: 주소 고정(api_base), 키 필수(판정 모델과 같은 키), 모델은 `vendor/model` 꼴.
+OPENROUTER = _spec("openrouter", modality_list=True)
+# LM Studio: 이 PC(기본 http://127.0.0.1:1234/v1), 키 없음.
+LMSTUDIO = _spec("lmstudio")
+# OpenAI 호환 주소: 사람이 넣는 주소, 키 선택. 무엇이 붙을지 몰라 과금은 metered로 둔다
+# (무료로 오해하게 하지 않는다 — 정의의 billing).
+OPENAI_COMPAT = _spec("openai_compat")
 
 COMPAT_SPECS: dict[str, CompatSpec] = {
     s.provider_id: s for s in (OPENROUTER, LMSTUDIO, OPENAI_COMPAT)
@@ -153,10 +122,8 @@ class OpenAiCompatProvider(OpenAiProvider):
         super().__init__(config)
         self.spec = spec
         self.provider_id = spec.provider_id
-        self.display_name = spec.display_name
-        self.billing_model = spec.billing_model
-        self.setup_kind = spec.setup_kind
-        self.setup_steps = spec.setup_steps
+        # 이름·과금·설정 방법·화면 칸(키·주소·모델)은 연결 정의에서 — 부모(OpenAI)의 값을 덮는다
+        provider_catalog.apply(self, spec.provider_id)
         self._models_cache = None  # 인스턴스마다 — 셋이 한 캐시를 나눠 쓰면 목록이 섞인다
         # OpenRouter 목록이 준 단가 {모델: {"input", "output"}} (1K 토큰당 USD)
         self._prices: dict[str, dict[str, float]] = {}
@@ -253,26 +220,6 @@ class OpenAiCompatProvider(OpenAiProvider):
             return None
         url = self._configured_url()
         return url if url and validate_base_url(url) is None else None
-
-    def connection_info(self) -> dict:
-        """설정 화면 칸 — 설정표(CompatSpec)에서 낸다. 클래스 값(OpenAI 키)을 물려받지 않는다."""
-        info = super().connection_info()
-        is_or = self.spec.key_id == "openrouter"
-        info.update(
-            key_id=self.spec.key_id,
-            key_required=self.spec.key_required,
-            key_placeholder=(
-                "API 키 붙여 넣기" if is_or else ("키(있으면)" if self.spec.key_id else "")
-            ),
-            help_url="https://openrouter.ai/settings/keys" if is_or else None,
-            url_field=self.spec.url_key,
-            url_default=self.spec.default_url if self.spec.url_key else None,
-            model_field=self.spec.model_key,
-            # 호환 주소는 무엇이 붙을지 몰라 /models를 주지 않는 서버도 있다 — 화면은 직접 입력
-            model_list=self.spec.provider_id != OPENAI_COMPAT.provider_id,
-            builtin_model=None,  # 앱이 정한 기본 모델이 없다(D-154)
-        )
-        return info
 
     # ── 가용성 ──
 
