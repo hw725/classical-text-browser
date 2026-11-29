@@ -552,6 +552,30 @@ def test_gemini_list_reads_api(clean_env, monkeypatch):
     assert got["gemini-2.5-flash"]["cost"] == "lowest"  # 손 목록의 힌트는 그대로
 
 
+def test_openai_list_keeps_gpt6_generation(clean_env, fake_openai):
+    """API 목록 거르개가 gpt-6 세대를 버리면 새 기본(gpt-6.1-terra)이 드롭다운에 없다(D-159)."""
+    from llm.providers.openai_provider import OpenAiProvider
+
+    clean_env.setattr(OpenAiProvider, "_models_cache", None)
+    rows = [_model_row(i) for i in (
+        "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini",
+        "gpt-realtime-2.1", "gpt-image-2.6-flare",
+    )]
+    orig_init = _FakeClient.__init__
+
+    def _init(self, **kw):
+        orig_init(self, **kw)
+        self.model_rows = rows
+
+    clean_env.setattr(_FakeClient, "__init__", _init)
+    p = OpenAiProvider(_config({"OPENAI_API_KEY": "sk-test-1234567890"}))
+    got = {m["name"]: m for m in asyncio.run(p.list_models())}
+    assert set(got) == {
+        "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini",
+    }
+    assert got["gpt-6.1-terra"]["vision"] is True
+
+
 # ── 10. 화면 라우트의 새 칸 ───────────────────────────────────────────────
 
 

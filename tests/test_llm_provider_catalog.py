@@ -85,6 +85,32 @@ def test_provider_values_come_from_catalog(tmp_path):
             assert p.group() == e["group"], p.provider_id
 
 
+def test_vendor_defaults_are_current_generation_and_in_hand_lists():
+    """API 키 세 회사의 기본 모델은 2026-11-29 공식 문서의 현행 세대이고(D-159), 각 공급자의
+    손 목록(API를 못 부를 때의 폴백)에 들어 있다 — 기본이 드롭다운에서 사라지지 않게.
+
+    옛 기본(claude-sonnet-5·gpt-5.4-mini·gemini-2.5-flash)도 손 목록에 남는다 —
+    사용자 .env에 그 이름이 적혀 있을 수 있다.
+    """
+    from llm.providers.anthropic_provider import AnthropicProvider
+    from llm.providers.gemini_provider import GeminiProvider
+    from llm.providers.openai_provider import OpenAiProvider
+
+    by_id = {e["id"]: e for e in _entries()}
+    expect = {
+        "anthropic": ("claude-sonnet-5-5", "claude-sonnet-5", AnthropicProvider),
+        "openai": ("gpt-6.1-terra", "gpt-5.4-mini", OpenAiProvider),
+        "gemini": ("gemini-4-hydrogen", "gemini-2.5-flash", GeminiProvider),
+    }
+    for pid, (new, old, cls) in expect.items():
+        assert by_id[pid]["builtin_model"] == new, pid
+        assert cls.DEFAULT_MODEL == new, pid
+        names = [m["name"] for m in cls.MODELS]
+        assert new in names, (pid, names)
+        assert old in names, (pid, old)
+        assert names.index(new) < names.index(old), (pid, "새 세대가 앞")
+
+
 def test_compat_default_url_comes_from_catalog():
     """호환 공급자가 주소 설정이 비었을 때 부르는 주소 = JSON의 url_default 또는 api_base."""
     from llm.providers.openai_compat_provider import COMPAT_SPECS

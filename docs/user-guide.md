@@ -1842,8 +1842,9 @@ OCR과 레이아웃 분석은 **이미지를 볼 수 있는 모델**만 사용�
 - **구독으로(키 없이)**: ChatGPT 계정 로그인(gpt-6-astra·gpt-5.6 계열) 또는 Ollama 클라우드 모델 —
   둘 다 《무료》가 아니라 **구독 한도**를 씁니다
 - **자동 표점 특화**: 외부 SikuRoBERTa 표점 서비스
-- **저렴한 고품질**: Gemini 2.5 Flash (무료 티어 있음, 키 필요)
-- **최고 품질**: Gemini 3.1 Pro, OpenAI gpt-5.6, Anthropic Claude(claude-sonnet-5·opus-5)
+- **저렴한 고품질**: Gemini 4 Hydrogen(`gemini-4-hydrogen`, Gemini 키의 기본), OpenAI gpt-6.1-terra(OpenAI 키의 기본),
+  Anthropic claude-sonnet-5-5(Anthropic 키의 기본) — 셋 다 키가 필요합니다
+- **최고 품질**: Gemini 4 Carbon(`gemini-4-carbon`), OpenAI gpt-6.2-astra, Anthropic Claude(claude-opus-5-5·claude-fable-5-2)
 - 목록은 각 회사 API에서 받아 오므로 새 모델이 나오면 드롭다운에 그대로 뜹니다
 
 ---

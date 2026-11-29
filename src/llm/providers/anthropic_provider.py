@@ -47,15 +47,32 @@ class AnthropicProvider(BaseLlmProvider):
     # 목록은 API(/v1/models)에서 받는다 — 손으로 적은 목록은 반년이면 낡는다(2026-09-05:
     # 목록이 sonnet-4 하나였다). 아래는 API를 못 부를 때의 폴백이자 층(cost) 힌트다.
     # 가격은 공식 표에서 확인한 것만 적는다 — 없는 모델은 _estimate_cost의 기본값으로 추정한다.
+    # 앞 넷은 2026-11-29 공식 모델 개요(platform.claude.com/docs/en/about-claude/models/overview)의
+    # 현행 세대다(D-159, 모두 이미지 입력·adaptive 사고). 그 뒤 앞 세대는 지우지 않는다 — 서고
+    # .env ANTHROPIC_MODEL에 옛 이름이 적혀 있을 수 있다.
     MODELS = [
+        {"name": "claude-sonnet-5-5", "vision": True, "cost": "medium"},
+        {"name": "claude-haiku-5-5", "vision": True, "cost": "low"},
+        {"name": "claude-opus-5-5", "vision": True, "cost": "high"},
+        {"name": "claude-fable-5-2", "vision": True, "cost": "high"},
         {"name": "claude-haiku-4-5-20251001", "vision": True, "cost": "low"},
         {"name": "claude-sonnet-5", "vision": True, "cost": "medium"},
         {"name": "claude-opus-5", "vision": True, "cost": "high"},
         {"name": "claude-fable-5-1", "vision": True, "cost": "high"},
     ]
 
-    # 대략적 가격 (1K tokens 기준, USD). 확인된 것만.
+    # 대략적 가격 (1K tokens 기준, USD). 확인된 것만 —
+    # 출처: platform.claude.com/docs/en/about-claude/pricing (2026-11-29).
+    # Haiku 5.5는 프롬프트 10만 토큰 이하 값이다(그 위는 입력 0.0005·출력 0.0025).
     PRICING = {
+        "claude-sonnet-5-5": {"input": 0.002, "output": 0.01},
+        "claude-haiku-5-5": {"input": 0.0001, "output": 0.0005},
+        "claude-opus-5-5": {"input": 0.004, "output": 0.02},
+        "claude-fable-5-2": {"input": 0.008, "output": 0.04},
+        "claude-sonnet-5": {"input": 0.002, "output": 0.01},
+        "claude-opus-5": {"input": 0.005, "output": 0.025},
+        "claude-fable-5-1": {"input": 0.01, "output": 0.05},
+        "claude-haiku-4-5-20251001": {"input": 0.001, "output": 0.005},
         "claude-sonnet-4-20250514": {"input": 0.003, "output": 0.015},
     }
 

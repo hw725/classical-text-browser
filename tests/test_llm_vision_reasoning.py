@@ -174,9 +174,43 @@ class TestOllamaVision:
 class TestGeminiThinkingConfig:
     class _Types:
         class ThinkingConfig:
-            def __init__(self, thinking_budget=None, include_thoughts=None):
+            def __init__(self, thinking_budget=None, include_thoughts=None, thinking_level=None):
                 self.thinking_budget = thinking_budget
                 self.include_thoughts = include_thoughts
+                self.thinking_level = thinking_level
+
+    # D-159(2026-11-29): Gemini 3.5 이후는 thinking_budget을 보내면 사용자 오류다(google-genai
+    # 3.6.1 types.py의 thinking_level 설명). 공식 사고 문서(aistudio.google.com/docs/thinking)는
+    # thinking_level만 적고, Gemini 4·3.8-flash·Pro는 minimal을 받지 않는다(끌 수 없다).
+    @pytest.mark.parametrize(
+        "model",
+        ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-4-argon",
+         "gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-3-pro-preview"],
+    )
+    def test_off_on_new_generation_uses_low_level_not_budget(self, model):
+        """새 기본 gemini-4-hydrogen에 예산 0을 보내면 OCR 기본 경로(사고 끔)가 통째로 죽는다."""
+        cfg = GeminiProvider._build_thinking_config(self._Types, model, False, 0)
+        assert cfg is not None and cfg.thinking_budget is None
+        assert cfg.thinking_level == "low"
+
+    @pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-3-flash-preview",
+                                       "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+    def test_off_on_flash_that_accepts_minimal(self, model):
+        cfg = GeminiProvider._build_thinking_config(self._Types, model, False, 0)
+        assert cfg.thinking_budget is None and cfg.thinking_level == "minimal"
+
+    @pytest.mark.parametrize(
+        "model", ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3-pro-preview"]
+    )
+    def test_on_on_new_generation_uses_high_level(self, model):
+        """켬은 모두가 받는 high로. 예산(토큰 수)은 상한 여유로만 남는다."""
+        cfg = GeminiProvider._build_thinking_config(self._Types, model, True, 2048)
+        assert cfg.thinking_budget is None and cfg.thinking_level == "high"
+        assert cfg.include_thoughts is False
+
+    def test_new_generation_unspecified_leaves_default(self):
+        cfg = GeminiProvider._build_thinking_config(self._Types, "gemini-4-hydrogen", None, 0)
+        assert cfg is None
 
     def test_unspecified_leaves_model_default(self):
         assert (
@@ -229,6 +263,12 @@ class TestOpenAiVisionKwargs:
         assert eff("o3", False) == "low"
         assert eff("o4-mini", "high") == "high"
         assert eff("gpt-4o", False) is None
+        # 새 기본(D-159): gpt-6.2는 low~max, gpt-6.1-terra·gpt-6-luna는 none~max
+        # — minimal은 어디도 없다
+        assert eff("gpt-6.1-terra", False) == "low"
+        assert eff("gpt-6.2-sol", False) == "low"
+        assert eff("gpt-6.2-astra", True) == "medium"
+        assert eff("gpt-6-luna", False) == "low"
 
 
 # ─── Anthropic ───────────────────────────────────────────────────
@@ -263,7 +303,8 @@ class TestAnthropicVision:
 
     @pytest.mark.parametrize(
         "model",
-        ["claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude"],
+        ["claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2",
+         "claude-haiku-5-5", "claude"],
     )
     def test_current_models_get_adaptive_not_budget(self, model):
         """현행 모델(4.6 이후)은 budget_tokens를 400으로 거부한다 — adaptive를 보낸다.
