@@ -639,13 +639,16 @@ class PaddleOcrEngine(BaseOcrEngine):
         paddle_lang = kwargs.pop("paddle_lang", None)
         ocr = self._get_ocr(lang=paddle_lang)
 
-        # 이미지 열기 + RGB 변환 (RGBA/L/P 등 → RGB)
-        # 왜: PaddleOCR은 3채널 RGB numpy 배열만 받는다.
-        #      RGBA(투명 포함), L(흑백), P(팔레트)는 에러를 발생시킨다.
+        # 이미지 열기 + 3채널 변환 (RGBA/L/P 등 → RGB) → BGR 배열
+        # 왜 3채널: RGBA(투명 포함), L(흑백), P(팔레트)는 에러를 발생시킨다.
+        # 왜 BGR: PaddleOCR 3.x(PaddleX)는 numpy 배열을 cv2처럼 BGR로 읽는다. PIL의 RGB를 그대로
+        #   넘기면 빨강·파랑이 뒤바뀐 그림을 읽는다 — 예외 없이 결과만 달라진다(합성 한글 6쪽에서
+        #   줄 상자 60개 중 5개가 달랐다, 2026-11-29 웹 판 대조). 뒤집은 보기는 음수 stride라
+        #   연속 배열로 복사해 넘긴다. tests/test_paddle_bgr_20261129.py가 지킨다.
         img = Image.open(io.BytesIO(image_bytes))
         if img.mode != "RGB":
             img = img.convert("RGB")
-        img_array = np.array(img)
+        img_array = np.ascontiguousarray(np.array(img)[:, :, ::-1])
 
         # 세로쓰기에서는 각도 분류(cls)를 끈다.
         # 왜: use_angle_cls=True로 초기화해도, 세로쓰기 이미지에서
