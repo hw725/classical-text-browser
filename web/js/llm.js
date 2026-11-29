@@ -81,6 +81,26 @@ export function buildUserPrompt(prompt, direction, language) {
 const MAX_TOKENS = 8192;
 
 /**
+ * Gemini 사고를 끄는 설정(REST generationConfig.thinkingConfig). 로컬 앱
+ * `gemini_provider._build_thinking_config(think=False)`(D-159)와 같은 규칙 — 시험이 둘을 대조한다.
+ * 웹 판은 판독·번역에 사고를 쓰지 않는다(D-074). 끄지 않으면 사고 토큰이 maxOutputTokens를 먹어 JSON 답이 잘린다.
+ *   - 3 세대 이후: 단계(thinkingLevel)로 정한다. 끌 수 없는 모델이 있어 최저 단계 — minimal은 3.8 이전 Flash만,
+ *     그 밖(4 세대·3.8·Pro)은 low
+ *   - 2.5 이하: thinkingBudget 0. 단 Pro는 0을 거부해 아무것도 보내지 않는다(null)
+ * 입력: 모델 이름(`models/` 앞머리 허용). 출력: { thinkingLevel } | { thinkingBudget } | null
+ */
+export function geminiThinkingConfig(model) {
+  const name = String(model || "").toLowerCase().replace(/^models\//, "");
+  const pro = name.includes("pro");
+  const m = /^gemini-(\d+)(?:\.(\d+))?/.exec(name);
+  const gen = m ? [Number(m[1]), Number(m[2] || 0)] : null;
+  const atLeast = (a, b) => gen && (gen[0] > a || (gen[0] === a && gen[1] >= b));
+  if (atLeast(3, 0)) return { thinkingLevel: !atLeast(3, 8) && !pro ? "minimal" : "low" };
+  if (pro) return null;
+  return { thinkingBudget: 0 };
+}
+
+/**
  * 회사마다 다른 요청 모양을 만든다. 네트워크는 건드리지 않는다.
  * 입력: provider(정의), { key, model, system, user, image: { mime, base64 } | 없음(글만 — 번역), maxTokens }
  * 출력: { url, init } — fetch(url, init)로 보낸다.
@@ -136,7 +156,11 @@ export function buildRequest(provider, { key, model, system, user, image = null,
                 parts: [...(image ? [{ inline_data: { mime_type: image.mime, data: image.base64 } }] : []), { text: user }],
               },
             ],
-            generationConfig: { maxOutputTokens: limit, responseMimeType: "application/json" },
+            generationConfig: {
+              maxOutputTokens: limit,
+              responseMimeType: "application/json",
+              ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}),
+            },
           },
         ),
       };

@@ -1731,3 +1731,63 @@ console.log(JSON.stringify([5, 6000].map((n) => Array.from(W.glyphlessFont(n))))
             assert len(g) >= 10, (n, i)
             contours, x0, y0, x1, y1 = struct.unpack(">hhhhh", g[:10])
             assert contours == 1 and x1 > x0 and y1 > y0, (n, i)
+
+
+_GEMINI_MODELS = [
+    "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3-flash-preview",
+    "gemini-3-pro-preview", "gemini-3.1-pro-preview", "gemini-2.5-flash", "gemini-2.5-pro",
+    "gemini-2.0-flash", "models/gemini-4-hydrogen", "나중-모델",
+]
+
+
+def test_web_gemini_thinking_matches_local_provider(tmp_path):
+    """웹 판이 Gemini를 부를 때의 사고 설정이 로컬 앱과 같다
+    (gemini_provider._build_thinking_config, D-159).
+
+    웹 판은 사고를 끈다(D-074 — 판독·번역은 사고 없이).
+    3 세대 이후는 thinkingLevel(끌 수 없어 최저 단계), 2.5 이하는 thinkingBudget 0,
+    Pro 2.5는 0을 거부하므로 보내지 않는다.
+    사고를 안 끄면 사고 토큰이 maxOutputTokens를 먹어 JSON 답이 잘린다.
+    """
+    import types as _types
+
+    from llm.providers.gemini_provider import GeminiProvider
+
+    fake = _types.SimpleNamespace(ThinkingConfig=lambda **kw: kw)
+    want = {}
+    for m in _GEMINI_MODELS:
+        short = m.split("/", 1)[1] if m.startswith("models/") else m
+        cfg = GeminiProvider._build_thinking_config(fake, short, False, 0)
+        # REST 이름으로 옮긴다(파이썬 SDK는 thinking_level·thinking_budget)
+        rest = {"thinking_level": "thinkingLevel", "thinking_budget": "thinkingBudget"}
+        want[m] = None if cfg is None else {rest[k]: v for k, v in cfg.items()}
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const models = {json.dumps(_GEMINI_MODELS)};
+const got = Object.fromEntries(models.map((m) => [m, L.geminiThinkingConfig(m)]));
+const prov = {{ id: "gemini", api_base: "https://g.example/v1beta" }};
+const req = (m) => L.buildRequest(prov, {{ key: "k", model: m, system: "s", user: "u" }});
+const body = (m) => JSON.parse(req(m).init.body);
+console.log(JSON.stringify({{ got, hyd: body("gemini-4-hydrogen"), pro: body("gemini-2.5-pro") }}));
+""",
+    )
+    assert out["got"] == want
+    assert want["gemini-4-hydrogen"] == {"thinkingLevel": "low"}
+    assert want["gemini-2.5-flash"] == {"thinkingBudget": 0}
+    assert out["hyd"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingConfig" not in out["pro"]["generationConfig"]
+
+
+def test_hangul_kind_warns_hanja_is_dropped():
+    """「순한글 문헌」 카드가 한자는 빠진다고 미리 말한다.
+
+    그 엔진(korean_PP-OCRv5_mobile_rec)의 글자표에 한자가 0자라, 국한문 쪽을 읽으면
+    한자가 아무 표시 없이 빠지고 앞뒤 글이 붙는다
+    (국한문 논문 15쪽 실측: 한글 CER 3.2%, 한자 100% 누락). 가리키는 카드도 있어야 한다.
+    """
+    src = (WEB / "js" / "app.js").read_text(encoding="utf-8")
+    m = re.search(r'id: "hangul",[^}]*?note: "([^"]*)"', src, re.S)
+    assert m, "순한글 카드 정의를 찾지 못했다"
+    assert "한자는 읽지 못하고 빠집니다 — 한자가 섞이면 「한자가 섞인 논문·그 밖」" in m.group(1)
+    assert 'title: "한자가 섞인 논문·그 밖"' in src

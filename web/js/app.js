@@ -59,7 +59,13 @@ const KINDS = [
   { id: "print", title: "한문·일본어 활자본", note: "활자로 찍은 근현대 책·신문", engine: "ndlocr" },
   { id: "koten", title: "고전적(목판·필사)", note: "목판본·필사본·고활자본", engine: "koten" },
   // NDL 두 엔진은 글자표에 한글이 없어 한글을 읽지 못한다 — 한글은 이 엔진으로만
-  { id: "hangul", title: "순한글 문헌", note: "한글로 된 책·문서(가로쓰기)", engine: "hangul" },
+  {
+    id: "hangul",
+    title: "순한글 문헌",
+    // 이 엔진(korean_PP-OCRv5_mobile_rec)의 글자표에 한자가 0자다 — 한자는 아무 표시 없이 빠지고 앞뒤 글이 붙는다(실측)
+    note: "한글로 된 책·문서(가로쓰기). 한자는 읽지 못하고 빠집니다 — 한자가 섞이면 「한자가 섞인 논문·그 밖」",
+    engine: "hangul",
+  },
   {
     id: "magazine",
     title: "국한문 잡지",
