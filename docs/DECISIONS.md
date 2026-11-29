@@ -9511,3 +9511,41 @@ SSE·원격 403·전달 머리 403·다른 출처 403·무타입 415·`%5C`·`%2
 
 **남은 것.** 3.10 갈래는 돌려 보지 않았다. 사용자가 쓰는 `.venv-gpu`는 병합 뒤에 맞춘다. `app.routes`를 직접 훑는 새 시험을 쓰면
 같은 구멍이 다시 생긴다 — `tests/route_list.py`를 쓴다.
+
+---
+
+## D-159: API 키 세 회사의 기본 모델을 현행 세대로 올린다 — 옛 이름은 남긴다 (2026-11-29)
+
+**상황.** 사용자 지시: 《LLM 3사 연결 모델 예시가 너무 옛날 모델이니까 전부 최신 버전 모델명으로 올려줘》.
+연결 정의(`src/llm/providers.json`, D-157)의 기본이 `claude-sonnet-5`·`gpt-5.4-mini`·`gemini-2.5-flash`였다.
+
+**결정.**
+
+1. **기본 모델**: Anthropic `claude-sonnet-5-5`, OpenAI `gpt-6.1-terra`, Gemini `gemini-4-hydrogen`. 근거는 2026-11-29에 읽은
+   공식 문서 — platform.claude.com 모델 개요·가격(현행 넷 fable-5-2·opus-5-5·sonnet-5-5·haiku-5-5), developers.openai.com
+   모델 표(gpt-6.2-astra $8/$40·gpt-6.2-sol $2/$10·gpt-6.1-terra $1/$5·gpt-6-luna $0.1/$0.5), aistudio.google.com 모델·가격
+   (Gemini 4 넷 모두 Text·Image·PDF 입력, 3.8-flash는 《previous-generation》). OpenAI는 옛 기본(mini)과 같은 가격대이면서
+   이미지 판독에 맞는 terra를, Gemini는 일상용인 hydrogen을 골랐다.
+2. **손 목록(API를 못 부를 때의 폴백·단가 힌트)에 현행 세대를 앞에 넣고 옛 모델은 지우지 않는다.** 서고 `.env`의
+   `ANTHROPIC_MODEL`·`OPENAI_MODEL`·`GEMINI_MODEL`에 옛 이름이 적혀 있을 수 있다. 단가는 공식 가격 페이지 값이다 —
+   Gemini carbon·argon(12/1)·3.8-flash(2027-01-01)처럼 인상이 예고된 것은 오른 뒤 값을 적었다(예산은 높게 잡는 쪽이 덜 위험).
+3. **Gemini 3 이후는 사고를 단계(`thinking_level`)로 보낸다**(`GeminiProvider._build_thinking_config`). 그전에는 사고 끔에
+   `thinking_budget=0`을 보냈는데, google-genai 3.6.1의 설명은 《Gemini 3.5부터 thinking_budget은 지원하지 않고 설정하면
+   사용자 오류》이고 공식 사고 문서는 `thinking_level`만 적는다. 새 기본 hydrogen에서 OCR 기본 경로(사고 끔)가 통째로 죽을
+   자리였다. 끔 → `minimal`(3.8 이전 Flash 계열) 또는 `low`(Gemini 4·3.8-flash·Pro — 끌 수 없고 low가 최저), 켬 → `high`
+   (표의 모든 3·4 세대가 받는다). 2.5 이하는 예전 그대로 예산.
+4. **OpenAI 목록 거르개에 `gpt-6`을 더했다**(`OpenAiProvider._MODEL_KEEP`). `^(gpt-5|gpt-4.1|o[1-9])`라 API 목록을 받는 순간
+   gpt-6 세대가 통째로 빠지고 새 기본이 드롭다운에 없었다. 추론 강도는 그대로 맞다 — gpt-6 세대에 minimal이 없어 끔은 `low`.
+5. **Anthropic은 고칠 분기가 없었다.** 현행 넷은 adaptive이고 `_uses_thinking_budget`의 앞 세대 이름에 걸리지 않는다.
+
+**고치지 않은 것.** 옛 판 기록(user-guide의 v1.4.3 서술, 이 파일의 앞 결정)·시험 픽스처의 옛 이름(무엇을 재는 시험인지가
+모델 이름과 무관한 것). 라우터 docstring의 예시 표기도 그대로다.
+
+**미검증.** 실제 호출은 하지 않았다(비용 승인 없음) — 가짜 객체로 인자만 쟀다. Gemini 4가 `thinking_level: high`·`low`를
+실제로 받는지, `thinking_budget`을 실제로 거부하는지는 문서·SDK 설명에 따른 것이다. gpt-6 세대의 Chat Completions
+`reasoning_effort` 수용도 모델 표의 단계 목록에 따른 것이다.
+
+**시험.** `tests/test_llm_vision_reasoning.py::TestGeminiThinkingConfig`(3·4 세대 단계, 고치기 전 실패 확인)·
+`TestOpenAiVisionKwargs`(gpt-6 세대 강도)·`TestAnthropicVision`(haiku-5-5 adaptive),
+`tests/test_openai_compat_provider.py::test_openai_list_keeps_gpt6_generation`(고치기 전 실패 확인),
+`tests/test_llm_provider_catalog.py::test_vendor_defaults_are_current_generation_and_in_hand_lists`.

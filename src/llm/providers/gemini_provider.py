@@ -36,9 +36,31 @@ class GeminiProvider(BaseLlmProvider):
         """모델을 지정하지 않은 호출(「자동」)이 쓸 모델. .env GEMINI_MODEL이 있으면 그것."""
         return (self.config.get("gemini_model") or "").strip() or self.DEFAULT_MODEL
 
-    # 주요 모델 목록 (2026-02 기준)
-    # Gemini 3 시리즈는 preview 상태. 안정성이 필요하면 2.5 사용.
+    # 손 목록 — API(models.list)를 못 부를 때의 폴백이자 층(cost)·단가 힌트다.
+    # 앞 다섯은 2026-11-29 공식 문서의 현행 세대(D-159): Gemini 4 넷(모두 Text·Image·PDF 입력)과
+    # 바로 앞 세대 Flash. 단가(1K 토큰당 USD)는 aistudio.google.com/docs/pricing의 Standard 값이다.
+    # 예정된 인상이 적힌 모델(carbon·argon 12/1, 3.8-flash 2027-01-01)은 오른 뒤 값을 적는다 —
+    # 예산 추정은 낮게 잡는 것보다 높게 잡는 쪽이 덜 위험하다.
+    # 그 뒤는 앞 세대 — 지우지 않는다(서고 .env GEMINI_MODEL에 옛 이름이 적혀 있을 수 있다).
     MODELS = [
+        {
+            "name": "gemini-4-hydrogen",
+            "vision": True,
+            "cost": "low",
+            "input": 0.0015,
+            "output": 0.0075,
+        },
+        {"name": "gemini-4-carbon", "vision": True, "cost": "high", "input": 0.004, "output": 0.02},
+        {"name": "gemini-4-neon", "vision": True, "cost": "medium", "input": 0.003,
+         "output": 0.015},
+        {"name": "gemini-4-argon", "vision": True, "cost": "high", "input": 0.004, "output": 0.02},
+        {
+            "name": "gemini-3.8-flash",
+            "vision": True,
+            "cost": "low",
+            "input": 0.0015,
+            "output": 0.0075,
+        },
         {
             "name": "gemini-2.5-flash",
             "vision": True,
@@ -468,6 +490,21 @@ class GeminiProvider(BaseLlmProvider):
             raw={"model": selected_model, "finish_reason": finish_reason},
         )
 
+    _GEN = re.compile(r"^gemini-(\d+)(?:\.(\d+))?")
+
+    @staticmethod
+    def _thinking_level_generation(model: str) -> Optional[tuple[int, int]]:
+        """사고를 단계(thinking_level)로 정하는 세대(3 이후)면 (주, 부) 판 번호, 아니면 None.
+
+        입력: 모델 이름(예: gemini-4-hydrogen → (4, 0), gemini-3.8-flash → (3, 8))
+        출력: (주, 부) 또는 None(2.5 이하·이름을 못 읽음 — 예전처럼 thinking_budget을 쓴다)
+        """
+        m = GeminiProvider._GEN.match((model or "").lower())
+        if not m:
+            return None
+        gen = (int(m.group(1)), int(m.group(2) or 0))
+        return gen if gen >= (3, 0) else None
+
     @staticmethod
     def _build_thinking_config(types_mod, model: str, think, thinking_budget: int):
         """think 요청을 Gemini ThinkingConfig로 옮긴다. 만들 수 없으면 None.
@@ -489,6 +526,19 @@ class GeminiProvider(BaseLlmProvider):
         thinking_cls = getattr(types_mod, "ThinkingConfig", None)
         if thinking_cls is None or think is None:
             return None
+        level_gen = GeminiProvider._thinking_level_generation(model)
+        if level_gen is not None:
+            # Gemini 3 이후(D-159): 토큰 예산이 아니라 단계(thinking_level)로 정한다. 3.5 이후는
+            # thinking_budget을 보내면 사용자 오류다(google-genai 3.6.1 types.py 설명).
+            # 예산(토큰 수)은 max_output_tokens 여유로만 남는다(호출부가 더한다).
+            #   - 켬 → "high": 공식 표의 모든 3·4 세대 모델이 받는 단계다.
+            #   - 끔 → 끌 수 없는 모델이 있어 가장 낮은 단계로. minimal은 3.8 이전 Flash 계열만
+            #     받고 Gemini 4·3.8-flash·Pro는 low가 최저다(aistudio.google.com/docs/thinking,
+            #     2026-11-29 확인). 모르는 새 모델은 low — 표에 나온 모든 모델이 받는다.
+            if think is False:
+                minimal_ok = level_gen < (3, 8) and "pro" not in (model or "").lower()
+                return thinking_cls(thinking_level="minimal" if minimal_ok else "low")
+            return thinking_cls(thinking_level="high", include_thoughts=False)
         if think is False:
             if "pro" in (model or "").lower():
                 return None

@@ -49,7 +49,14 @@ class OpenAiProvider(BaseLlmProvider):
     # gpt-5.6까지 나왔는데 목록은 gpt-5.2까지였다). 아래는 API를 못 부를 때의 폴백이자
     # 가격·비전 힌트다. 가격(1K 토큰당 USD)은 공식 표에서 확인한 것만 적는다 —
     # 없는 모델은 _estimate_cost의 기본값으로 추정한다. 출처: https://platform.openai.com/docs/pricing
+    # 앞 넷은 2026-11-29 공식 모델 표(developers.openai.com/api/docs/models)의 현행 플래그십이다
+    # (D-159, 모두 글·이미지 입력). 그 뒤 앞 세대는 지우지 않는다 — 서고 .env OPENAI_MODEL에
+    # 옛 이름이 적혀 있을 수 있다.
     MODELS = [
+        {"name": "gpt-6.1-terra", "vision": True, "cost": "low", "input": 0.001, "output": 0.005},
+        {"name": "gpt-6-luna", "vision": True, "cost": "lowest", "input": 0.0001, "output": 0.0005},
+        {"name": "gpt-6.2-sol", "vision": True, "cost": "medium", "input": 0.002, "output": 0.01},
+        {"name": "gpt-6.2-astra", "vision": True, "cost": "high", "input": 0.008, "output": 0.04},
         {
             "name": "gpt-5-nano",
             "vision": True,
@@ -73,7 +80,9 @@ class OpenAiProvider(BaseLlmProvider):
     }
 
     # API 목록에서 남길 것: 대화 모델. 실시간·음성·이미지 생성·임베딩·검색 전용은 뺀다.
-    _MODEL_KEEP = re.compile(r"^(gpt-5|gpt-4\.1|o[1-9])")
+    # gpt-6은 D-159(2026-11-29)에 더했다 — 빠져 있어 API 목록을 받는 순간 현행 세대가 통째로
+    # 사라지고 gpt-5 세대만 드롭다운에 남았다(gpt-image·gpt-realtime은 머리가 달라 걸리지 않는다).
+    _MODEL_KEEP = re.compile(r"^(gpt-6|gpt-5|gpt-4\.1|o[1-9])")
     _MODEL_DROP = re.compile(
         r"realtime|audio|tts|transcribe|image|embedding|moderation|search|codex|instruct"
     )
@@ -515,7 +524,8 @@ class OpenAiProvider(BaseLlmProvider):
         """reasoning_effort="minimal"을 받는 모델인가.
 
         gpt-5·gpt-5-mini·gpt-5-nano(및 날짜 접미 판)만 받는다. gpt-5.1·5.2는
-        none|low|medium|high 계열이라 "minimal"을 거부한다(400). 사고 끔이 OCR의
+        none|low|medium|high 계열이라 "minimal"을 거부한다(400). gpt-6 세대도 minimal이 없다
+        (6.2는 low~max, 6.1-terra·6-luna는 none~max — 공식 모델 표, 2026-11-29). 사고 끔이 OCR의
         기본값이라 이 판정이 틀리면 기본 경로가 통째로 죽는다.
         """
         name = (model or "").lower()
