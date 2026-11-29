@@ -37,7 +37,20 @@ REPO = Path(__file__).resolve().parent.parent
 WEB_DIR = REPO / "web"
 NETLIFY_TOML = REPO / "netlify.toml"
 CACHE = Path.home() / ".cache" / "classical-text-browser"
-LOCAL_MODEL_DIRS = {"ndlocr": CACHE / "ndlocr-models", "koten": CACHE / "ndlkotenocr-models"}
+LOCAL_MODEL_DIRS = {
+    "ndlocr": CACHE / "ndlocr-models",
+    "koten": CACHE / "ndlkotenocr-models",
+    # PaddleOCR 한국어: 로컬 앱은 ONNX를 쓰지 않으므로 웹 판 검증용으로 따로 받아 둔 자리
+    # (Hugging Face 커밋 고정 주소에서 받은 inference.onnx를 det_/rec_ 앞붙이로 저장했다)
+    "paddle": CACHE / "paddle-web",
+}
+# 웹 판 모델 표의 파일 이름 → 위 폴더 안의 실제 이름(같으면 적지 않는다)
+LOCAL_MODEL_ALIASES = {
+    "paddle": {
+        "PP-OCRv5_mobile_det.onnx": "det_inference.onnx",
+        "korean_PP-OCRv5_mobile_rec.onnx": "rec_inference.onnx",
+    },
+}
 
 
 def load_header_rules(path: Path = NETLIFY_TOML) -> list[tuple[str, dict[str, str]]]:
@@ -84,7 +97,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 and parts[3].endswith(".onnx")
                 and "\\" not in parts[3]
             ):
-                return str(LOCAL_MODEL_DIRS[parts[2]] / parts[3])
+                name = LOCAL_MODEL_ALIASES.get(parts[2], {}).get(parts[3], parts[3])
+                return str(LOCAL_MODEL_DIRS[parts[2]] / name)
             return str(WEB_DIR / "__not_found__")
         for prefix, root in self.extra_mounts.items():
             if clean.startswith(prefix + "/"):

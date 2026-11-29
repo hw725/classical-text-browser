@@ -270,8 +270,10 @@ function roundHalfEven(v) {
  * 한 축의 원본 자리와 두 무게(정수, 합 2048)를 센다.
  * OpenCV는 이 셈을 float(32비트)로 한다 — Math.fround로 같은 자리에서 끊는다.
  */
-function cvLinearTable(inSize, outSize) {
-  const scale = inSize / outSize; // double (OpenCV: 1/inv_scale)
+function cvLinearTable(inSize, outSize, clampEdges = true) {
+  // OpenCV: inv_scale = (double)dsize/ssize, scale = 1./inv_scale — inSize/outSize와 끝자리가 다를 수 있어
+  // fx가 경계에서 갈린다(2026-11-29: 692→704에서 929값이 1씩 달랐다). 원본 셈 순서를 그대로 따른다.
+  const scale = 1 / (outSize / inSize);
   const ofs = new Int32Array(outSize);
   const a0 = new Int32Array(outSize);
   const a1 = new Int32Array(outSize);
@@ -279,11 +281,14 @@ function cvLinearTable(inSize, outSize) {
     let fx = Math.fround((dx + 0.5) * scale - 0.5);
     let sx = Math.floor(fx);
     fx = Math.fround(fx - sx);
-    if (sx < 0) {
+    // 가로(x)만 가장자리에서 자리를 붙잡고 무게를 (1, 0)으로 둔다. 세로(y)는 OpenCV가 붙잡지 않는다 —
+    // sy = -1, 무게 (1−fy, fy)를 그대로 두고 행을 읽을 때만 0으로 자른다. 같은 행 둘을 두 무게로 섞으면
+    // 벡터 반올림이 (2048, 0)과 달라진다(2026-11-29: 692→704 확대에서 첫 행들 929값이 1씩 달랐다).
+    if (clampEdges && sx < 0) {
       fx = 0;
       sx = 0;
     }
-    if (sx + 1 >= inSize) {
+    if (clampEdges && sx + 1 >= inSize) {
       if (sx >= inSize - 1) {
         fx = 0;
         sx = inSize - 1;
@@ -326,7 +331,7 @@ export function resizeCvLinear(img, outW, outH) {
     return resizeCvArea2x(img, outW, outH);
   }
   const xt = cvLinearTable(inW, outW);
-  const yt = cvLinearTable(inH, outH);
+  const yt = cvLinearTable(inH, outH, false);
   const cn = 3;
   const rowLen = outW * cn;
   // 가로 단계: 원본 행마다 정수 합(×2048) 한 줄. 같은 원본 행을 여러 번 쓰므로 캐시한다.
@@ -356,8 +361,9 @@ export function resizeCvLinear(img, outW, outH) {
   // 실측(opencv-python 4.10): 행 끝의 꼬리까지 모두 벡터 셈과 같은 값이 나온다 —
   // 스칼라 셈으로 꼬리를 돌리면 작은 출력(18×12 등)에서 몇 화소가 1씩 달랐다.
   for (let dy = 0; dy < outH; dy++) {
-    const sy = yt.ofs[dy];
-    const sy1 = Math.min(sy + 1, inH - 1);
+    const clampY = (v) => (v < 0 ? 0 : v > inH - 1 ? inH - 1 : v);
+    const sy = clampY(yt.ofs[dy]);
+    const sy1 = clampY(yt.ofs[dy] + 1);
     const b0 = yt.a0[dy];
     const b1 = yt.a1[dy];
     const S0 = hrow(sy);

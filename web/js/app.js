@@ -54,12 +54,8 @@ import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-sto
 const KINDS = [
   { id: "print", title: "한문·일본어 활자본", note: "활자로 찍은 근현대 책·신문", engine: "ndlocr" },
   { id: "koten", title: "고전적(목판·필사)", note: "목판본·필사본·고활자본", engine: "koten" },
-  {
-    id: "hangul",
-    title: "순한글 문헌",
-    note: "한글로 된 책·문서 · 준비 중(그동안은 맨 아래 LLM 판독)",
-    info: "순한글 엔진(PaddleOCR 한국어)은 곧 붙입니다. 지금의 두 엔진(NDL)은 글자표에 한글이 없어 한글을 읽지 못합니다.",
-  },
+  // NDL 두 엔진은 글자표에 한글이 없어 한글을 읽지 못한다 — 한글은 이 엔진으로만
+  { id: "hangul", title: "순한글 문헌", note: "한글로 된 책·문서(가로쓰기)", engine: "hangul" },
   {
     id: "magazine",
     title: "국한문 잡지",
@@ -79,6 +75,7 @@ const KINDS = [
 const LLM_DEFAULTS = {
   print: { direction: "vertical_rtl", language: "classical_chinese" },
   koten: { direction: "vertical_rtl", language: "classical_chinese" },
+  hangul: { direction: "horizontal_ltr", language: "korean" },
 };
 
 // ── 작은 도우미 ──────────────────────────────────────────────────
@@ -1977,7 +1974,11 @@ async function renderStored() {
       ),
     );
   }
-  box.append(h("p", { text: `모델 전체 크기: NDLOCR-Lite ${formatSize(totalSize(ENGINES.ndlocr))}, 古典籍OCR-Lite ${formatSize(totalSize(ENGINES.koten))}` }));
+  box.append(
+    h("p", {
+      text: `모델 전체 크기: NDLOCR-Lite ${formatSize(totalSize(ENGINES.ndlocr))}, 古典籍OCR-Lite ${formatSize(totalSize(ENGINES.koten))}, PaddleOCR 한국어 ${formatSize(totalSize(ENGINES.hangul))}`,
+    }),
+  );
 }
 
 // ── 시작 ─────────────────────────────────────────────────────────

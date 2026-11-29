@@ -34,11 +34,6 @@ export function pyRound(x) {
   return r;
 }
 
-/** Clipper의 Round — 반은 0에서 먼 쪽으로 */
-function clipperRound(x) {
-  return x < 0 ? Math.ceil(x - 0.5) : Math.floor(x + 0.5);
-}
-
 export const PADDLE_DET_DEFAULTS = {
   limitSideLen: 64,
   limitType: "min",
@@ -129,76 +124,225 @@ export function convexHull(points) {
   return lower.concat(upper);
 }
 
+// ── OpenCV 4.10 cv::minAreaRect · RotatedRect::points 옮김 ─────────────
+// 원본: modules/imgproc/src/rotcalipers.cpp(rotatingCalipers·minAreaRect), modules/core/src/types.cpp(points).
+// C++의 float 셈을 한 단계마다 f32로 자르고, double로 하는 셈은 그대로 둔다 — 그래야 꼭짓점이 비트까지 같다.
+// 왜 이렇게까지 하는가: 다음 단계(unclip)가 꼭짓점을 정수로 **자른다**(pyclipper). 글줄 상자 꼭짓점은
+// 91.97·92.005처럼 정수 바로 옆에 붙는 일이 흔해, 소수 셋째 자리 차이가 1px 차이로 커진다(2026-11-29 실측:
+// 근사 셈일 때 60상자 중 36개만 비트 일치, 최종 상자 37/60 일치).
+// 볼록 껍질은 이 파일의 convexHull을 쓴다 — 시작점·방향이 cv2와 달라도 결과가 같았다(910가지 순환·역순 실측).
+
+const FLT_MAX = 3.4028234663852886e38;
+
 /**
- * 최소 넓이 사각형. 출력: { corners: [[x,y]×4](float32), w, h }
- * 축에 나란한 답이 다른 각도와 넓이가 같으면 축에 나란한 쪽을 고른다 — cv2가 축 정렬 사각형에 내는 답과 맞춘다.
+ * cv::convexHull(clockwise=false)이 내는 **순서**까지 맞춘 볼록 껍질.
+ * 방향: 화면 좌표(y 아래)로 시계 방향(cv2 Sklansky와 같다 — 2026-11-29 cv2 4.10 실측).
+ * 시작점: cv2는 껍질 꼭짓점의 입력 번호가 차례로 오르거나 내리게 순환 이동한다.
+ *   order "contour": 입력이 cv2.findContours 윤곽선이라고 본다 — 윤곽선은 맨 위·맨 왼 화소에서 시작해
+ *     화면 반시계로 돈다. 그래서 껍질은 그 꼭짓점(v0)의 시계 방향 다음에서 시작해 v0로 끝난다.
+ *     (이 파일의 components()는 윤곽선 대신 행 양끝 점을 주므로 번호 대신 이 규칙을 쓴다.)
+ *   order "input": 입력 순서의 번호로 cv2의 순환 이동을 그대로 한다.
+ * 왜 순서까지: 넓이가 같은 후보가 여럿이면(축에 나란한 상자에서 흔하다) 회전 캘리퍼스가 마지막 것을 고르는데,
+ * 어느 것이 마지막인지가 시작점에 달렸고, 고른 변에 따라 꼭짓점이 781과 780.99988로 갈린다.
  */
-export function minAreaRect(points) {
-  const hull = convexHull(points);
-  if (hull.length === 0) return { corners: [[0, 0], [0, 0], [0, 0], [0, 0]], w: 0, h: 0 };
-  if (hull.length < 3) {
-    const xs = hull.map((p) => p[0]);
-    const ys = hull.map((p) => p[1]);
-    return axisRect(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+export function cvHull(points, order = "input") {
+  const n = points.length;
+  const idx = points.map((_, i) => i).sort((a, b) => points[a][0] - points[b][0] || points[a][1] - points[b][1] || a - b);
+  const cr = (o, a, b) =>
+    (points[a][0] - points[o][0]) * (points[b][1] - points[o][1]) - (points[a][1] - points[o][1]) * (points[b][0] - points[o][0]);
+  // 같은 점은 하나만(cv2도 겹친 점을 껍질에 두 번 넣지 않는다)
+  const uniq = idx.filter((v, i) => i === 0 || points[v][0] !== points[idx[i - 1]][0] || points[v][1] !== points[idx[i - 1]][1]);
+  if (uniq.length < 3) return uniq.map((i) => points[i]);
+  const lower = [];
+  for (const p of uniq) {
+    while (lower.length >= 2 && cr(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
   }
-  const xs = hull.map((p) => p[0]);
-  const ys = hull.map((p) => p[1]);
-  const ax = axisRect(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
-  let best = { area: ax.w * ax.h, rect: ax };
-  for (let i = 0; i < hull.length; i++) {
-    const p = hull[i];
-    const q = hull[(i + 1) % hull.length];
-    const dx = q[0] - p[0];
-    const dy = q[1] - p[1];
-    const len = Math.hypot(dx, dy);
-    if (len === 0 || dx === 0 || dy === 0) continue; // 축에 나란한 변은 위의 축 정렬 답과 같다
-    const ux = dx / len;
-    const uy = dy / len;
-    let minU = Infinity;
-    let maxU = -Infinity;
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (const r of hull) {
-      const u = r[0] * ux + r[1] * uy;
-      const v = -r[0] * uy + r[1] * ux;
-      if (u < minU) minU = u;
-      if (u > maxU) maxU = u;
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
+  const upper = [];
+  for (let i = uniq.length - 1; i >= 0; i--) {
+    const p = uniq[i];
+    while (upper.length >= 2 && cr(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  upper.pop();
+  lower.pop();
+  let h = lower.concat(upper); // 화면 시계 방향
+  if (h.length < 3) return h.map((i) => points[i]);
+  if (order === "contour") {
+    let v0 = 0;
+    for (let i = 1; i < h.length; i++) {
+      const p = points[h[i]];
+      const q = points[h[v0]];
+      if (p[1] < q[1] || (p[1] === q[1] && p[0] < q[0])) v0 = i;
     }
-    const area = (maxU - minU) * (maxV - minV);
-    if (area < best.area - 1e-9) {
-      const pt = (u, v) => [f32(u * ux - v * uy), f32(u * uy + v * ux)];
-      best = {
-        area,
-        rect: {
-          corners: [pt(minU, minV), pt(maxU, minV), pt(maxU, maxV), pt(minU, maxV)],
-          w: maxU - minU,
-          h: maxV - minV,
-        },
-      };
+    const s = (v0 + 1) % h.length;
+    h = h.slice(s).concat(h.slice(0, s));
+  } else {
+    // convhull.cpp 끝의 순환 이동을 그대로
+    const m = h.length;
+    let minI = 0;
+    let maxI = 0;
+    let lt = 0;
+    let broke = false;
+    for (let i = 1; i < m; i++) {
+      lt += h[i - 1] < h[i] ? 1 : 0;
+      if (lt > 1 && lt <= i - 2) {
+        broke = true;
+        break;
+      }
+      if (h[i] < h[minI]) minI = i;
+      if (h[i] > h[maxI]) maxI = i;
+    }
+    const mm = Math.abs(maxI - minI);
+    if (!broke && (mm === 1 || mm === m - 1) && (lt <= 1 || lt >= m - 2)) {
+      const asc = (maxI + 1) % m === minI;
+      const i0 = asc ? minI : maxI;
+      if (i0 > 0) {
+        const r = h.slice(i0).concat(h.slice(0, i0));
+        let ok = true;
+        for (let i = 0; i < m - 1; i++) if (asc !== r[i] < r[i + 1]) ok = false;
+        if (ok) h = r;
+      }
     }
   }
-  return best.rect;
+  return h.map((i) => points[i]);
 }
 
-function axisRect(x0, y0, x1, y1) {
+/** 입력: 점 목록(정수 또는 float32). 출력: { cx, cy, w, h, angle(도) } — 모두 float32 값 */
+export function cvMinAreaRect(points, order = "input") {
+  const P = cvHull(points, order).map((p) => [f32(p[0]), f32(p[1])]);
+  const n = P.length;
+  if (n === 0) return { cx: 0, cy: 0, w: 0, h: 0, angle: 0 };
+  if (n === 1) return { cx: P[0][0], cy: P[0][1], w: 0, h: 0, angle: 0 };
+  if (n === 2) {
+    const dx = f32(P[1][0] - P[0][0]);
+    const dy = f32(P[1][1] - P[0][1]);
+    const a = f32(Math.atan2(dy, dx));
+    return {
+      cx: f32(f32(P[0][0] + P[1][0]) * 0.5),
+      cy: f32(f32(P[0][1] + P[1][1]) * 0.5),
+      w: f32(Math.sqrt(dx * dx + dy * dy)),
+      h: 0,
+      angle: f32(f32(a * 180) / Math.PI),
+    };
+  }
+  // rotatingCalipers(CALIPERS_MINAREARECT)
+  const vx = new Array(n);
+  const vy = new Array(n);
+  const inv = new Array(n);
+  let left = 0;
+  let bottom = 0;
+  let right = 0;
+  let top = 0;
+  let pt0 = P[0];
+  let leftX = pt0[0];
+  let rightX = pt0[0];
+  let topY = pt0[1];
+  let bottomY = pt0[1];
+  for (let i = 0; i < n; i++) {
+    if (pt0[0] < leftX) (leftX = pt0[0]), (left = i);
+    if (pt0[0] > rightX) (rightX = pt0[0]), (right = i);
+    if (pt0[1] > topY) (topY = pt0[1]), (top = i);
+    if (pt0[1] < bottomY) (bottomY = pt0[1]), (bottom = i);
+    const pt = P[i + 1 < n ? i + 1 : 0];
+    const dx = f32(pt[0] - pt0[0]);
+    const dy = f32(pt[1] - pt0[1]);
+    vx[i] = dx;
+    vy[i] = dy;
+    inv[i] = f32(1 / Math.sqrt(dx * dx + dy * dy));
+    pt0 = pt;
+  }
+  let orientation = 0;
+  {
+    let ax = vx[n - 1];
+    let ay = vy[n - 1];
+    for (let i = 0; i < n; i++) {
+      const c = ax * vy[i] - ay * vx[i];
+      if (c !== 0) {
+        orientation = c > 0 ? 1 : -1;
+        break;
+      }
+      ax = vx[i];
+      ay = vy[i];
+    }
+  }
+  let baseA = orientation;
+  let baseB = 0;
+  const seq = [bottom, right, top, left];
+  let minarea = FLT_MAX;
+  let buf = null;
+  // firstVecIsRight(v1, v2): rotate90CW(v1)·v2 < 0 (float)
+  const isRight = (a, b) => f32(f32(a[1] * b[0]) + f32(-a[0] * b[1])) < 0;
+  for (let k = 0; k < n; k++) {
+    const rot = [
+      [vx[seq[0]], vy[seq[0]]],
+      [vy[seq[1]], -vx[seq[1]]],
+      [-vx[seq[2]], -vy[seq[2]]],
+      [-vy[seq[3]], vx[seq[3]]],
+    ];
+    let main = 0;
+    for (let i = 1; i < 4; i++) if (isRight(rot[i], rot[main])) main = i;
+    const pi = seq[main];
+    const lx = f32(vx[pi] * inv[pi]);
+    const ly = f32(vy[pi] * inv[pi]);
+    if (main === 0) (baseA = lx), (baseB = ly);
+    else if (main === 1) (baseA = ly), (baseB = -lx);
+    else if (main === 2) (baseA = -lx), (baseB = -ly);
+    else (baseA = -ly), (baseB = lx);
+    seq[main] = seq[main] + 1 === n ? 0 : seq[main] + 1;
+    let dx = f32(P[seq[1]][0] - P[seq[3]][0]);
+    let dy = f32(P[seq[1]][1] - P[seq[3]][1]);
+    const width = f32(f32(dx * baseA) + f32(dy * baseB));
+    dx = f32(P[seq[2]][0] - P[seq[0]][0]);
+    dy = f32(P[seq[2]][1] - P[seq[0]][1]);
+    const height = f32(f32(-dx * baseB) + f32(dy * baseA));
+    const area = f32(width * height);
+    if (area <= minarea) {
+      minarea = area;
+      buf = { left: seq[3], a: baseA, w: width, b: baseB, h: height, bottom: seq[0] };
+    }
+  }
+  const A1 = buf.a;
+  const B1 = buf.b;
+  const A2 = -buf.b;
+  const B2 = buf.a;
+  const pl = P[buf.left];
+  const pb = P[buf.bottom];
+  const C1 = f32(f32(A1 * pl[0]) + f32(pl[1] * B1));
+  const C2 = f32(f32(A2 * pb[0]) + f32(pb[1] * B2));
+  const idet = f32(1 / f32(f32(A1 * B2) - f32(A2 * B1)));
+  const px = f32(f32(f32(C1 * B2) - f32(C2 * B1)) * idet);
+  const py = f32(f32(f32(A1 * C2) - f32(A2 * C1)) * idet);
+  const o1x = f32(A1 * buf.w);
+  const o1y = f32(B1 * buf.w);
+  const o2x = f32(A2 * buf.h);
+  const o2y = f32(B2 * buf.h);
+  const a = f32(Math.atan2(o1y, o1x));
   return {
-    corners: [
-      [f32(x0), f32(y0)],
-      [f32(x1), f32(y0)],
-      [f32(x1), f32(y1)],
-      [f32(x0), f32(y1)],
-    ],
-    w: x1 - x0,
-    h: y1 - y0,
+    cx: f32(px + f32(f32(o1x + o2x) * 0.5)),
+    cy: f32(py + f32(f32(o1y + o2y) * 0.5)),
+    w: f32(Math.sqrt(o1x * o1x + o1y * o1y)),
+    h: f32(Math.sqrt(o2x * o2x + o2y * o2y)),
+    angle: f32(f32(a * 180) / Math.PI),
   };
 }
 
+/** cv2.boxPoints(RotatedRect::points). 출력: [[x,y]×4] float32 */
+export function cvBoxPoints({ cx, cy, w, h, angle }) {
+  const t = (angle * Math.PI) / 180;
+  const b = f32(f32(Math.cos(t)) * 0.5);
+  const a = f32(f32(Math.sin(t)) * 0.5);
+  const p0 = [f32(f32(cx - f32(a * h)) - f32(b * w)), f32(f32(cy + f32(b * h)) - f32(a * w))];
+  const p1 = [f32(f32(cx + f32(a * h)) - f32(b * w)), f32(f32(cy - f32(b * h)) - f32(a * w))];
+  const p2 = [f32(f32(2 * cx) - p0[0]), f32(f32(2 * cy) - p0[1])];
+  const p3 = [f32(f32(2 * cx) - p1[0]), f32(f32(2 * cy) - p1[1])];
+  return [p0, p1, p2, p3];
+}
+
 /** get_mini_boxes의 꼭짓점 순서(왼위·오위·오아래·왼아래). 출력: { box, sside } */
-export function miniBox(points) {
-  const r = minAreaRect(points);
-  const p = r.corners.slice().sort((a, b) => a[0] - b[0]); // 파이썬 sorted(key=x)는 안정 정렬
+export function miniBox(points, order = "input") {
+  const r = cvMinAreaRect(points, order);
+  const p = cvBoxPoints(r).sort((a, b) => a[0] - b[0]); // 파이썬 sorted(key=x)는 안정 정렬
   let i1;
   let i2;
   let i3;
@@ -220,68 +364,152 @@ export function miniBox(points) {
   return { box: [p[i1], p[i2], p[i3], p[i4]], sside: f32(Math.min(r.w, r.h)) };
 }
 
-function polyArea(b) {
-  let s = 0;
-  for (let i = 0; i < b.length; i++) {
-    const p = b[i];
-    const q = b[(i + 1) % b.length];
-    s += p[0] * q[1] - q[0] * p[1];
+/** cv2.contourArea(float32 점) — double로 모은다 */
+function cvContourArea(b) {
+  let a = 0;
+  let prev = b[b.length - 1];
+  for (const p of b) {
+    a += prev[0] * p[1] - prev[1] * p[0];
+    prev = p;
   }
-  return Math.abs(s) / 2;
+  return Math.abs(a * 0.5);
 }
 
-function polyLength(b) {
+/** cv2.arcLength(float32 점, 닫힘) — 변마다 float로 셈하고 double로 모은다 */
+function cvArcLength(b) {
   let s = 0;
-  for (let i = 0; i < b.length; i++) {
-    const p = b[i];
-    const q = b[(i + 1) % b.length];
-    s += Math.hypot(q[0] - p[0], q[1] - p[1]);
+  let prev = b[b.length - 1];
+  for (const p of b) {
+    const dx = f32(p[0] - prev[0]);
+    const dy = f32(p[1] - prev[1]);
+    s += f32(Math.sqrt(f32(f32(dx * dx) + f32(dy * dy))));
+    prev = p;
   }
   return s;
+}
+
+/**
+ * Clipper 6.4.2 ClipperOffset(JT_ROUND, ET_CLOSEDPOLYGON) 옮김 — AddPath·FixOrientations·DoOffset·OffsetPoint·DoRound.
+ * 원본: pyclipper가 품은 clipper.cpp(Angus Johnson, Boost Software License). 끝의 합집합(정리) 단계는 옮기지 않는다:
+ * 그 단계는 겹친 점·한 줄 위의 점을 지울 뿐이라, 뒤따르는 최소 사각형(볼록 껍질)에는 영향이 없다.
+ * 입력: 정수 꼭짓점, 출력: 정수 점 목록.
+ */
+export function clipperOffsetRound(path, delta) {
+  const same = (p, q) => p[0] === q[0] && p[1] === q[1];
+  let highI = path.length - 1;
+  if (highI < 0) return [];
+  while (highI > 0 && same(path[0], path[highI])) highI--;
+  const c = [path[0]];
+  for (let i = 1; i <= highI; i++) if (!same(c[c.length - 1], path[i])) c.push(path[i]);
+  if (c.length < 3) return [];
+  // FixOrientations: Area(poly) < 0 이면 뒤집는다
+  let area = 0;
+  for (let i = 0, j = c.length - 1; i < c.length; j = i++) area += (c[j][0] + c[i][0]) * (c[j][1] - c[i][1]);
+  if (!(-area * 0.5 >= 0)) c.reverse();
+  if (delta > -1e-20 && delta < 1e-20) return c;
+  const ad = Math.abs(delta);
+  const y = 0.25 > ad * 0.25 ? ad * 0.25 : 0.25; // ArcTolerance 0.25(기본)
+  let steps = Math.PI / Math.acos(1 - y / ad);
+  if (steps > ad * Math.PI) steps = ad * Math.PI;
+  let sin = Math.sin((2 * Math.PI) / steps);
+  const cos = Math.cos((2 * Math.PI) / steps);
+  const stepsPerRad = steps / (2 * Math.PI);
+  if (delta < 0) sin = -sin;
+  const round = (v) => (v < 0 ? Math.trunc(v - 0.5) : Math.trunc(v + 0.5));
+  const len = c.length;
+  const nx = new Array(len);
+  const ny = new Array(len);
+  for (let j = 0; j < len; j++) {
+    const a = c[j];
+    const b = c[j + 1 < len ? j + 1 : 0];
+    if (a[0] === b[0] && a[1] === b[1]) {
+      nx[j] = 0;
+      ny[j] = 0;
+      continue;
+    }
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    const f = 1 / Math.sqrt(dx * dx + dy * dy);
+    dx *= f;
+    dy *= f;
+    nx[j] = dy;
+    ny[j] = -dx;
+  }
+  const out = [];
+  let k = len - 1;
+  for (let j = 0; j < len; j++) {
+    const s = c[j];
+    let sinA = nx[k] * ny[j] - nx[j] * ny[k];
+    if (Math.abs(sinA * delta) < 1.0) {
+      const cosA = nx[k] * nx[j] + ny[j] * ny[k];
+      if (cosA > 0) {
+        out.push([round(s[0] + nx[k] * delta), round(s[1] + ny[k] * delta)]);
+        continue; // 원본도 여기서 k를 바꾸지 않고 돌아간다
+      }
+    } else if (sinA > 1.0) sinA = 1.0;
+    else if (sinA < -1.0) sinA = -1.0;
+    if (sinA * delta < 0) {
+      out.push([round(s[0] + nx[k] * delta), round(s[1] + ny[k] * delta)]);
+      out.push([s[0], s[1]]);
+      out.push([round(s[0] + nx[j] * delta), round(s[1] + ny[j] * delta)]);
+    } else {
+      // DoRound
+      const a = Math.atan2(sinA, nx[k] * nx[j] + ny[k] * ny[j]);
+      const n = Math.max(round(stepsPerRad * Math.abs(a)), 1);
+      let X = nx[k];
+      let Y = ny[k];
+      for (let i = 0; i < n; i++) {
+        out.push([round(s[0] + X * delta), round(s[1] + Y * delta)]);
+        const X2 = X;
+        X = X * cos - sin * Y;
+        Y = X2 * sin + Y * cos;
+      }
+      out.push([round(s[0] + nx[j] * delta), round(s[1] + ny[j] * delta)]);
+    }
+    k = j;
+  }
+  // 끝의 합집합 단계가 하는 일 둘을 따른다(규칙은 pyclipper 출력에서 잰 것 — tests/test_web_static.py가
+  // 무작위 상자로 pyclipper와 대조한다):
+  //  ① 겹친 점과 한 직선 위의 가운데 점을 지운다(Clipper FixupOutPolygon, PreserveCollinear 끔).
+  //  ② 시작점을 y가 가장 작은 꼭짓점(같으면 x가 큰 쪽) 다음으로 돌린다. 시작점이 뒤따르는 최소 사각형
+  //     (cv2 볼록 껍질의 입력 순서)에서 넓이 동점 판정을 가르므로 맞춘다.
+  for (let changed = true; changed && out.length >= 3; ) {
+    changed = false;
+    for (let i = 0; i < out.length && out.length >= 3; i++) {
+      const p = out[(i + out.length - 1) % out.length];
+      const c = out[i];
+      const q = out[(i + 1) % out.length];
+      if ((p[0] - c[0]) * (q[1] - c[1]) - (p[1] - c[1]) * (q[0] - c[0]) === 0) {
+        out.splice(i, 1);
+        changed = true;
+        i--;
+      }
+    }
+  }
+  let top = 0;
+  for (let i = 1; i < out.length; i++) {
+    if (out[i][1] < out[top][1] || (out[i][1] === out[top][1] && out[i][0] > out[top][0])) top = i;
+  }
+  const s = (top + 1) % out.length;
+  return out.slice(s).concat(out.slice(0, s));
+}
+
+/**
+ * unclip: 상자를 d = 넓이×비율/둘레 만큼 둥글게 넓힌다(DBPostProcess.unclip). 출력은 넓힌 점 목록(정수).
+ * pyclipper는 좌표를 정수로 잘라(버림, 0 쪽으로) 받는다.
+ */
+export function unclip(box, ratio) {
+  const d = (cvContourArea(box) * ratio) / cvArcLength(box);
+  return clipperOffsetRound(
+    box.map((p) => [Math.trunc(p[0]), Math.trunc(p[1])]),
+    d,
+  );
 }
 
 function isAxisRect(b) {
   const xs = new Set(b.map((p) => p[0]));
   const ys = new Set(b.map((p) => p[1]));
   return xs.size <= 2 && ys.size <= 2;
-}
-
-/**
- * unclip: 상자를 d = 넓이×비율/둘레 만큼 둥글게 넓힌 뒤 다시 최소 사각형. 출력은 넓힌 점 목록.
- * pyclipper는 좌표를 정수로 잘라(버림) 받고 결과 꼭짓점을 반올림한다.
- */
-export function unclip(box, ratio) {
-  const d = (polyArea(box) * ratio) / polyLength(box);
-  const ib = box.map((p) => [Math.trunc(p[0]), Math.trunc(p[1])]);
-  if (isAxisRect(ib)) {
-    const xs = ib.map((p) => p[0]);
-    const ys = ib.map((p) => p[1]);
-    const x0 = clipperRound(Math.min(...xs) - d);
-    const y0 = clipperRound(Math.min(...ys) - d);
-    const x1 = clipperRound(Math.max(...xs) + d);
-    const y1 = clipperRound(Math.max(...ys) + d);
-    return [
-      [x0, y0],
-      [x1, y0],
-      [x1, y1],
-      [x0, y1],
-    ];
-  }
-  // 기울어진 상자: 중심에서 두 변 방향으로 d만큼씩 넓힌 직사각형(근사)
-  const [a, b, , dd] = ib;
-  const ux = [b[0] - a[0], b[1] - a[1]];
-  const vx = [dd[0] - a[0], dd[1] - a[1]];
-  const lu = Math.hypot(...ux) || 1;
-  const lv = Math.hypot(...vx) || 1;
-  const eu = [(ux[0] / lu) * d, (ux[1] / lu) * d];
-  const ev = [(vx[0] / lv) * d, (vx[1] / lv) * d];
-  const c = ib;
-  return [
-    [clipperRound(c[0][0] - eu[0] - ev[0]), clipperRound(c[0][1] - eu[1] - ev[1])],
-    [clipperRound(c[1][0] + eu[0] - ev[0]), clipperRound(c[1][1] + eu[1] - ev[1])],
-    [clipperRound(c[2][0] + eu[0] + ev[0]), clipperRound(c[2][1] + eu[1] + ev[1])],
-    [clipperRound(c[3][0] - eu[0] + ev[0]), clipperRound(c[3][1] - eu[1] + ev[1])],
-  ];
 }
 
 /** box_score_fast: 상자를 채운 마스크 안의 확률 평균 */
@@ -388,7 +616,7 @@ export function dbPostprocess(pred, pw, ph, srcW, srcH, cfg = PADDLE_DET_DEFAULT
   const sy = f32(srcH / ph);
   const res = [];
   for (const pts of comps) {
-    const { box, sside } = miniBox(pts);
+    const { box, sside } = miniBox(pts, "contour"); // 파이썬은 윤곽선을 넣는다 — 껍질 순서를 윤곽선 규칙으로
     if (sside < 3) continue;
     const score = boxScoreFast(pred, pw, ph, box);
     if (cfg.boxThresh > score) continue;
@@ -432,7 +660,12 @@ function cubicW(t) {
 /** get_minarea_rect_crop → get_rotate_crop_image. 출력: RGB 이미지(세로로 길면 반시계 90°) */
 export function cropQuad(img, box) {
   const { box: p } = miniBox(box.map((q) => [Math.trunc(q[0]), Math.trunc(q[1])]));
-  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // np.linalg.norm(float32 차) — float32로 셈한다(꼭짓점이 float32라 결과도 float32)
+  const dist = (a, b) => {
+    const dx = f32(a[0] - b[0]);
+    const dy = f32(a[1] - b[1]);
+    return f32(Math.sqrt(f32(f32(dx * dx) + f32(dy * dy))));
+  };
   const cw = Math.trunc(Math.max(dist(p[0], p[1]), dist(p[2], p[3])));
   const ch = Math.trunc(Math.max(dist(p[0], p[3]), dist(p[1], p[2])));
   const W = Math.max(1, cw);
@@ -548,9 +781,39 @@ export function ctcDecode(probs, T, C, dict) {
   return { text, score: n ? sum / n : 0 };
 }
 
+/** PaddleX OCR.yaml의 인식 묶음 크기 */
+export const PADDLE_REC_BATCH = 6;
+
+/**
+ * 인식 묶음 짜기 — PaddleX OCR 파이프라인을 따른다: 조각을 가로세로비(너비/높이)로 안정 정렬해 6개씩 묶고,
+ * 묶음 안의 조각은 각자 크기를 맞춘 뒤 가장 넓은 조각에 맞춰 오른쪽을 0으로 채운다(ToBatch).
+ * 왜 따르는가: 인식 모델은 채운 자리까지 보고 답한다 — 한 줄씩 읽으면 같은 줄도 확신도·글이 조금 달라진다.
+ * 입력: crops [{width,height,data}], 출력: [{ ids: [원래 번호…], data [n,3,48,W], width, height, n }]
+ */
+export function paddleRecBatches(crops, batchSize = PADDLE_REC_BATCH, recCfg = {}) {
+  const order = crops.map((c, i) => ({ i, r: c.width / c.height })).sort((a, b) => a.r - b.r);
+  const out = [];
+  for (let s = 0; s < order.length; s += batchSize) {
+    const ids = order.slice(s, s + batchSize).map((o) => o.i);
+    const xs = ids.map((i) => paddleRecPreprocess(crops[i], recCfg));
+    const W = Math.max(...xs.map((x) => x.width));
+    const H = xs[0].height;
+    const data = new Float32Array(ids.length * 3 * H * W);
+    xs.forEach((x, b) => {
+      for (let c = 0; c < 3; c++)
+        for (let y = 0; y < H; y++) {
+          const src = (c * H + y) * x.width;
+          data.set(x.data.subarray(src, src + x.width), ((b * 3 + c) * H + y) * W);
+        }
+    });
+    out.push({ ids, data, width: W, height: H, n: ids.length });
+  }
+  return out;
+}
+
 /**
  * 한 쪽. run.detect({data,width,height}) → { data(pred), width, height }
- *       run.read({data,width,height}) → { data(probs), T, C }
+ *       run.read({data,width,height,n}) → { data(probs [n,T,C]), T, C }
  * 출력: [{ text, score, box, bbox }] — 파이프라인 순서(SortQuadBoxes).
  */
 export async function paddlePage(img, run, dict, onProgress, cfg = PADDLE_DET_DEFAULTS) {
@@ -558,22 +821,27 @@ export async function paddlePage(img, run, dict, onProgress, cfg = PADDLE_DET_DE
   if (onProgress) onProgress({ stage: "detect" });
   const pred = await run.detect(det);
   const boxes = sortQuadBoxes(dbPostprocess(pred.data, pred.width, pred.height, img.width, img.height, cfg));
-  const lines = [];
-  for (let i = 0; i < boxes.length; i++) {
-    if (onProgress) onProgress({ stage: "read", done: i, total: boxes.length });
-    const crop = cropQuad(img, boxes[i].box);
-    const x = paddleRecPreprocess(crop);
-    const out = await run.read(x);
-    const { text, score } = ctcDecode(out.data, out.T, out.C, dict);
-    const xs = boxes[i].box.map((p) => p[0]);
-    const ys = boxes[i].box.map((p) => p[1]);
-    lines.push({
-      text,
-      score,
-      box: boxes[i].box,
-      bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+  const crops = boxes.map((b) => cropQuad(img, b.box));
+  const res = new Array(boxes.length);
+  let done = 0;
+  for (const batch of paddleRecBatches(crops)) {
+    if (onProgress) onProgress({ stage: "read", done, total: boxes.length });
+    const out = await run.read(batch);
+    const per = out.T * out.C;
+    batch.ids.forEach((id, b) => {
+      res[id] = ctcDecode(out.data.subarray(b * per, (b + 1) * per), out.T, out.C, dict);
     });
+    done += batch.n;
   }
   if (onProgress) onProgress({ stage: "read", done: boxes.length, total: boxes.length });
-  return lines;
+  return boxes.map((b, i) => {
+    const xs = b.box.map((p) => p[0]);
+    const ys = b.box.map((p) => p[1]);
+    return {
+      text: res[i].text,
+      score: res[i].score,
+      box: b.box,
+      bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+    };
+  });
 }

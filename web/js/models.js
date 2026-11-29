@@ -85,30 +85,25 @@ export const ENGINES = {
       },
     ],
   },
-};
-
-/**
- * 아직 받지 않는 엔진 — 코드 뼈대와 시험(가짜 모델)만 있다. 화면·받은 모델 목록에 나오지 않는다.
- * 사용자 승인 뒤에 ENGINES로 옮기고, CSP connect-src에 받는 호스트를 더하고, 실제 모델로 파이썬과 대조한다.
- *
- * hangul: PaddleOCR PP-OCRv5 — 검출(다국어 공용 mobile det) + 한국어 인식(korean mobile rec).
- *   출처는 PaddlePaddle 공식 Hugging Face 조직의 ONNX 판(변환 없이 그대로). 크기·SHA-256은
- *   HF tree API의 LFS 값이다(2026-11-29 조회, 파일 몸은 받지 않았다). 라이선스 Apache-2.0.
- *   주소는 아직 `main`이다 — 승인 뒤 받을 때 커밋 해시로 고정한다(해시 검증이 판 바뀜을 잡는다).
- *   글자표: 인식 모델 inference.yml의 PostProcess.character_dict(11,945자) =
- *   PaddleOCR ppocr/utils/dict/ppocrv5_korean_dict.txt. 앞에 blank, 뒤에 공백 하나가 붙어 11,947 갈래(미확인 —
- *   첫 실행에서 출력 차원과 대조한다).
- */
-export const PENDING_ENGINES = {
+  /**
+   * hangul: PaddleOCR PP-OCRv5 — 검출(다국어 공용 mobile det) + 한국어 인식(korean mobile rec).
+   *   출처는 PaddlePaddle 공식 Hugging Face 조직의 ONNX 판(변환 없이 그대로), 라이선스 Apache-2.0.
+   *   주소는 `main`이 아니라 **커밋 해시**에 고정한다(해시 검증이 판 바뀜을 잡는다). 크기·SHA-256은
+   *   HF tree API의 LFS 값이고, 2026-11-29에 받은 파일 몸으로 다시 맞춰 보았다.
+   *   글자표: 인식 모델 inference.yml의 PostProcess.character_dict(11,945자) → data/charset-paddle-korean.json.
+   *   출력 갈래는 앞에 blank, 뒤에 공백 하나가 붙어 11,947이다(실제 모델 출력 차원으로 확인).
+   *   검출 설정은 모델 yml(resize_long 960)이 아니라 PaddleX OCR 파이프라인 값(64·min·4000)이다 —
+   *   로컬 앱이 쓰는 파이프라인이 limit_side_len을 넘겨 모델 값을 덮는다(engine/paddle.js 머리말).
+   *   받는 곳: huggingface.co의 resolve 주소는 파일 몸을 *.hf.co(내용 전달망)로 넘겨준다 — CSP에 둘 다 있다.
+   */
   hangul: {
     id: "hangul",
     engineName: "PaddleOCR PP-OCRv5 한국어",
     version: "PP-OCRv5",
-    approved: false,
     localDir: "paddle",
-    charset: "data/charset-paddle-korean.json", // 승인 뒤 inference.yml에서 만든다(아직 없다)
+    charset: "data/charset-paddle-korean.json",
     graphOptimization: "all",
-    det: { limitSideLen: 960, limitType: "max", thresh: 0.3, boxThresh: 0.6, unclipRatio: 1.5, maxCandidates: 1000 },
+    det: { limitSideLen: 64, limitType: "min", maxSideLimit: 4000, thresh: 0.3, boxThresh: 0.6, unclipRatio: 1.5, maxCandidates: 1000 },
     rec: { height: 48, baseWidth: 320, maxWidth: 3200 },
     files: [
       {
@@ -128,6 +123,13 @@ export const PENDING_ENGINES = {
     ],
   },
 };
+
+/**
+ * 받기 승인 전인 엔진 — 지금은 없다. 새 엔진은 여기에 먼저 두고(코드 뼈대·가짜 모델 시험만),
+ * 사용자 승인 뒤 ENGINES로 옮기며 CSP connect-src에 받는 호스트를 더한다. 여기 있는 호스트가
+ * CSP에 있으면 시험이 깨진다(승인 없이 열리지 않게).
+ */
+export const PENDING_ENGINES = {};
 
 /** 개발용 로컬 모델 갈래가 켜졌는가(127.0.0.1·localhost + ?models=local). */
 export function useLocalModels(loc = globalThis.location) {

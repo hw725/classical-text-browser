@@ -13,7 +13,8 @@
 # CSP:
 #   script-src 'self' 'wasm-unsafe-eval' — 스크립트는 이 사이트 파일만. onnxruntime-web이 wasm을
 #     컴파일하려면 'wasm-unsafe-eval'이 필요하다(eval·인라인 스크립트는 열지 않는다).
-#   connect-src — 이 사이트, 모델 주소(NDL 원본 GitHub 태그 raw), 그리고 LLM 판독 연결의 API 호스트.
+#   connect-src — 이 사이트, 모델 주소(NDL 원본 GitHub 태그 raw · PaddleOCR 한국어는 Hugging Face —
+#     huggingface.co의 resolve 주소가 파일 몸을 *.hf.co 내용 전달망으로 넘기므로 둘 다), 그리고 LLM 판독 연결의 API 호스트.
 #     LLM 호스트는 data/llm-providers.json에서 web: true인 것의 api_base와 같아야 한다(시험이 맞춰 본다).
 #     Anthropic·Google Gemini·OpenAI·OpenRouter. 사용자가 키를 넣고 「읽기」를 누를 때만 그리로 간다.
 #   img-src blob: data: — 올린 이미지를 화면에 그릴 때(밖으로 보내지 않는다).
@@ -23,7 +24,7 @@
     Cross-Origin-Opener-Policy = "same-origin"
     Cross-Origin-Embedder-Policy = "require-corp"
     Cross-Origin-Resource-Policy = "same-origin"
-    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://raw.githubusercontent.com https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com https://openrouter.ai; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://raw.githubusercontent.com https://huggingface.co https://*.hf.co https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com https://openrouter.ai; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "no-referrer"
     Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"

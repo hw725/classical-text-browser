@@ -2,7 +2,7 @@
  * 계산 Worker — 모델을 열고 쪽을 읽는다. 화면 스레드가 멈추지 않도록 모든 계산을 여기서 한다.
  *
  * 주고받는 말(postMessage):
- *   → { type: "init", engine: "ndlocr"|"koten", ep: "auto"|"webgpu"|"wasm", threads?: 수 }
+ *   → { type: "init", engine: "ndlocr"|"koten"|"hangul", ep: "auto"|"webgpu"|"wasm", threads?: 수 }
  *   ← { type: "ready", ep: "webgpu+wasm"|"webgpu"|"wasm", threads, gpuNote(WebGPU를 못 쓴 까닭|null), loadMs }
  *   → { type: "run", id, image: { width, height, data(RGB ArrayBuffer) } }
  *   ← { type: "progress", id, stage: "detect"|"read", done, total }
@@ -27,6 +27,7 @@ import {
   rtmdetPostprocess,
   rtmdetPreprocess,
 } from "./engine/pipeline.js";
+import { paddlePage } from "./engine/paddle.js";
 
 ort.env.wasm.wasmPaths = new URL("../vendor/onnxruntime-web/1.31.1/", import.meta.url).href;
 ort.env.wasm.proxy = false; // 이미 Worker 안이다
@@ -97,7 +98,9 @@ async function init({ engine: engineId, ep = "auto", threads, graphOpt }) {
   }
   const charsetResp = await fetch(new URL(`../${engine.charset}`, import.meta.url));
   if (!charsetResp.ok) throw new Error("글자표 파일을 읽지 못했습니다. 페이지를 새로 고쳐 보세요.");
-  const charlist = Array.from((await charsetResp.json()).charset_train);
+  // NDL 둘은 문자열 하나(charset_train), PaddleOCR은 글자 목록(character_dict — 낱자가 아닌 항목이 있을 수 있다)
+  const cs = await charsetResp.json();
+  const charlist = cs.character_dict ? cs.character_dict.slice() : Array.from(cs.charset_train);
   const sessions = {};
   const inputs = {};
   const eps = {};
@@ -138,6 +141,24 @@ function flat(t) {
 
 function runners(id) {
   const { engine, sessions, inputs, charlist } = state;
+  if (engine.id === "hangul") {
+    // PaddleOCR: 입력 크기가 쪽·줄마다 다르다(검출은 32의 배수, 인식은 높이 48·너비 가변)
+    return {
+      async detect({ data, width, height }) {
+        const s = sessions.det;
+        const out = await s.run({ [s.inputNames[0]]: new ort.Tensor("float32", data, [1, 3, height, width]) });
+        const y = out[s.outputNames[0]]; // [1, 1, H, W] 확률 지도
+        return { data: y.data, width: y.dims[3], height: y.dims[2] };
+      },
+      async read({ data, width, height, n = 1 }) {
+        // 묶음 n줄을 한 번에(PaddleX와 같은 6줄 묶음 — engine/paddle.js paddleRecBatches)
+        const s = sessions.rec;
+        const out = await s.run({ [s.inputNames[0]]: new ort.Tensor("float32", data, [n, 3, height, width]) });
+        const y = out[s.outputNames[0]]; // [n, T, C] — 모델이 softmax까지 한다
+        return { data: y.data, T: y.dims[1], C: y.dims[2] };
+      },
+    };
+  }
   if (engine.id === "ndlocr") {
     return {
       async detect(img) {
@@ -205,8 +226,19 @@ async function runPage({ id, image }) {
     },
   };
   const onProgress = (done, total) => self.postMessage({ type: "progress", id, stage: "read", done, total });
-  const lines =
-    state.engine.id === "ndlocr" ? await ndlocrPage(img, run, onProgress) : await kotenPage(img, run, onProgress);
+  let lines;
+  if (state.engine.id === "hangul") {
+    const found = await paddlePage(
+      img,
+      run,
+      state.charlist,
+      (p) => p.stage === "read" && onProgress(p.done, p.total),
+      { ...state.engine.det },
+    );
+    // 줄 상자(축에 나란한 bbox)·글·확신도. 네 꼭짓점(box)도 둔다 — 기울어진 줄을 내보낼 때 쓴다.
+    lines = found.map((l) => ({ text: l.text, bbox: l.bbox, box: l.box, score: l.score }));
+  } else if (state.engine.id === "ndlocr") lines = await ndlocrPage(img, run, onProgress);
+  else lines = await kotenPage(img, run, onProgress);
   const total = performance.now() - t0;
   return {
     lines,

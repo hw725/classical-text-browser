@@ -150,7 +150,8 @@ def test_no_external_scripts_or_cdn():
 def test_external_addresses_only_in_connect_src():
     """JS가 품은 바깥 주소는 CSP connect-src의 호스트뿐이다. 예외는 사람이 누르는 링크(href)."""
     hosts = _connect_hosts()
-    assert hosts == {"raw.githubusercontent.com"} | _llm_hosts()
+    # 모델: NDL(GitHub raw)·PaddleOCR 한국어(Hugging Face — resolve가 *.hf.co로 넘긴다)
+    assert hosts == {"raw.githubusercontent.com", "huggingface.co", "*.hf.co"} | _llm_hosts()
     pending = _pending_hosts()
     # 받기 승인 전인 엔진(PENDING_ENGINES)의 호스트는 아직 CSP에 넣지 않는다
     # — 넣으면 승인 없이 열린다
@@ -265,6 +266,70 @@ def test_serve_local_uses_same_headers():
     ort = serve_local.headers_for("/vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs", rules)
     assert "immutable" in ort["Cache-Control"]
     assert "Content-Security-Policy" in ort
+
+
+def test_serve_local_maps_paddle_model_names(tmp_path):
+    """개발 모델 갈래: 웹 판 표의 Paddle 파일 이름이 검증용 캐시의 실제 이름으로 간다.
+
+    엔진·확장자 밖의 모양(../·다른 엔진·.yml)은 받지 않는다."""
+    dev = ROOT / "web-dev"
+    sys.path.insert(0, str(dev))
+    try:
+        import serve_local
+    finally:
+        sys.path.remove(str(dev))
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    block = src.split("  hangul: {", 1)[1].split("\n  },", 1)[0]
+    names = re.findall(r'name: "([^"]+\.onnx)"', block)
+    assert sorted(names) == sorted(serve_local.LOCAL_MODEL_ALIASES["paddle"])
+    assert 'localDir: "paddle"' in block
+
+    h = serve_local.Handler.__new__(serve_local.Handler)
+    h.serve_models = True
+    h.extra_mounts = {}
+    want = serve_local.LOCAL_MODEL_DIRS["paddle"] / "det_inference.onnx"
+    assert h.translate_path("/_local-models/paddle/PP-OCRv5_mobile_det.onnx") == str(want)
+    for bad in (
+        "/_local-models/paddle/../ndlocr-models/x.onnx",
+        "/_local-models/paddle/rec_inference.yml",
+        "/_local-models/nope/PP-OCRv5_mobile_det.onnx",
+    ):
+        assert h.translate_path(bad) == str(serve_local.WEB_DIR / "__not_found__"), bad
+
+
+def test_paddle_model_table_pinned_and_charset():
+    """PaddleOCR 한국어: 주소는 커밋 해시에 고정, 해시·크기는 받은 파일로 맞춘 값,
+    글자표는 같은 커밋.
+
+    글자표 11,945자 + blank + 공백 = 모델 출력 11,947 갈래(2026-11-29 실제 모델로 확인)."""
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    block = src.split("  hangul: {", 1)[1].split("\n  },", 1)[0]
+    files = re.findall(
+        r'url: "https://huggingface\.co/PaddlePaddle/([^/]+)/resolve/([0-9a-f]{40})/inference\.onnx",'
+        r'\s*sha256: "([0-9a-f]{64})",\s*size: (\d+),',
+        block,
+    )
+    got = {repo: (commit, sha, int(size)) for repo, commit, sha, size in files}
+    assert got == {
+        "PP-OCRv5_mobile_det_onnx": (
+            "e6f4fa85f00e168c862bc462aebca69eef9b3d3d",
+            "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+            4826518,
+        ),
+        "korean_PP-OCRv5_mobile_rec_onnx": (
+            "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+            "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+            13418787,
+        ),
+    }
+    # 검출 설정은 PaddleX OCR 파이프라인 값(모델 yml의 960이 아니다)
+    assert "limitSideLen: 64, limitType: \"min\", maxSideLimit: 4000" in block
+    cs = json.loads((WEB / "data" / "charset-paddle-korean.json").read_text(encoding="utf-8"))
+    assert cs["commit"] == got["korean_PP-OCRv5_mobile_rec_onnx"][0]
+    assert cs["count"] == len(cs["character_dict"]) == 11945
+    assert len(set(cs["character_dict"])) == 11945
+    assert cs["use_space_char"] is True
+    assert "export const PENDING_ENGINES = {};" in src
 
 
 _REF_EXT = r"(?:js|mjs|json|wasm|css|svg|html|png)"
@@ -901,3 +966,173 @@ console.log(JSON.stringify({ seen, r }));
 """,
     )
     assert out == {"seen": [1], "r": {"done": 1, "failed": 0, "stopped": False}}
+
+
+# ── PaddleOCR 검출 후처리 — cv2·pyclipper와 비트까지 ─────────────────────────
+# 왜 비트까지: unclip이 꼭짓점을 정수로 **자르므로**(pyclipper) 소수 셋째 자리 차이가
+# 상자 1px 차이가 된다.
+# 근사 셈일 때 합성 6쪽 60상자 중 37개만 같았고, 옮긴 뒤 60/60(2026-11-29).
+
+_PADDLE_GEOM = Path(__file__).parent / "fixtures" / "web_paddle_geometry.json"
+
+
+def test_paddle_geometry_matches_recorded_cv2(tmp_path):
+    """기록값(cv2 4.10 minAreaRect·boxPoints, pyclipper 1.3 JT_ROUND)과 같다 — cv2 없이도 돈다.
+
+    rect: findContours 윤곽선 둘(축 정렬 넓이 동점·기울어진 띠), unclip: float32 상자 셋.
+    만든 식은 PaddleX 3.7.2 DBPostProcess.get_mini_boxes·unclip 그대로다.
+    """
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const g = JSON.parse(readFileSync({json.dumps(str(_PADDLE_GEOM))}, "utf-8"));
+const f = Math.fround, J = JSON.stringify;
+console.log(J({{
+  contour: g.rect.map((c) => J(Pd.miniBox(c.pts, "contour").box) === J(c.box.map((p) => p.map(f)))),
+  input: g.rect.map((c) => J(Pd.miniBox(c.pts).box) === J(c.box.map((p) => p.map(f)))),
+  unclip: g.unclip.map((c) => J(Pd.unclip(c.box, 1.5)) === J(c.unclip)),
+  final: g.unclip.map((c) =>
+    J(Pd.miniBox(Pd.unclip(c.box, 1.5)).box) === J(c.final.map((p) => p.map(f)))),
+}}));
+""",
+    )
+    assert out == {
+        "contour": [True, True],
+        "input": [True, True],
+        "unclip": [True, True, True],
+        "final": [True, True, True],
+    }
+
+
+def test_paddle_geometry_matches_live_cv2_random(tmp_path):
+    """무작위 글줄 상자 120개(절반 축 정렬, 넷에 하나는 꼭짓점이 정수 ±1e-4)로
+    cv2·pyclipper와 맞춘다.
+
+    unclip은 점 목록(순서 포함), 최종 상자와 윤곽선 상자는 float32 값까지.
+    """
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    pyclipper = pytest.importorskip("pyclipper")
+
+    def mini(pts):
+        b = sorted(list(cv2.boxPoints(cv2.minAreaRect(pts))), key=lambda x: x[0])
+        i1, i4 = (0, 1) if b[1][1] > b[0][1] else (1, 0)
+        i2, i3 = (2, 3) if b[3][1] > b[2][1] else (3, 2)
+        return [[float(v) for v in b[i]] for i in (i1, i2, i3, i4)]
+
+    rng = np.random.default_rng(5)
+    quads, contours = [], []
+    for k in range(120):
+        w, h = rng.uniform(20, 700), rng.uniform(6, 40)
+        a = 0.0 if k % 2 == 0 else np.deg2rad(rng.uniform(-6, 6))
+        rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        base = np.array([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]])
+        pts = base @ rot.T + rng.uniform(50, 900, size=2)
+        if k % 4 == 0:
+            pts = np.round(pts) + rng.choice([-1e-4, 0, 1e-4], size=pts.shape)
+        box = np.array(mini(pts.astype(np.float32)), np.float32)
+        d = cv2.contourArea(box) * 1.5 / cv2.arcLength(box, True)
+        off = pyclipper.PyclipperOffset()
+        off.AddPath(box, pyclipper.JT_ROUND, pyclipper.ET_CLOSEDPOLYGON)
+        u = off.Execute(d)[0]
+        quads.append(
+            {
+                "box": box.tolist(),
+                "unclip": [list(map(int, p)) for p in u],
+                "final": mini(np.array(u)),
+            }
+        )
+        img = np.zeros((1000, 1000), np.uint8)
+        cv2.fillPoly(img, [np.round(pts).astype(np.int32)], 255)
+        cs, _ = cv2.findContours(img, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        c = max(cs, key=len).reshape(-1, 2)
+        contours.append({"pts": c.tolist(), "box": mini(c)})
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"quads": quads, "contours": contours}), encoding="utf-8")
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const g = JSON.parse(readFileSync({json.dumps(str(cases))}, "utf-8"));
+const f = Math.fround, J = JSON.stringify;
+const bad = {{ unclip: [], final: [], contour: [] }};
+g.quads.forEach((c, i) => {{
+  const u = Pd.unclip(c.box, 1.5);
+  if (J(u) !== J(c.unclip)) bad.unclip.push(i);
+  if (J(Pd.miniBox(u).box) !== J(c.final.map((p) => p.map(f)))) bad.final.push(i);
+}});
+g.contours.forEach((c, i) => {{
+  if (J(Pd.miniBox(c.pts, "contour").box) !== J(c.box.map((p) => p.map(f)))) bad.contour.push(i);
+}});
+console.log(J(bad));
+""",
+    )
+    assert out == {"unclip": [], "final": [], "contour": []}
+
+
+def test_cv_linear_resize_vertical_upscale_edge(tmp_path):
+    """cv2.resize INTER_LINEAR — 세로 확대의 첫 행(원본 자리 −1)을 OpenCV처럼 붙잡지 않고 섞는다.
+
+    2026-11-29: 692→704에서 첫 행들 929값이 1씩 달랐다(가로처럼 무게를 (2048, 0)으로 둔 탓).
+    """
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    rng = np.random.default_rng(3)
+    cases = []
+    for (w, h), (ow, oh) in [((40, 30), (41, 31)), ((61, 23), (64, 32)), ((50, 50), (37, 71))]:
+        arr = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+        ref = cv2.resize(arr, (ow, oh), interpolation=cv2.INTER_LINEAR)
+        cases.append(
+            {
+                "w": w,
+                "h": h,
+                "ow": ow,
+                "oh": oh,
+                "src": arr.ravel().tolist(),
+                "ref": ref.ravel().tolist(),
+            }
+        )
+    (tmp_path / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+    out = _run_node(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const cases = JSON.parse(readFileSync({json.dumps(str(tmp_path / "cases.json"))}, "utf-8"));
+console.log(JSON.stringify(cases.map((c) => {{
+  const img = {{ width: c.w, height: c.h, data: Uint8Array.from(c.src) }};
+  const r = I.resizeCvLinear(img, c.ow, c.oh);
+  let diff = 0; for (let i = 0; i < r.data.length; i++) if (r.data[i] !== c.ref[i]) diff++;
+  return diff;
+}})));
+""",
+    )
+    assert out == [0, 0, 0]
+
+
+def test_paddle_rec_batches_sort_and_pad(tmp_path):
+    """인식 묶음: 가로세로비 안정 정렬 → 6개씩 → 묶음 안 가장 넓은 것에 맞춰 0 채움
+    (PaddleX ToBatch)."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const crop = (w, h) => ({ width: w, height: h, data: new Uint8Array(w * h * 3).fill(255) });
+// 비율: 10, 2, 5, 2(같음 — 들어온 순서 유지), 20, 1, 8
+const crops = [crop(480, 48), crop(96, 48), crop(240, 48), crop(48, 24), crop(960, 48),
+  crop(48, 48), crop(384, 48)];
+const bs = Pd.paddleRecBatches(crops);
+const b0 = bs[0];
+// 첫 묶음의 둘째 조각(96×48 → 너비 320, 원래 비율 2라 96까지 1, 그 뒤 0)
+const row = (b, k, x) => b.data[((k * 3) * b.height) * b.width + x];
+console.log(JSON.stringify({
+  ids: bs.map((b) => b.ids), widths: bs.map((b) => b.width), n: bs.map((b) => b.n),
+  len0: b0.data.length, lit: row(b0, 1, 95), pad: row(b0, 1, 96), padEnd: row(b0, 1, b0.width - 1),
+}));
+""",
+    )
+    assert out["ids"] == [[5, 1, 3, 2, 6, 0], [4]]
+    assert out["n"] == [6, 1]
+    # 묶음 0의 가장 넓은 조각은 비율 10 → 48×10 = 480, 묶음 1은 비율 20 → 960
+    assert out["widths"] == [480, 960]
+    assert out["len0"] == 6 * 3 * 48 * 480
+    assert out["lit"] == pytest.approx(1.0) and out["pad"] == 0 and out["padEnd"] == 0
