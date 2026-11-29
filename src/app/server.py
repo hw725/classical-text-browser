@@ -301,7 +301,9 @@ async def _request_credentials(request, call_next):
     - 로컬 판정: 소켓 상대·Host 머리·전달 머리 셋 다 루프백이어야 로컬. 원격이면 서버의 키·
       구독 로그인을 쓰지 않는다(`LlmConfig.get_api_key`·구독형 공급자가 이 상태를 본다).
     - 머리 `X-CTB-LLM-Credentials`(base64url JSON)만 받는다. 기형이면 400(키 값은 사유에 없다).
-    - 원격이면 서버의 키·설정을 보이거나 바꾸는 설정 라우트를 403으로 막는다(라우트 수는 그대로).
+    - **원격이면 경로를 가리지 않고 전부 403이다**(화면·정적 파일·API 모두). 이 앱은 이 PC 전용이고
+      서고는 다른 기기와 공유하지 않는다(사용자 결정 2026-11-29) — 접속 암호가 없으니 한 경로라도
+      열면 주소를 아는 누구나 서고를 읽고 고친다.
     - 키를 보낸 요청이면 응답 머리·본문에서 그 키를 가린다(_scrub_response).
 
     왜 가장 바깥 미들웨어인가: 400·403은 다른 미들웨어·라우트에 닿기 전에 끝나야 하고, 안쪽
@@ -314,12 +316,13 @@ async def _request_credentials(request, call_next):
     remote = not _credentials.is_local_request(
         client_host, request.headers.get("host"), request.headers.keys()
     )
+    if remote:
+        # 머리 해석(400)보다 먼저 — 원격에는 이 서버에 대해 아무것도 알려 주지 않는다
+        return JSONResponse({"error": _credentials.REMOTE_FORBIDDEN_MESSAGE}, status_code=403)
     try:
         keys = _credentials.parse_header(request.headers.get(_credentials.HEADER))
     except _credentials.CredentialHeaderError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    if remote and _credentials.remote_forbidden(request.url.path):
-        return JSONResponse({"error": _credentials.REMOTE_FORBIDDEN_MESSAGE}, status_code=403)
     token = _credentials.begin(keys, remote)
     try:
         response = await call_next(request)

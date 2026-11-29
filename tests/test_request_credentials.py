@@ -161,9 +161,19 @@ def test_query_string_is_not_a_channel(tmp_path, monkeypatch):
         ("get", "/api/settings/oauth"),
         ("get", "/api/settings"),
         ("post", "/api/app/update"),
+        # 설정만이 아니다 — 화면·정적 파일·서고 읽기·쓰기·없는 경로까지 전부(서고를 공유하지 않는다)
+        ("get", "/"),
+        ("get", "/static/js/toast.js"),
+        ("get", "/api/library"),
+        ("get", "/api/documents"),
+        ("post", "/api/library/switch"),
+        ("get", "/api/llm/status"),
+        ("get", "/api/no-such-route"),
+        ("get", "/docs"),
+        ("get", "/openapi.json"),
     ],
 )
-def test_remote_settings_routes_are_403(app_client_factory, method, path):
+def test_remote_requests_are_all_403(app_client_factory, method, path):
     c = app_client_factory(client=REMOTE_CLIENT, base_url="http://ctb.example.com")
     r = getattr(c, method)(path, **({"json": {"openai": "x"}} if method == "post" else {}))
     assert r.status_code == 403, r.text
@@ -464,7 +474,7 @@ def test_key_does_not_leak_to_header_log_usage_or_errors(tmp_path, monkeypatch, 
     from llm import fallback_notice
 
     router = _fake_router(tmp_path, monkeypatch)
-    c = TestClient(_mini_app(router), client=REMOTE_CLIENT, base_url="http://ctb.example.com")
+    c = TestClient(_mini_app(router), client=LOCAL_CLIENT, base_url="http://127.0.0.1:8000")
     hdr = {HEADER: _enc({"openai": SECRET, "gemini": SECRET_B})}
     caplog.set_level(logging.DEBUG)
 
@@ -499,7 +509,7 @@ def test_background_task_and_thread_carry_the_key(tmp_path, monkeypatch):
 
 def test_sse_generator_tasks_carry_key_and_events_are_scrubbed(tmp_path, monkeypatch):
     router = _fake_router(tmp_path, monkeypatch)
-    c = TestClient(_mini_app(router), client=REMOTE_CLIENT, base_url="http://ctb.example.com")
+    c = TestClient(_mini_app(router), client=LOCAL_CLIENT, base_url="http://127.0.0.1:8000")
     r = c.get("/api/t/sse", headers={HEADER: _enc({"openai": SECRET})})
     assert r.status_code == 200
     assert '"has": true' in r.text

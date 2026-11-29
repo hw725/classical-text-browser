@@ -8,8 +8,9 @@
 
     - **이 PC(루프백) 요청**만 지금처럼 서버의 키와 구독 로그인을 쓴다. 브라우저가 키를 보내면
       그 키가 서버 키를 이긴다.
-    - **원격 요청**은 브라우저가 요청마다 보낸 키만 쓴다. 서버의 키도 구독 로그인도 쓰지 않는다.
-      서버는 받은 키를 저장하지 않는다(요청이 끝나면 컨텍스트와 함께 사라진다).
+    - **원격 요청**은 미들웨어가 경로를 가리지 않고 전부 403으로 돌려보낸다(서고를 공유하지 않는다).
+      아래의 《원격이면 서버 키·구독 로그인을 쓰지 않는다》는 그 문이 뚫렸을 때의 둘째 방어선이다 —
+      정상 경로로는 닿지 않는다. 서버는 받은 키를 저장하지 않는다(요청이 끝나면 사라진다).
 
 전달:
     요청 머리 `X-CTB-LLM-Credentials` = base64url(JSON `{프로바이더 id: 키}`).
@@ -65,14 +66,13 @@ _FORWARDING_EXACT = frozenset(
 )
 _FORWARDING_PREFIXES = ("x-forwarded-", "cf-", "tailscale-")
 
-# 원격이면 403 — 서버의 키·설정을 보이거나 바꾸는 자리, 서버가 요청이 준 주소로 접속하는 자리,
-# 이 PC에 프로그램을 깔거나 로그인 창을 띄우는 자리.
-_REMOTE_FORBIDDEN_EXACT = frozenset({"/api/settings"})
-_REMOTE_FORBIDDEN_PREFIXES = ("/api/settings/", "/api/app/update", "/api/app/extras")
-
+# 원격 요청은 경로를 가리지 않고 **전부** 403이다(사용자 결정 2026-11-29). 이 앱은 이 PC 전용이고
+# 서고는 다른 기기와 공유하지 않는다 — 접속 암호가 없으므로 한 경로라도 열면 주소를 아는 누구나
+# 서고를 읽고 고친다. 다른 기기·다른 사람은 서버 없는 웹 판을 쓴다(자료와 키가 각자 브라우저에만).
+# 《위험한 경로만 골라 막기》는 새 라우트가 생길 때마다 빠진다 — 그래서 목록을 두지 않는다.
 REMOTE_FORBIDDEN_MESSAGE = (
-    "다른 기기에서 온 요청이라 이 PC의 설정·키·로그인을 보거나 바꿀 수 없습니다. "
-    "이 설정은 서버를 띄운 PC에서 http://127.0.0.1 로 열어 바꾸세요."
+    "이 앱은 서버를 띄운 PC에서만 쓸 수 있습니다 — 다른 기기에서 온 요청은 받지 않습니다. "
+    "그 PC에서 http://127.0.0.1 로 여세요. (서고는 다른 기기와 공유되지 않습니다.)"
 )
 REMOTE_SUBSCRIPTION_MESSAGE = (
     "다른 기기에서 온 요청이라 이 PC의 구독 로그인({pid})을 쓰지 않습니다. "
@@ -203,11 +203,6 @@ def parse_header(raw: Optional[str]) -> dict[str, str]:
             )
         out[pid] = key
     return out
-
-
-def remote_forbidden(path: str) -> bool:
-    """원격 요청이면 막을 경로인가."""
-    return path in _REMOTE_FORBIDDEN_EXACT or path.startswith(_REMOTE_FORBIDDEN_PREFIXES)
 
 
 # ── 요청 컨텍스트 ────────────────────────────────────────────────────────
