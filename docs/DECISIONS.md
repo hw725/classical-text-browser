@@ -9231,3 +9231,35 @@ onnxruntime-gpu 올리기, 브라우저 엔진. 원본 릴리스 노트의 읽�
 옛 onnxruntime에서 글은 나오고 이유가 남기, 실패를 쪽마다 되풀이하지 않기.
 
 **아직 하지 않은 것.** 화면에서 표를 보이는 일, 표를 HTML·마크다운·TEI로 내보내는 일, 사람이 표 구조를 고치는 일.
+
+---
+
+## D-152: LLM SDK 셋을 큰 판으로 올린다 — Anthropic 사고는 모델에 맞는 형식으로 (2026-11-29)
+
+**상황.** anthropic 0.79·openai 2.21·google-genai 1.63에 머물러 있었다. 셋 다 큰 판이 바뀌었다(2.14·3.60·3.6).
+패키지 전체를 한 번에 올리지 않고 묶음으로 나눠 차례로 올리기로 했고(사용자 결정, 순서는 backlog B-087), 이것이 첫 묶음이다.
+
+**결정.**
+
+1. **anthropic 2.14.0·openai 3.60.0·google-genai 3.6.1**(파이썬 3.10은 google-genai 2.33). 이쪽 프로바이더가 쓰는 표면
+   (`messages.create`·`models.list`·`chat.completions.create`·`responses.create`·`aio.models.generate_content*`·
+   `types.GenerateContentConfig`·`Part.from_bytes`)은 그대로 있다. SDK들이 `httpx`가 아니라 `httpx2` 위에 선다 —
+   이쪽 코드는 SDK에 HTTP 객체를 넘기지 않아 영향이 없다(이 저장소가 직접 쓰는 `httpx`는 그대로다).
+2. **Anthropic 사고 설정은 모델에 맞춘다**(`AnthropicProvider._uses_thinking_budget`). 4.6 이후 모델(지금 기본
+   `claude-sonnet-5` 포함)은 `thinking: {"type": "adaptive"}`만 받고 `budget_tokens`를 400으로 거부한다. 그동안
+   사고를 켠 이미지 호출은 언제나 `{"type": "enabled", "budget_tokens": N}`을 보냈다 — SDK와 무관하게 있던 결함이다.
+   앞 세대(Haiku 4.5 등)에만 예산 형식을 보내고, 모르는 새 모델은 adaptive로 둔다. 예산 N은 `max_tokens` 여유로 남긴다.
+3. **글 호출도 text 블록만 고른다.** `content[0].text`를 읽고 있었는데 현행 모델은 사고가 기본으로 켜져 첫 블록이
+   thinking일 수 있다. 이미지 호출이 쓰던 `_text_from_content`를 같이 쓴다.
+4. **사고를 《끄는》 일은 건드리지 않았다.** `think=False`면 아무것도 보내지 않는데, 현행 모델은 그때도 스스로 사고할 수
+   있다(기본이 adaptive). 끄는 방법이 모델마다 다르다(`disabled`가 400인 모델이 있다) — D-074 《사고 기본 끔》이
+   Anthropic 현행 모델에서 글자 그대로는 성립하지 않는다는 뜻이다. 비용 영향을 재고 정하는 일로 남긴다.
+
+**검증(2026-11-29, 실제 호출 — 사용자 승인 3회).** 앱의 라우터로: Anthropic 글(`claude-sonnet-5`, 「서울」)·이미지+사고
+(adaptive, 「CTB 2026」) 합계 $0.0004, OpenAI OAuth 프록시 글(`gpt-6.1-sol`, 「서울」). Gemini는 이 PC에 키가 없어
+잘못된 키로 요청이 서버까지 가서 인증 오류로 답하는 것까지만 봤다 — **실제 생성은 미검증**. OpenAI 키 경로
+(`chat.completions`)와 OpenRouter 판정 경로도 키가 없어 실제 호출은 미검증이다(가짜 클라이언트 시험만 통과).
+옛 형식이 400이라는 것은 Anthropic 문서에 따른 것이고 이 세션에서 실패 호출로 재현하지는 않았다.
+`.venv-gpu`에도 같은 판을 넣었다.
+
+**시험.** `tests/test_llm_vision_reasoning.py::TestAnthropicVision` — 현행 모델 다섯 이름에 adaptive, 앞 세대에 예산 형식.
