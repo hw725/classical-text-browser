@@ -30,6 +30,12 @@
 
     <section class="put" aria-labelledby="h-put">
       <h2 id="h-put">쪽을 넣으세요</h2>
+      <!-- 휴대폰·태블릿(손가락으로 쓰는 화면)에서만 보인다 — 카메라 앱이 열린다. 찍을 때마다 아래 목록에 한 장씩 더해진다 -->
+      <div class="cam-row" id="cam-row">
+        <label class="btn primary cam" for="cam-input" id="cam-label">사진 찍기</label>
+        <input type="file" id="cam-input" class="sr-only" accept="image/*" capture="environment" multiple>
+        <span class="hint" id="cam-note">한 장 찍을 때마다 아래 목록에 더해집니다. 다 찍으면 「읽기 시작」.</span>
+      </div>
       <div class="drop" id="drop">
         <p class="drop-main">이미지·PDF·폴더를 여기에 끌어 놓으세요</p>
         <p class="drop-sub">여러 개를 한꺼번에 넣으면 파일 이름 차례(1, 2, 10)로 읽습니다. Ctrl+V로 붙여 넣어도 됩니다.</p>

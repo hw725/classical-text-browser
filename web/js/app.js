@@ -48,6 +48,7 @@ import {
   txtNames,
 } from "./batch.js";
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
+import { browserApplied, jpegOrientation, orientMatrix, orientedSize } from "./exif.js";
 import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
 // ── 종류(첫 질문) — 자료별 안내는 한 줄씩만 ──────────────────────────
@@ -144,6 +145,7 @@ const state = {
   fit: true,
   runId: 0,
   pasteNo: 1,
+  camNo: 1, // 사진 찍기 이름 번호(사진-1.jpg …)
   llm: { providers: null, prompt: null, trPrompt: null, providerId: "", direction: "horizontal_ltr", language: "mixed" },
   llmPending: null, // 설정을 마치면 할 일: { mode: "read" | "translate", items }
   textTab: "read", // 글 칸: "read"(읽은 글) | "proof"(줄별 교정) | "tr"(번역)
@@ -819,6 +821,18 @@ async function addFiles(list, { sort = true } = {}) {
         skipped.push(`${path}(${tooBigMessage(dims.width, dims.height)})`);
         continue;
       }
+      // 휴대폰 사진의 방향 표지(EXIF)와 돌리기 전 크기 — 그림을 풀 때 브라우저가 돌려 주었는지 가리는 데 쓴다
+      if (kind === "jpeg") {
+        try {
+          entry.orient = jpegOrientation(new Uint8Array(await file.slice(0, 1 << 17).arrayBuffer()));
+        } catch {
+          entry.orient = 1;
+        }
+        if (dims) {
+          entry.rawW = dims.width;
+          entry.rawH = dims.height;
+        }
+      }
     }
     // 새로 고친 뒤 같은 파일을 다시 올렸으면 지난 결과에서 잇는다(기본) — 「처음부터」로 바꿀 수 있다
     const prior = findPrior(state.queue, { name: entry.name, size: entry.size, pageCount: entry.kind === "pdf" ? entry.pageCount : 1 });
@@ -841,6 +855,7 @@ function renderStaged() {
   box.replaceChildren();
   if (!state.staged.length) {
     box.hidden = true;
+    $("cam-label").textContent = "사진 찍기";
     return;
   }
   box.hidden = false;
@@ -864,7 +879,8 @@ function renderStaged() {
       });
       li.append(h("span", { class: "staged-kind", text: `PDF ${s.pageCount}쪽` }), h("label", { class: "staged-kind", for: id, text: "범위" }), input);
     } else {
-      li.append(h("span", { class: "staged-kind", text: s.name.startsWith("붙여넣기-") ? "붙여 넣음" : "이미지" }));
+      const how = s.name.startsWith("붙여넣기-") ? "붙여 넣음" : s.name.startsWith("사진-") ? "찍은 사진" : "이미지";
+      li.append(h("span", { class: "staged-kind", text: s.orient > 1 ? `${how} · 방향 바로잡음` : how }));
     }
     li.append(
       h("button", {
@@ -985,6 +1001,9 @@ async function startStaged() {
     size: s.size,
     page,
     pageCount: s.kind === "pdf" ? s.pageCount : null,
+    orient: s.orient || 1,
+    rawW: s.rawW || null,
+    rawH: s.rawH || null,
     status: "pending",
     text: "",
     lines: [],
@@ -1001,6 +1020,9 @@ async function startStaged() {
         q.file = s.file;
         q.fileKey = s.key;
         q.kind = s.kind;
+        q.orient = s.orient || 1;
+        q.rawW = s.rawW || null;
+        q.rawH = s.rawH || null;
         if (q.status !== "done") {
           q.status = "pending";
           q.error = "";
@@ -1061,16 +1083,23 @@ async function pageCanvas(it) {
   let bmp;
   try {
     // 색 공간 변환을 끈다 — 파이썬 엔진(PIL)이 받는 화소값과 같게 하려는 것.
-    bmp = await createImageBitmap(it.file, { colorSpaceConversion: "none" });
+    // 방향은 EXIF 표지대로 돌린다(from-image, 휴대폰 사진) — 사진 앱에서 보이는 대로 읽게.
+    bmp = await createImageBitmap(it.file, { colorSpaceConversion: "none", imageOrientation: "from-image" });
   } catch {
     throw new Error("이미지를 풀지 못했습니다. 파일이 손상되었거나 이 브라우저가 모르는 방식으로 저장된 것 같습니다.");
   }
   try {
     if (bmp.width * bmp.height > MAX_PIXELS) throw new Error(tooBigMessage(bmp.width, bmp.height));
+    const o = it.orient || 1;
+    // 브라우저가 표지를 무시하고 풀었으면(크기가 돌리기 전 그대로) 직접 돌린다. 3(180°)처럼 크기로 가릴 수 없는 것은 브라우저를 믿는다.
+    const manual = o !== 1 && browserApplied(o, it.rawW, it.rawH, bmp.width, bmp.height) === false;
+    const [w, hh] = manual ? orientedSize(o, bmp.width, bmp.height) : [bmp.width, bmp.height];
     const canvas = document.createElement("canvas");
-    canvas.width = bmp.width;
-    canvas.height = bmp.height;
-    canvas.getContext("2d", { willReadFrequently: true }).drawImage(bmp, 0, 0);
+    canvas.width = w;
+    canvas.height = hh;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (manual) ctx.setTransform(...orientMatrix(o, bmp.width, bmp.height));
+    ctx.drawImage(bmp, 0, 0);
     return canvas;
   } finally {
     bmp.close();
@@ -2307,6 +2336,24 @@ function wire() {
     dirInput.value = "";
   });
   $("btn-dir").addEventListener("click", () => dirInput.click());
+  // 사진 찍기: 휴대폰 카메라는 대개 한 번에 한 장을 돌려준다 — 찍을 때마다 목록에 더하고 단추를 「한 장 더 찍기」로 바꾼다.
+  // 카메라가 붙이는 이름(image.jpg 등)은 겹치기 쉬워 「사진-1.jpg」처럼 찍은 차례로 다시 붙인다.
+  const cam = $("cam-input");
+  cam.addEventListener("change", async () => {
+    const files = [...cam.files];
+    cam.value = "";
+    if (!files.length) return;
+    const renamed = files.map((f) => {
+      const ext = /png/i.test(f.type) ? "png" : "jpg";
+      const name = `사진-${state.camNo++}.${ext}`;
+      return { file: new File([f], name, { type: f.type, lastModified: f.lastModified }), path: name };
+    });
+    const n = await addFiles(renamed, { sort: false });
+    if (!n) return;
+    const total = state.staged.filter((s) => s.name.startsWith("사진-")).length;
+    $("cam-label").textContent = "한 장 더 찍기";
+    setStartStatus(`사진 ${total}장 — 더 찍거나 「읽기 시작」을 누르세요.`);
+  });
   const drop = $("drop");
   drop.addEventListener("dragover", (e) => {
     e.preventDefault();

@@ -184,6 +184,15 @@ a { color: var(--accent); }
 .model-line progress { flex: 1 1 120px; }
 .model-line.error { color: var(--warn); }
 
+/* 사진 찍기 — 손가락으로 쓰는 화면에서만(마우스가 있는 PC에서는 「파일 고르기」와 같은 일이라 숨긴다) */
+.cam-row { display: none; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+@media (pointer: coarse) {
+  .cam-row { display: flex; }
+}
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.cam { padding: 11px 22px; font-size: 1.02rem; }
+.cam-row .hint { flex: 1 1 180px; }
+
 .drop {
   border: 2px dashed var(--line);
   border-radius: 12px;

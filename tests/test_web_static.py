@@ -1332,3 +1332,91 @@ console.log(JSON.stringify(row));
     assert out["text"] == "天地改"
     assert out["lines"][0] == {"text": "天地", "bbox": [0, 0, 10, 40], "conf": [0.9, 0.2]}
     assert "file" not in out and "thumb" not in out
+
+
+# ── 휴대폰 사진(exif.js) — EXIF 방향 ──
+
+
+def test_exif_orientation_from_real_jpegs(tmp_path):
+    """Pillow가 EXIF 방향(1·3·6·8, 큰·작은 끝 둘 다)을 넣은 JPEG에서 방향을 읽고,
+    돌린 뒤 크기를 셈한다.
+    EXIF가 없는 JPEG·PNG는 1."""
+    pil = pytest.importorskip("PIL.Image")
+    names = {}
+    for o in (1, 3, 6, 8):
+        for order in ("II", "MM"):
+            img = pil.new("RGB", (40, 30), (255, 255, 255))
+            exif = pil.Exif()
+            exif[0x0112] = o
+            p = tmp_path / f"o{o}{order}.jpg"
+            img.save(p, exif=exif.tobytes() if order == "II" else _exif_mm(o))
+            names[f"{o}{order}"] = str(p)
+    pil.new("RGB", (40, 30)).save(tmp_path / "plain.jpg")
+    pil.new("RGB", (40, 30)).save(tmp_path / "plain.png")
+    names["plain"] = str(tmp_path / "plain.jpg")
+    names["png"] = str(tmp_path / "plain.png")
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const Ex = await import({json.dumps((WEB / "js" / "exif.js").as_uri())});
+const names = {json.dumps(names)};
+const read = ([k, p]) => [k, Ex.jpegOrientation(readFileSync(p))];
+const got = Object.fromEntries(Object.entries(names).map(read));
+const sizes = [1, 3, 6, 8].map((o) => Ex.orientedSize(o, 40, 30));
+const broken = Ex.jpegOrientation(new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00]));
+console.log(JSON.stringify({{ got, sizes, broken }}));
+""",
+    )
+    for o in (1, 3, 6, 8):
+        assert out["got"][f"{o}II"] == o and out["got"][f"{o}MM"] == o
+    assert out["got"]["plain"] == 1 and out["got"]["png"] == 1
+    assert out["sizes"] == [[40, 30], [40, 30], [30, 40], [30, 40]]
+    assert out["broken"] == 1  # 잘린 머리는 1로(읽지 못하면 돌리지 않는다)
+
+
+def _exif_mm(o: int) -> bytes:
+    """큰 끝(Motorola, MM) EXIF — 아이폰 사진이 이 꼴이다.
+    Pillow는 작은 끝으로만 쓰므로 손으로 짠다."""
+    import struct
+
+    ifd = struct.pack(">H", 1) + struct.pack(">HHIHH", 0x0112, 3, 1, o, 0) + struct.pack(">I", 0)
+    return b"Exif\x00\x00" + b"MM\x00\x2a" + struct.pack(">I", 8) + ifd
+
+
+def test_exif_orient_matrix_matches_pillow_transpose(tmp_path):
+    """방향 1~8의 canvas 변환이 Pillow ImageOps.exif_transpose와 화소 자리까지 같다(3×2 그림)."""
+    pil = pytest.importorskip("PIL.Image")
+    ops = pytest.importorskip("PIL.ImageOps")
+    w, h = 3, 2
+    raw = [[(x + 1) * 10 + y for x in range(w)] for y in range(h)]
+    want = {}
+    for o in range(1, 9):
+        img = pil.new("L", (w, h))
+        img.putdata([raw[y][x] for y in range(h) for x in range(w)])
+        ex = img.getexif()
+        ex[0x0112] = o
+        img.info["exif"] = ex.tobytes()
+        t = ops.exif_transpose(img)
+        want[o] = [[t.getpixel((x, y)) for x in range(t.width)] for y in range(t.height)]
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const Ex = await import({json.dumps((WEB / "js" / "exif.js").as_uri())});
+const raw = {json.dumps(raw)};
+const res = {{}};
+for (let o = 1; o <= 8; o++) {{
+  const [W, H] = Ex.orientedSize(o, {w}, {h});
+  const [a, b, c, d, e, f] = Ex.orientMatrix(o, {w}, {h});
+  const grid = Array.from({{ length: H }}, () => new Array(W).fill(-1));
+  for (let y = 0; y < {h}; y++) for (let x = 0; x < {w}; x++) {{
+    const px = x + 0.5, py = y + 0.5;
+    grid[Math.floor(b * px + d * py + f)][Math.floor(a * px + c * py + e)] = raw[y][x];
+  }}
+  res[o] = grid;
+}}
+console.log(JSON.stringify(res));
+""",
+    )
+    for o in range(1, 9):
+        assert out[str(o)] == want[o], o
