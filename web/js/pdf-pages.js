@@ -52,6 +52,11 @@ export async function renderPage(pdf, pageNumber) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  try {
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  } finally {
+    // 여러 쪽을 차례로 그릴 때 쪽마다 쌓이는 내부 자료(그림·글꼴 조각)를 바로 놓는다
+    page.cleanup();
+  }
   return canvas;
 }

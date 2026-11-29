@@ -32,37 +32,55 @@
     <section class="step" id="step-file" aria-labelledby="h-file" hidden>
       <h2 id="h-file"><span class="num">③</span> 파일 올리기</h2>
       <label class="drop" id="drop">
-        <input type="file" id="file-input" accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf">
+        <input type="file" id="file-input" multiple accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf">
         <span class="drop-main">쪽 이미지(JPG·PNG)나 PDF를 고르거나 여기에 끌어 놓으세요</span>
-        <span class="drop-sub" id="file-name"></span>
+        <span class="drop-sub">여러 파일·폴더를 한꺼번에 놓을 수 있습니다. 파일 이름 차례(1, 2, 10)로 읽습니다.</span>
       </label>
-      <div class="pdf-nav" id="pdf-nav" hidden>
-        <button type="button" class="ghost" id="pdf-prev" aria-label="앞 쪽">◀</button>
-        <label class="pdf-page">쪽 <input type="number" id="pdf-page" min="1" value="1" inputmode="numeric"> / <span id="pdf-count">1</span></label>
-        <button type="button" class="ghost" id="pdf-next" aria-label="다음 쪽">▶</button>
-        <button type="button" class="primary" id="pdf-read">이 쪽 읽기</button>
+      <div class="actions">
+        <button type="button" id="btn-dir">폴더 고르기</button>
+        <input type="file" id="dir-input" multiple webkitdirectory hidden>
       </div>
-      <button type="button" class="primary" id="llm-run" hidden>지금 쪽을 LLM으로 읽기</button>
-      <p class="status" id="run-status" role="status" aria-live="polite"></p>
+      <div id="staged" hidden></div>
+      <div class="run-row">
+        <p class="status" id="run-status" role="status" aria-live="polite"></p>
+        <button type="button" id="btn-stop" hidden>멈추기</button>
+      </div>
       <progress id="run-progress" max="1" value="0" hidden></progress>
     </section>
 
     <!-- ④ 결과 -->
     <section class="step" id="step-result" aria-labelledby="h-result" hidden>
       <h2 id="h-result"><span class="num">④</span> 결과</h2>
-      <p class="meta" id="result-meta"></p>
-      <div class="result">
-        <div class="pane image-pane">
-          <canvas id="page-canvas" aria-label="쪽 이미지와 줄 상자"></canvas>
-        </div>
-        <div class="pane text-pane">
-          <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
-          <textarea id="result-text" spellcheck="false"></textarea>
-          <div class="actions">
-            <button type="button" id="btn-copy">복사</button>
-            <button type="button" id="btn-save">텍스트로 저장</button>
-            <button type="button" id="btn-llm" hidden>LLM으로 다시 읽기</button>
-            <span class="hint" id="result-hint">줄을 누르면 왼쪽에 그 줄의 상자가 보입니다.</span>
+      <div class="actions bulk">
+        <button type="button" class="primary" id="btn-save-all">전체를 텍스트 하나로 저장</button>
+        <button type="button" id="btn-zip">쪽마다 .txt (zip)</button>
+        <button type="button" id="btn-copy-all">전체 복사</button>
+        <button type="button" id="btn-resume" hidden>이어 읽기</button>
+        <button type="button" class="ghost" id="btn-reset">다시 시작</button>
+      </div>
+      <div class="result-wrap">
+        <nav class="page-nav" aria-label="쪽 목록">
+          <p class="list-summary" id="list-summary"></p>
+          <ol class="page-list" id="page-list"></ol>
+        </nav>
+        <div class="page-view">
+          <p class="meta" id="result-meta"></p>
+          <div class="result">
+            <div class="pane image-pane">
+              <canvas id="page-canvas" aria-label="쪽 이미지와 줄 상자"></canvas>
+              <p class="image-note" id="image-note" hidden></p>
+            </div>
+            <div class="pane text-pane">
+              <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
+              <textarea id="result-text" spellcheck="false"></textarea>
+              <div class="actions">
+                <button type="button" id="btn-copy">이 쪽 복사</button>
+                <button type="button" id="btn-save">이 쪽 저장</button>
+                <button type="button" id="btn-llm" hidden>LLM으로 다시 읽기</button>
+                <button type="button" class="primary" id="llm-run" hidden>고른 쪽을 LLM으로 다시 읽기</button>
+              </div>
+              <p class="hint" id="result-hint"></p>
+            </div>
           </div>
         </div>
       </div>
@@ -70,7 +88,7 @@
   </main>
 
   <footer class="foot">
-    <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다. 단, LLM 판독을 고르면 그때 읽는 쪽 이미지만 내 키로 고른 회사에 바로 보냅니다(이 사이트를 거치지 않습니다).</p>
+    <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다. 단, LLM 판독을 고르면 그때 읽는 쪽 이미지만 내 키로 고른 회사에 바로 보냅니다(이 사이트를 거치지 않습니다). 읽은 글은 다시 열어도 보이게 이 브라우저에 남겨 둡니다(이미지는 남기지 않습니다). 「다시 시작」을 누르면 지워집니다.</p>
     <details id="stored-models">
       <summary>받은 모델</summary>
       <div id="stored-list"></div>

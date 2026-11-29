@@ -20,7 +20,8 @@ export const BROWSER_ACCESS = {
   anthropic: {
     status: "confirmed",
     note: "브라우저에서 바로 부르는 방법을 공식 문서가 밝힙니다(요청 머리 anthropic-dangerous-direct-browser-access).",
-    source: "https://platform.claude.com/docs/en/manage-claude/authentication",
+    // 근거: platform.claude.com/docs/en/manage-claude/authentication
+    source: "Anthropic 공식 문서 「Authentication」",
   },
   openai: {
     status: "unverified",

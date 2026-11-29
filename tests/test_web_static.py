@@ -151,7 +151,8 @@ def test_external_addresses_only_in_connect_src():
     hosts = _connect_hosts()
     assert hosts == {"raw.githubusercontent.com"} | _llm_hosts()
     pending = _pending_hosts()
-    # 받기 승인 전인 엔진(PENDING_ENGINES)의 호스트는 아직 CSP에 넣지 않는다 — 넣으면 승인 없이 열린다
+    # 받기 승인 전인 엔진(PENDING_ENGINES)의 호스트는 아직 CSP에 넣지 않는다
+    # — 넣으면 승인 없이 열린다
     assert not (pending & hosts), f"승인 전 엔진의 호스트가 connect-src에 있다: {pending & hosts}"
     bad = []
     for f in OWN_JS:
@@ -237,7 +238,8 @@ def test_cache_rules():
     assert cache["/index.html"] == "no-cache" and cache["/"] == "no-cache"
     for pat, val in cache.items():
         if "immutable" in val:
-            assert pat in ("/vendor/*", "/fonts/*"), f"{pat}: 판 번호가 없는 경로를 길게 두면 고친 것이 안 보인다"
+            # 판 번호가 없는 경로를 길게 두면 고친 것이 안 보인다
+            assert pat in ("/vendor/*", "/fonts/*"), pat
     for top in ("vendor", "fonts"):
         for lib in (WEB / top).iterdir():
             if lib.is_dir():
@@ -298,7 +300,10 @@ def test_no_broken_same_site_links():
 
 
 def test_llm_providers_copy_matches_source():
-    """web/data/llm-providers.json은 공유 파일(D-157) — 정본과 같은지만 본다. 웹 판은 고치지 않는다."""
+    """web/data/llm-providers.json은 공유 파일(D-157) — 정본과 같은지만 본다.
+
+    웹 판은 고치지 않는다.
+    """
     script = ROOT / "scripts" / "sync_web_shared.py"
     assert script.is_file(), "scripts/sync_web_shared.py가 없다(D-157)"
     r = subprocess.run(
@@ -501,3 +506,125 @@ console.log(JSON.stringify(res));
 """,
     )
     assert out == [0, 0, 0]
+
+
+# ── 여러 쪽 처리(batch.js)·LLM(llm.js)·PaddleOCR(engine/paddle.js) — node로 순수 함수를 돈다 ──
+
+
+def _run_node_js(tmp_path: Path, body: str) -> object:
+    """web/js의 모듈을 B(batch)·L(llm)·Pd(paddle)로 불러 body를 돌리고 마지막 줄 JSON을 읽는다."""
+    node = _node_or_skip()
+    js = (WEB / "js").as_uri()
+    driver = tmp_path / "drive_js.mjs"
+    driver.write_text(
+        f'import * as B from "{js}/batch.js";\n'
+        f'import * as L from "{js}/llm.js";\n'
+        f'import * as Pd from "{js}/engine/paddle.js";\n{body}\n',
+        encoding="utf-8",
+    )
+    r = subprocess.run(
+        [node, str(driver)], capture_output=True, text=True, encoding="utf-8", timeout=120
+    )
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_batch_natural_sort_and_range(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+const names = ["10.jpg", "2.jpg", "1.jpg", "a/3.png", "쪽 12.png", "쪽 9.png"]
+  .sort(B.naturalCompare);
+const ok = [["", 5], ["3-10", 12], ["1, 3,5-7", 9], ["5-", 7], ["-3", 9], ["2~4，9", 9],
+            ["4,2,2-3", 9]].map(([s, n]) => B.parseRange(s, n));
+const bad = ["3-1", "0", "x", "-", "20", "1-2-3"].map((s) => {
+  try { B.parseRange(s, 10); return null; } catch (e) { return e.message; }
+});
+console.log(JSON.stringify({ names, ok, bad }));
+""",
+    )
+    # 숫자는 수 크기대로, 글자는 한국어 사전 순서(한글이 로마자보다 앞)
+    assert out["names"] == ["1.jpg", "2.jpg", "10.jpg", "쪽 9.png", "쪽 12.png", "a/3.png"]
+    assert out["ok"] == [
+        [1, 2, 3, 4, 5],
+        [3, 4, 5, 6, 7, 8, 9, 10],
+        [1, 3, 5, 6, 7],
+        [5, 6, 7],
+        [1, 2, 3],
+        [2, 3, 4, 9],
+        [2, 3, 4],
+    ]
+    assert all(m for m in out["bad"]), out["bad"]
+    assert "10쪽까지" in out["bad"][4]
+
+
+def test_batch_headers_join_and_names(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [
+  { name: "책.pdf", page: 3, pageCount: 120, status: "done", text: "一行\\n二行" },
+  { name: "책.pdf", page: 4, pageCount: 120, status: "failed", error: "메모리 부족" },
+  { name: "scan/01.jpg", page: null, status: "done", text: "글" },
+  { name: "other/01.jpg", page: null, status: "pending", text: "" },
+];
+const header = B.pageHeader(items[0]);
+console.log(JSON.stringify({ joined: B.joinAll(items), names: B.txtNames(items), header }));
+""",
+    )
+    assert out["header"] == "=== 책.pdf p.3 ==="
+    assert out["joined"] == (
+        "=== 책.pdf p.3 ===\n一行\n二行\n\n"
+        "=== 책.pdf p.4 ===\n[읽지 못함: 메모리 부족]\n\n"
+        "=== scan/01.jpg ===\n글\n\n"
+        "=== other/01.jpg ===\n[아직 읽지 않음]"
+    )
+    # PDF 쪽 번호는 그 PDF의 쪽 수(120) 자리에 맞추고, 겹치는 이름은 _2를 붙인다
+    assert out["names"] == ["책_p003.txt", "책_p004.txt", "01.txt", "01_2.txt"]
+
+
+def test_batch_zip_opens_with_python_zipfile(tmp_path):
+    import zipfile
+
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ writeFileSync }} from "node:fs";
+const entries = [{{ name: "책_p001.txt", text: "一行\\n둘째 줄" }}, {{ name: "b.txt", text: "" }}];
+const z = B.makeZip(entries, new Date(2026, 10, 29, 12, 0, 0));
+writeFileSync({json.dumps(str(tmp_path / "t.zip"))}, z);
+console.log(JSON.stringify(z.length));
+""",
+    )
+    assert out > 0
+    with zipfile.ZipFile(tmp_path / "t.zip") as zf:
+        assert zf.testzip() is None  # CRC가 맞다
+        assert zf.namelist() == ["책_p001.txt", "b.txt"]
+        assert zf.read("책_p001.txt").decode("utf-8") == "一行\n둘째 줄"
+        assert zf.getinfo("책_p001.txt").flag_bits & 0x800  # UTF-8 이름 표지
+        assert zf.getinfo("b.txt").date_time == (2026, 11, 29, 12, 0, 0)
+
+
+def test_batch_queue_continues_after_failure_and_stops(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [1, 2, 3, 4, 5].map((n) => ({ n, status: n === 2 ? "done" : "pending" }));
+const log = [];
+const readOne = async (it) => { if (it.n === 3) throw new Error("깨진 쪽"); return it.n * 10; };
+const r1 = await B.runQueue(items, readOne, {
+  onStart: (it) => log.push("s" + it.n),
+  onDone: (it, r) => { it.status = "done"; log.push("d" + it.n + ":" + r); },
+  onFail: (it, e) => { it.status = "failed"; log.push("f" + it.n + ":" + e.message); },
+});
+let calls = 0;
+const more = [1, 2, 3].map((n) => ({ n, status: "pending" }));
+const r2 = await B.runQueue(more, async () => { calls++; }, { shouldStop: () => calls >= 2 });
+const eta = [B.etaText([2000, 4000], 10), B.etaText([], 3), B.etaText([90000], 100)];
+console.log(JSON.stringify({ log, r1, r2, calls, eta }));
+""",
+    )
+    assert out["log"] == ["s1", "d1:10", "s3", "f3:깨진 쪽", "s4", "d4:40", "s5", "d5:50"]
+    assert out["r1"] == {"done": 3, "failed": 1, "stopped": False}
+    assert out["r2"] == {"done": 2, "failed": 0, "stopped": True} and out["calls"] == 2
+    assert out["eta"] == ["약 30초", "", "약 2시간 30분"]

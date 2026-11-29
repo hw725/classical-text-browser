@@ -1,0 +1,77 @@
+/**
+ * 읽은 결과를 이 브라우저의 IndexedDB에 둔다 — 새로 고치거나 탭을 닫아도 남는다.
+ * 이미지는 두지 않는다(용량). 쪽마다 글·줄 상자·상태만 둔다. 「다시 시작」이 통째로 비운다.
+ */
+
+const DB = "ctb-web-results";
+const STORE = "pages";
+
+function open() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function tx(mode, fn) {
+  const db = await open();
+  try {
+    return await new Promise((resolve, reject) => {
+      const t = db.transaction(STORE, mode);
+      const s = t.objectStore(STORE);
+      let out;
+      Promise.resolve(fn(s)).then((v) => (out = v));
+      t.oncomplete = () => resolve(out);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** 쪽 기록에서 저장할 것만 고른다(File·이미지·썸네일은 빼고). */
+function persistable(it) {
+  return {
+    id: it.id,
+    order: it.order,
+    name: it.name,
+    page: it.page,
+    pageCount: it.pageCount || null,
+    status: it.status === "running" ? "pending" : it.status,
+    text: it.text || "",
+    lines: it.lines || [],
+    source: it.source || "",
+    meta: it.meta || "",
+    error: it.error || "",
+  };
+}
+
+export async function savePage(it) {
+  await tx("readwrite", (s) => s.put(persistable(it)));
+}
+
+export async function saveAll(items) {
+  await tx("readwrite", (s) => {
+    s.clear();
+    for (const it of items) s.put(persistable(it));
+  });
+}
+
+export async function loadAll() {
+  const rows = await tx("readonly", (s) => new Promise((res, rej) => {
+    const r = s.getAll();
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+  return (rows || []).sort((a, b) => a.order - b.order);
+}
+
+export async function clearAll() {
+  await tx("readwrite", (s) => s.clear());
+}

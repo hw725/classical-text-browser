@@ -17,8 +17,9 @@
 
 127.0.0.1에만 묶는다 — 다른 기기에서 접속하지 못한다.
 
-이 파일이 `web/` 밖(`web-dev/`)에 있는 까닭: `web/`가 통째로 배포된다. netlify.toml에는 publish 폴더에서
-파일을 빼는 규칙이 없으므로, 개발용 파일은 배포 폴더에 두지 않는다.
+이 파일이 `web/` 밖(`web-dev/`)에 있는 까닭: `web/`가 통째로 배포된다.
+netlify.toml에는 publish 폴더에서 파일을 빼는 규칙이 없으므로,
+개발용 파일은 배포 폴더에 두지 않는다.
 """
 
 from __future__ import annotations
