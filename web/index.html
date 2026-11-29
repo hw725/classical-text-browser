@@ -42,6 +42,7 @@
         <button type="button" class="ghost" id="pdf-next" aria-label="다음 쪽">▶</button>
         <button type="button" class="primary" id="pdf-read">이 쪽 읽기</button>
       </div>
+      <button type="button" class="primary" id="llm-run" hidden>지금 쪽을 LLM으로 읽기</button>
       <p class="status" id="run-status" role="status" aria-live="polite"></p>
       <progress id="run-progress" max="1" value="0" hidden></progress>
     </section>
@@ -60,7 +61,8 @@
           <div class="actions">
             <button type="button" id="btn-copy">복사</button>
             <button type="button" id="btn-save">텍스트로 저장</button>
-            <span class="hint">줄을 누르면 왼쪽에 그 줄의 상자가 보입니다.</span>
+            <button type="button" id="btn-llm" hidden>LLM으로 다시 읽기</button>
+            <span class="hint" id="result-hint">줄을 누르면 왼쪽에 그 줄의 상자가 보입니다.</span>
           </div>
         </div>
       </div>
@@ -68,7 +70,7 @@
   </main>
 
   <footer class="foot">
-    <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다.</p>
+    <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다. 단, LLM 판독을 고르면 그때 읽는 쪽 이미지만 내 키로 고른 회사에 바로 보냅니다(이 사이트를 거치지 않습니다).</p>
     <details id="stored-models">
       <summary>받은 모델</summary>
       <div id="stored-list"></div>

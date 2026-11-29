@@ -87,6 +87,48 @@ export const ENGINES = {
   },
 };
 
+/**
+ * 아직 받지 않는 엔진 — 코드 뼈대와 시험(가짜 모델)만 있다. 화면·받은 모델 목록에 나오지 않는다.
+ * 사용자 승인 뒤에 ENGINES로 옮기고, CSP connect-src에 받는 호스트를 더하고, 실제 모델로 파이썬과 대조한다.
+ *
+ * hangul: PaddleOCR PP-OCRv5 — 검출(다국어 공용 mobile det) + 한국어 인식(korean mobile rec).
+ *   출처는 PaddlePaddle 공식 Hugging Face 조직의 ONNX 판(변환 없이 그대로). 크기·SHA-256은
+ *   HF tree API의 LFS 값이다(2026-11-29 조회, 파일 몸은 받지 않았다). 라이선스 Apache-2.0.
+ *   주소는 아직 `main`이다 — 승인 뒤 받을 때 커밋 해시로 고정한다(해시 검증이 판 바뀜을 잡는다).
+ *   글자표: 인식 모델 inference.yml의 PostProcess.character_dict(11,945자) =
+ *   PaddleOCR ppocr/utils/dict/ppocrv5_korean_dict.txt. 앞에 blank, 뒤에 공백 하나가 붙어 11,947 갈래(미확인 —
+ *   첫 실행에서 출력 차원과 대조한다).
+ */
+export const PENDING_ENGINES = {
+  hangul: {
+    id: "hangul",
+    engineName: "PaddleOCR PP-OCRv5 한국어",
+    version: "PP-OCRv5",
+    approved: false,
+    localDir: "paddle",
+    charset: "data/charset-paddle-korean.json", // 승인 뒤 inference.yml에서 만든다(아직 없다)
+    graphOptimization: "all",
+    det: { limitSideLen: 960, limitType: "max", thresh: 0.3, boxThresh: 0.6, unclipRatio: 1.5, maxCandidates: 1000 },
+    rec: { height: 48, baseWidth: 320, maxWidth: 3200 },
+    files: [
+      {
+        key: "det",
+        name: "PP-OCRv5_mobile_det.onnx",
+        url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx",
+        sha256: "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+        size: 4826518,
+      },
+      {
+        key: "rec",
+        name: "korean_PP-OCRv5_mobile_rec.onnx",
+        url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx",
+        sha256: "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+        size: 13418787,
+      },
+    ],
+  },
+};
+
 /** 개발용 로컬 모델 갈래가 켜졌는가(127.0.0.1·localhost + ?models=local). */
 export function useLocalModels(loc = globalThis.location) {
   if (!loc) return false;
@@ -98,7 +140,7 @@ export function useLocalModels(loc = globalThis.location) {
 /** 모델 파일 하나의 받는 주소. */
 export function modelUrl(engine, file, loc = globalThis.location) {
   if (useLocalModels(loc)) return `_local-models/${engine.localDir}/${file.name}`;
-  return engine.baseUrl + file.name;
+  return file.url || engine.baseUrl + file.name;
 }
 
 /** 엔진 모델 전체 바이트 수 */

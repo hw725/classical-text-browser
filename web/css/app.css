@@ -1,6 +1,28 @@
-/* 고전서지 글자 읽기 — 웹 판 1단계
+/* 고전서지 글자 읽기 — 웹 판
  * 조용한 종이 색과 먹색. 한 흐름(①→④)만 보이게 하고 단추는 최소로 둔다.
- * 글꼴은 이 PC·사용자 기기에 있는 것을 쓴다(웹 글꼴 파일은 1단계에서 싣지 않는다). */
+ * 글꼴은 이 사이트의 fonts/에서만 읽는다(서브셋 없는 전체 글리프 woff2 — fonts/README.md). */
+
+@font-face {
+  font-family: "Pretendard GOV Variable";
+  src: url("../fonts/pretendard-gov/1.3.9/PretendardGOVVariable.woff2") format("woff2");
+  font-weight: 45 920;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Sarasa Fixed K";
+  src: url("../fonts/sarasa-fixed-k/0.18.7/SarasaFixedK-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Spoqa Han Sans Neo";
+  src: url("../fonts/spoqa-han-sans-neo/1.1.0/SpoqaHanSansNeo-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 
 [hidden] { display: none !important; }
 
@@ -19,6 +41,8 @@
   --font: "Pretendard GOV Variable", "Pretendard GOV", "Pretendard Variable", Pretendard, system-ui,
     -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
   --mono: "Sarasa Fixed K", "Sarasa Mono K", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  /* 결과 글 — 한자·가나·한글·로마자가 섞인다 */
+  --multi: "Spoqa Han Sans Neo", "Pretendard GOV Variable", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
   color-scheme: light;
 }
 
@@ -127,6 +151,47 @@ body {
 .info-card p { margin: 0 0 8px; }
 .info-card a { color: var(--accent); }
 
+/* ② LLM 연결 */
+.providers { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin: 0 0 14px; }
+.provider {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.provider input { position: absolute; opacity: 0; pointer-events: none; }
+.provider:hover { border-color: var(--accent); }
+.provider:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.provider:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.provider.blocked { opacity: 0.5; cursor: not-allowed; }
+.provider-name { font-weight: 650; }
+.provider-state { font-size: 0.82rem; color: var(--accent); font-family: var(--mono); }
+.provider-note { font-size: 0.8rem; color: var(--muted); }
+.provider-detail { border-top: 1px dashed var(--line); padding-top: 12px; }
+.key-note { margin: 0 0 8px; font-weight: 600; }
+.key-row, .field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+.field-row label { min-width: 5.5em; color: var(--muted); }
+.key-saved { font-family: var(--mono); }
+.key-row a { color: var(--accent); }
+.key-row input, .field-row input, .field-row select {
+  flex: 1 1 220px;
+  min-width: 0;
+  font: inherit;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+.key-row input, .field-row input { font-family: var(--mono); }
+select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#llm-run { margin-top: 12px; }
+
 button {
   font: inherit;
   padding: 8px 16px;
@@ -190,7 +255,7 @@ progress {
   border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
-  font-family: var(--font);
+  font-family: var(--multi);
   font-size: 1.05rem;
   line-height: 1.9;
 }

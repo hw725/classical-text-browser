@@ -12,10 +12,13 @@
   `?models=local`을 붙이면 웹 판이 바깥(GitHub) 대신 여기서 모델을 받는다.
 
 쓰는 법(PowerShell, 저장소 폴더에서):
-  uv run python web/serve_local.py --models
+  uv run python web-dev/serve_local.py --models
   → 브라우저에서 http://127.0.0.1:8791/?models=local
 
 127.0.0.1에만 묶는다 — 다른 기기에서 접속하지 못한다.
+
+이 파일이 `web/` 밖(`web-dev/`)에 있는 까닭: `web/`가 통째로 배포된다. netlify.toml에는 publish 폴더에서
+파일을 빼는 규칙이 없으므로, 개발용 파일은 배포 폴더에 두지 않는다.
 """
 
 from __future__ import annotations
@@ -29,8 +32,9 @@ from pathlib import Path
 
 import tomllib
 
-WEB_DIR = Path(__file__).resolve().parent
-NETLIFY_TOML = WEB_DIR.parent / "netlify.toml"
+REPO = Path(__file__).resolve().parent.parent
+WEB_DIR = REPO / "web"
+NETLIFY_TOML = REPO / "netlify.toml"
 CACHE = Path.home() / ".cache" / "classical-text-browser"
 LOCAL_MODEL_DIRS = {"ndlocr": CACHE / "ndlocr-models", "koten": CACHE / "ndlkotenocr-models"}
 

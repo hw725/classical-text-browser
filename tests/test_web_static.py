@@ -13,7 +13,7 @@
      `src/ocr/ndlkotenocr/__init__.py`)와 같다. 한쪽만 고치면 웹 판이 다른 판의 모델을 받는다.
   6. 글자표 JSON(`web/data/charset-*.json`)이 로컬 앱의 NDLmoji.yaml과 같다.
   7. `web/data/llm-providers.json`이 정본(`src/llm/providers.json`)과 같다 — 다른 작업이 만드는
-     `scripts/sync_web_shared.py --check`로 본다(그 도구가 아직 없으면 건너뛴다).
+     `scripts/sync_web_shared.py --check`로 본다(D-157).
   8. (node가 있으면) 전처리 — 이미지 → 텐서 모양·정규화 값,
      PIL bicubic 축소가 Pillow와 바이트까지 같은가.
 
@@ -81,6 +81,44 @@ def test_netlify_publish_and_single_header_source():
     assert not (WEB / "_headers").exists(), "머리 정본은 netlify.toml — web/_headers를 두지 않는다"
 
 
+def test_publish_folder_has_no_dev_files():
+    """web/ 전체가 올라간다(빼는 규칙이 없다) — 개발용 파일은 web-dev/에 둔다."""
+    dev = [
+        p.relative_to(WEB).as_posix()
+        for p in WEB.rglob("*")
+        if p.is_file() and p.suffix in (".py", ".toml", ".bat", ".ps1", ".sh")
+    ]
+    assert not dev, f"배포 폴더에 개발용 파일: {dev}"
+    assert not (WEB / "README.md").exists(), "설계 메모는 web-dev/README.md"
+    # 남는 .md는 출처·라이선스 안내뿐이다(배포되어도 되는 것)
+    mds = sorted(p.relative_to(WEB).as_posix() for p in WEB.rglob("*.md"))
+    assert mds == ["fonts/README.md", "vendor/README.md"], mds
+
+
+def test_fonts_full_glyph_woff2_with_licenses():
+    """글꼴은 fonts/에서만, woff2로, 각 판 폴더에 라이선스 원문과 함께. CSS가 swap으로 부른다."""
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
+    assert len(faces) == 3
+    seen = set()
+    for face in faces:
+        assert "font-display: swap" in face
+        url = re.search(r'url\("\.\./(fonts/[^"]+\.woff2)"\)', face).group(1)
+        path = WEB / url
+        assert path.is_file(), url
+        assert path.read_bytes()[:4] == b"wOF2", url
+        assert path.stat().st_size < 20 * 1024 * 1024, f"{url}: 20MB를 넘는다"
+        lic = path.parent / "LICENSE.txt"
+        assert "SIL OPEN FONT LICENSE" in lic.read_text(encoding="utf-8").upper(), lic
+        seen.add(re.search(r'font-family:\s*"([^"]+)"', face).group(1))
+    assert seen == {"Pretendard GOV Variable", "Sarasa Fixed K", "Spoqa Han Sans Neo"}
+    assert "fonts.googleapis" not in css and "fonts.gstatic" not in css
+    assert _csp().get("font-src") == ["'self'"]
+    # 결과 글은 여러 문자가 섞이므로 Spoqa부터
+    assert re.search(r'--multi:\s*"Spoqa Han Sans Neo"', css)
+    assert re.search(r"#result-text\s*\{[^}]*font-family:\s*var\(--multi\)", css)
+
+
 def test_no_external_scripts_or_cdn():
     bad: list[str] = []
     for f in OWN_HTML:
@@ -111,14 +149,49 @@ def test_no_external_scripts_or_cdn():
 def test_external_addresses_only_in_connect_src():
     """JS가 품은 바깥 주소는 CSP connect-src의 호스트뿐이다. 예외는 사람이 누르는 링크(href)."""
     hosts = _connect_hosts()
-    assert hosts == {"raw.githubusercontent.com"}
+    assert hosts == {"raw.githubusercontent.com"} | _llm_hosts()
+    pending = _pending_hosts()
+    # 받기 승인 전인 엔진(PENDING_ENGINES)의 호스트는 아직 CSP에 넣지 않는다 — 넣으면 승인 없이 열린다
+    assert not (pending & hosts), f"승인 전 엔진의 호스트가 connect-src에 있다: {pending & hosts}"
     bad = []
     for f in OWN_JS:
         for line in _strip_js_comments(f.read_text(encoding="utf-8")).splitlines():
             for m in re.finditer(r"https?://([A-Za-z0-9.-]+)", line):
-                if m.group(1) not in hosts and "href" not in line:
-                    bad.append(f"{f.relative_to(WEB)}: {m.group(0)}")
+                host = m.group(1)
+                if host in hosts or "href" in line:
+                    continue
+                if f.name == "models.js" and host in pending:
+                    continue
+                bad.append(f"{f.relative_to(WEB)}: {m.group(0)}")
     assert not bad, "connect-src 밖의 바깥 주소:\n" + "\n".join(bad)
+
+
+def _llm_hosts() -> set[str]:
+    """공유 정의에서 웹 판이 쓰는(web: true) 연결의 API 호스트."""
+    doc = json.loads((WEB / "data" / "llm-providers.json").read_text(encoding="utf-8"))
+    return {
+        re.sub(r"^https?://", "", p["api_base"]).split("/")[0]
+        for p in doc["providers"]
+        if p.get("web") is True and p.get("api_base")
+    }
+
+
+def _pending_hosts() -> set[str]:
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    block = src[src.index("export const PENDING_ENGINES") :]
+    return set(re.findall(r"https://([A-Za-z0-9.-]+)/", block))
+
+
+def test_llm_hosts_are_the_four_api_vendors():
+    """웹 판 LLM 연결은 키 방식 넷뿐이다 — 로컬 데몬·프록시(ollama·oauth·CLI)는 web: false."""
+    assert _llm_hosts() == {
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "api.openai.com",
+        "openrouter.ai",
+    }
+    for h in _llm_hosts():
+        assert not h.startswith(("127.", "localhost")), h
 
 
 def test_no_html_injection_sinks():
@@ -160,23 +233,27 @@ def test_cache_rules():
     rules = _rules()
     cache = {pat: v["Cache-Control"] for pat, v in rules if "Cache-Control" in v}
     assert "immutable" in cache["/vendor/*"]
+    assert "immutable" in cache["/fonts/*"]
     assert cache["/index.html"] == "no-cache" and cache["/"] == "no-cache"
     for pat, val in cache.items():
         if "immutable" in val:
-            assert pat == "/vendor/*", f"{pat}: 판 번호가 없는 경로를 길게 두면 고친 것이 안 보인다"
-    for lib in (WEB / "vendor").iterdir():
-        if lib.is_dir():
-            for ver in lib.iterdir():
-                assert re.fullmatch(r"\d+\.\d+\.\d+", ver.name), f"vendor/{lib.name}/{ver.name}"
+            assert pat in ("/vendor/*", "/fonts/*"), f"{pat}: 판 번호가 없는 경로를 길게 두면 고친 것이 안 보인다"
+    for top in ("vendor", "fonts"):
+        for lib in (WEB / top).iterdir():
+            if lib.is_dir():
+                for ver in lib.iterdir():
+                    assert re.fullmatch(r"\d+\.\d+\.\d+", ver.name), f"{top}/{lib.name}/{ver.name}"
 
 
 def test_serve_local_uses_same_headers():
     """로컬 서버가 netlify.toml을 그대로 읽어 같은 경로 규칙으로 머리를 붙인다."""
-    sys.path.insert(0, str(WEB))
+    dev = ROOT / "web-dev"
+    sys.path.insert(0, str(dev))
     try:
         import serve_local
     finally:
-        sys.path.remove(str(WEB))
+        sys.path.remove(str(dev))
+    assert serve_local.WEB_DIR == WEB and serve_local.NETLIFY_TOML == NETLIFY
     rules = serve_local.load_header_rules(NETLIFY)
     assert rules == _rules()
     idx = serve_local.headers_for("/index.html", rules)
@@ -221,10 +298,9 @@ def test_no_broken_same_site_links():
 
 
 def test_llm_providers_copy_matches_source():
-    """web/data/llm-providers.json은 다른 작업이 만드는 공유 파일 — 정본과 같은지만 본다."""
+    """web/data/llm-providers.json은 공유 파일(D-157) — 정본과 같은지만 본다. 웹 판은 고치지 않는다."""
     script = ROOT / "scripts" / "sync_web_shared.py"
-    if not script.is_file():
-        pytest.skip("scripts/sync_web_shared.py가 아직 없다(다른 작업이 main에 넣는다)")
+    assert script.is_file(), "scripts/sync_web_shared.py가 없다(D-157)"
     r = subprocess.run(
         [sys.executable, str(script), "--check"],
         capture_output=True,
