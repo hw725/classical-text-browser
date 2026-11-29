@@ -1557,7 +1557,7 @@ uv pip install --python .venv-gpu\Scripts\python.exe "honkoku-ocr-py>=0.3.0"
 # ONNX 엔진 셋(みんなで翻刻·NDL古典籍 Lite·NDLOCR)도 GPU로 — onnxruntime을 GPU판으로 바꿔 끼웁니다(207MB).
 # 둘을 같이 두면 서로 덮어쓰므로 반드시 빼고 넣습니다
 uv pip uninstall --python .venv-gpu\Scripts\python.exe onnxruntime
-uv pip install --python .venv-gpu\Scripts\python.exe "onnxruntime-gpu==1.24.4"
+uv pip install --python .venv-gpu\Scripts\python.exe "onnxruntime-gpu==1.26.0"
 set UV_PROJECT_ENVIRONMENT=
 ```
 

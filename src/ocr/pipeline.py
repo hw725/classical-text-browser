@@ -751,6 +751,11 @@ class OcrPipeline:
                     line["characters"] = chars
                 lines.append(line)
             item["lines"] = lines
+            # 표 구조(D-151)의 좌표도 같은 좌표계다 — 빼먹으면 표만 옛 크기에 남는다.
+            if item.get("tables"):
+                from .ndlocr_table import scale_table
+
+                item["tables"] = [scale_table(t, sx, sy) for t in item["tables"]]
             out.append(item)
         return out
 

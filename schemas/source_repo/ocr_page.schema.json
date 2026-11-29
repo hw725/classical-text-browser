@@ -113,6 +113,13 @@
           "items": {
             "$ref": "#/$defs/OcrLine"
           }
+        },
+        "tables": {
+          "type": "array",
+          "description": "이 블록 안에서 추정한 표 구조 목록(선택, D-151). 표 안의 글은 lines에 있고 셀은 그 줄을 번호로 가리키기만 한다. 표 구조를 추정하지 않았거나 표가 없으면 필드 자체가 없다.",
+          "items": {
+            "$ref": "#/$defs/OcrTable"
+          }
         }
       }
     },
@@ -197,6 +204,79 @@
           "minimum": 0.0,
           "maximum": 1.0,
           "default": null
+        }
+      }
+    },
+    "OcrTable": {
+      "type": "object",
+      "description": "표 하나의 구조. 셀 모형은 PAGE XML의 TableCell(row·col·rowSpan·colSpan)을 따른다. 행·열 수는 셀에서 계산한다.",
+      "required": [
+        "bbox",
+        "cells"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bbox": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "[x1, y1, x2, y2] — 행 bbox와 같은 좌표계(image_width·image_height)."
+        },
+        "cells": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OcrTableCell"
+          }
+        }
+      }
+    },
+    "OcrTableCell": {
+      "type": "object",
+      "description": "표의 셀 하나. row·col은 0부터 세는 시작 칸, rowspan·colspan은 차지하는 칸 수(없으면 1).",
+      "required": [
+        "row",
+        "col",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "row": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "col": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rowspan": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "colspan": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "bbox": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "[x1, y1, x2, y2] — 행 bbox와 같은 좌표계(image_width·image_height)."
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "이 셀에 든 줄 — 같은 OcrResult의 lines 배열에서의 번호(0부터), 읽는 순서. 글을 복사하지 않으므로 줄의 글이 바뀌면 셀도 따라 바뀐다. 빈 셀은 빈 배열."
         }
       }
     }
