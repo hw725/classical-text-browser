@@ -35,8 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
-import httpx
-
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 logger = logging.getLogger(__name__)
@@ -481,7 +480,7 @@ class GenericLlmFetcher(BaseFetcher):
         encoded_url = quote(url, safe="")
         api_url = f"{_MARKDOWNER_API}?url={encoded_url}"
 
-        async with httpx.AsyncClient(timeout=_MARKDOWNER_TIMEOUT) as client:
+        async with _guarded_client(timeout=_MARKDOWNER_TIMEOUT) as client:
             response = await client.get(api_url)
             response.raise_for_status()
 
@@ -505,7 +504,7 @@ class GenericLlmFetcher(BaseFetcher):
         """
         api_url = f"{_JINA_READER_API}{url}"
 
-        async with httpx.AsyncClient(timeout=_MARKDOWNER_TIMEOUT) as client:
+        async with _guarded_client(timeout=_MARKDOWNER_TIMEOUT) as client:
             response = await client.get(api_url)
             response.raise_for_status()
 
@@ -529,7 +528,7 @@ class GenericLlmFetcher(BaseFetcher):
         import re as _re
 
         try:
-            async with httpx.AsyncClient(
+            async with _guarded_client(
                 timeout=30.0,
                 follow_redirects=True,
                 headers={

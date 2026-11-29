@@ -165,11 +165,12 @@ def test_cover_only_scan_is_not_born_digital(isolated_app):
     assert data["verdict"] == "partial"
 
     # 기존 느슨한 판정은 True였음을 함께 고정해 둔다 (왜 새 판정이 필요한지).
-    from pathlib import Path
 
+    # doc_path는 서고 기준 상대 경로다(응답에 절대 경로를 싣지 않는다 — 2026-11-29 보안 감사)
+    from app._state import get_library_path
     from text_import.pdf_extractor import PdfTextExtractor
 
-    src = Path(body["doc_path"]) / body["parts"][0]["file"]
+    src = get_library_path() / body["doc_path"] / body["parts"][0]["file"]
     assert PdfTextExtractor(src).has_text_layer() is True
 
 

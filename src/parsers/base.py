@@ -15,7 +15,6 @@ platform-v7.md §7.3 아키텍처:
 from __future__ import annotations
 
 import json
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -243,33 +242,36 @@ def list_parsers() -> list[dict[str, str]]:
 # 왜 이렇게 하는가:
 #     연구자가 URL을 붙여넣으면, 어느 소스인지 자동으로 판별하여
 #     올바른 fetcher를 호출할 수 있다.
-_URL_PATTERNS: list[tuple[re.Pattern, str]] = [
+# 왜 정규식이 아니라 호스트 대조인가(2026-11-29 감사):
+# 예전에는 앵커 없는 `re.search`라 `http://127.0.0.1/?u=https://jsg.aks.ac.kr/`처럼
+# **아무 주소 뒤에** 기관 주소를 붙이면 그 기관으로 판별됐다. 주소를 나눠 호스트가 목록과
+# 정확히 같을 때만 고른다.
+# 각 항목: (호스트 이름들, 경로 접두사, parser_id). 경로 접두사가 ""면 경로를 보지 않는다.
+_URL_HOSTS: list[tuple[tuple[str, ...], str, str]] = [
     # NDL (国立国会図書館): 여러 하위 도메인을 포괄
-    (re.compile(r"https?://ndlsearch\.ndl\.go\.jp/"), "ndl"),
-    (re.compile(r"https?://dl\.ndl\.go\.jp/"), "ndl"),
-    (re.compile(r"https?://id\.ndl\.go\.jp/"), "ndl"),
+    (("ndlsearch.ndl.go.jp", "dl.ndl.go.jp", "id.ndl.go.jp"), "", "ndl"),
     # 일본 국립공문서관 デジタルアーカイブ
-    (re.compile(r"https?://(www\.)?digital\.archives\.go\.jp/"), "japan_national_archives"),
+    (("digital.archives.go.jp", "www.digital.archives.go.jp"), "", "japan_national_archives"),
     # KORCIS (한국고문헌종합목록) — 국립중앙도서관 내
-    (re.compile(r"https?://(www\.)?nl\.go\.kr/korcis/"), "korcis"),
+    (("nl.go.kr", "www.nl.go.kr"), "/korcis/", "korcis"),
     # 국립중앙도서관 원문 뷰어 — KORCIS 소속 자료의 이미지 열람
-    (re.compile(r"https?://viewer\.nl\.go\.kr/"), "korcis"),
+    (("viewer.nl.go.kr",), "", "korcis"),
     # ── 범용 LLM 파서 대상 사이트 ──
     # 전용 파서 없이 markdown.new + LLM으로 서지정보를 추출한다.
     # 일본국문학연구자료관 (국서종합목록)
-    (re.compile(r"https?://(www\.)?kokusho\.nijl\.ac\.jp/"), "generic_llm"),
+    (("kokusho.nijl.ac.jp", "www.kokusho.nijl.ac.jp"), "", "generic_llm"),
     # 해외한국학자료센터 (고려대) — 전용 파서
-    (re.compile(r"https?://kostma\.korea\.ac\.kr/"), "kostma"),
+    (("kostma.korea.ac.kr",), "", "kostma"),
     # 한국학자료센터 (한국학중앙연구원)
-    (re.compile(r"https?://kostma\.aks\.ac\.kr/"), "generic_llm"),
+    (("kostma.aks.ac.kr",), "", "generic_llm"),
     # 국사편찬위원회 한국사데이터베이스
-    (re.compile(r"https?://db\.history\.go\.kr/"), "generic_llm"),
+    (("db.history.go.kr",), "", "generic_llm"),
     # 한국고전번역원 한국고전종합DB
-    (re.compile(r"https?://db\.itkc\.or\.kr/"), "generic_llm"),
+    (("db.itkc.or.kr",), "", "generic_llm"),
     # 한국학중앙연구원 장서각 — 전용 파서
-    (re.compile(r"https?://jsg\.aks\.ac\.kr/"), "jsg"),
+    (("jsg.aks.ac.kr",), "", "jsg"),
     # 서울대학교 규장각한국학연구원 — 전용 파서
-    (re.compile(r"https?://kyudb\.snu\.ac\.kr/"), "kyujanggak"),
+    (("kyudb.snu.ac.kr",), "", "kyujanggak"),
 ]
 
 
@@ -301,8 +303,18 @@ def detect_parser_from_url(url: str) -> str | None:
         바로 가져올 수 있도록 하기 위해서다.
         전용 파서가 없는 사이트도 markdown.new + LLM으로 추출을 시도한다.
     """
-    for pattern, parser_id in _URL_PATTERNS:
-        if pattern.search(url):
+    from urllib.parse import urlsplit
+
+    from core.url_guard import check_url_syntax
+
+    # 이 PC·내부망 주소·http 밖의 스킴·사용자 정보가 든 주소는 판별 전에 거부한다(UnsafeUrlError →
+    # 400). DNS까지 보는 검사는 실제 접속 때 core.url_guard.GuardedTransport가 한다.
+    url = check_url_syntax(url)
+    parts = urlsplit(url)
+    host = (parts.hostname or "").rstrip(".").lower()
+    path = parts.path or "/"
+    for hosts, path_prefix, parser_id in _URL_HOSTS:
+        if host in hosts and (not path_prefix or path.startswith(path_prefix)):
             return parser_id
 
     # 폴백: 전용 패턴에 없는 http/https URL은 범용 LLM 파서로 시도.

@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from core.safe_path import check_part_id as _safe_part
 from core.toc import kanji_norm, lenient_json, reference_excerpt
 
 # ── 날짜 문법 (문헌 무관) ────────────────────────────────────────────────
@@ -1124,7 +1125,7 @@ def _list_part_pages(doc_path: Path, part_id: str, get_document_info) -> list[in
         pass
     pages_dir = doc_path / "L4_text" / "pages"
     found = []
-    for f in pages_dir.glob(f"{part_id}_page_*.txt") if pages_dir.exists() else []:
+    for f in pages_dir.glob(f"{_safe_part(part_id)}_page_*.txt") if pages_dir.exists() else []:
         try:
             found.append(int(f.stem.rsplit("_", 1)[1]))
         except ValueError:
@@ -1136,7 +1137,7 @@ def _l2_line_boxes(doc_path: Path, part_id: str, page: int) -> list[tuple[list, 
     """L2의 행 bbox를 블록 순서대로. 없으면 빈 목록."""
     import json
 
-    p = doc_path / "L2_ocr" / f"{part_id}_page_{page:03d}.json"
+    p = doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{page:03d}.json"
     if not p.exists():
         return []
     try:
@@ -1218,7 +1219,7 @@ def line_bbox_index(doc_path: str | Path, part_id: str, page: int) -> dict:
     """
     import json
 
-    p = Path(doc_path) / "L2_ocr" / f"{part_id}_page_{page:03d}.json"
+    p = Path(doc_path) / "L2_ocr" / f"{_safe_part(part_id)}_page_{page:03d}.json"
     if not p.exists():
         return {}
     try:

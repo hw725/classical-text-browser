@@ -11,6 +11,8 @@ from pathlib import Path
 from jsonschema import validate
 
 from core.document import write_json_atomic
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_segment as _check_segment
 
 # ──────────────────────────────────────
 # 스키마 로드 (모듈 레벨 캐시)
@@ -112,9 +114,8 @@ def _punctuation_file_path(interp_path: Path, part_id: str, page_num: int) -> Pa
     컨벤션: L5_reading/main_text/{part_id}_page_{NNN}_punctuation.json
     기존 L5 경로({part_id}_page_{NNN}.json)와 충돌 방지를 위해 _punctuation 접미사 사용.
     """
-    return (
-        interp_path / "L5_reading" / "main_text" / f"{part_id}_page_{page_num:03d}_punctuation.json"
-    )
+    name = f"{_safe_part(part_id)}_page_{page_num:03d}_punctuation.json"
+    return interp_path / "L5_reading" / "main_text" / name
 
 
 def _punctuation_block_file_path(
@@ -129,12 +130,13 @@ def _punctuation_block_file_path(
     한 페이지에 여러 단위가 있을 때 각각의 표점을 독립적으로 저장한다.
     block_id 앞 8자리를 파일명에 사용하여 충돌 가능성을 낮춘다.
     """
-    short_id = block_id[:8] if block_id else "unknown"
+    # 앞 8자도 파일 이름 한 칸이다 — `../../x`가 그대로 들어가지 않게 거른다(core.safe_path)
+    short_id = _check_segment(block_id[:8], "블록 id") if block_id else "unknown"
     return (
         interp_path
         / "L5_reading"
         / "main_text"
-        / f"{part_id}_page_{page_num:03d}_blk_{short_id}_punctuation.json"
+        / f"{_safe_part(part_id)}_page_{page_num:03d}_blk_{short_id}_punctuation.json"
     )
 
 

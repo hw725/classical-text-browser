@@ -54,9 +54,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
 from lxml import html as lxml_html
 
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ class KorcisFetcher(BaseFetcher):
             "searchKeyword": query,
         }
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.post(_SEARCH_URL, data=data)
             response.raise_for_status()
 
@@ -198,7 +198,7 @@ class KorcisFetcher(BaseFetcher):
             "marcTarget": "BIB",
         }
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(_MARC_URL, params=params)
             response.raise_for_status()
 
@@ -361,7 +361,7 @@ class KorcisFetcher(BaseFetcher):
         }
 
         # 뷰어 서버가 응답이 느릴 수 있으므로 타임아웃을 넉넉히 설정한다.
-        async with httpx.AsyncClient(
+        async with _guarded_client(
             timeout=60.0,
             follow_redirects=True,
             headers=_VIEWER_HEADERS,
@@ -449,7 +449,7 @@ class KorcisFetcher(BaseFetcher):
         # 1. 세션 획득 (POST main.wviewer)
         form_data = {"cno": cno, "ax": "Y", "sip": "0.0.0.0"}
 
-        async with httpx.AsyncClient(
+        async with _guarded_client(
             timeout=60.0,
             follow_redirects=True,
             headers=_VIEWER_HEADERS,
@@ -922,7 +922,7 @@ async def _fetch_contents_info(control_no: str) -> list[dict[str, str]] | None:
     """
     params = {"controlNo": control_no}
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(_CONTENTS_INFO_URL, params=params)
             response.raise_for_status()
 
@@ -947,7 +947,7 @@ async def _fetch_abstracts_info(control_no: str) -> str | None:
     """
     params = {"controlNo": control_no}
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(_ABSTRACTS_INFO_URL, params=params)
             response.raise_for_status()
 
@@ -1749,7 +1749,7 @@ async def openapi_search(
         params["key"] = api_key
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with _guarded_client(timeout=30.0) as client:
             response = await client.get(_OPENAPI_SEARCH_URL, params=params)
             response.raise_for_status()
 
@@ -1785,7 +1785,7 @@ async def openapi_detail(
         params["key"] = api_key
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with _guarded_client(timeout=30.0) as client:
             response = await client.get(_OPENAPI_DETAIL_URL, params=params)
             response.raise_for_status()
 

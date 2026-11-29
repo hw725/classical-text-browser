@@ -32,6 +32,9 @@ import git
 from core.document import write_json_atomic
 from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks
 from core.repo_id import REPO_ID_PATTERN
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
+from core.safe_path import check_segment as _check_segment
 
 # 해석 저장소 ID 패턴 — 단일 진실원은 core/repo_id.py (기존 이름은 하위 호환 별칭)
 _INTERP_ID_PATTERN = REPO_ID_PATTERN
@@ -63,7 +66,7 @@ def create_interpretation(
         FileNotFoundError: 원본 문헌을 찾을 수 없을 때.
     """
     library_path = Path(library_path).resolve()
-    interp_path = library_path / "interpretations" / interp_id
+    interp_path = library_path / "interpretations" / _safe_repo(interp_id)
 
     # ID 형식 검증
     if not _INTERP_ID_PATTERN.match(interp_id):
@@ -84,7 +87,7 @@ def create_interpretation(
         )
 
     # 원본 문헌 존재 확인
-    doc_path = library_path / "documents" / source_document_id
+    doc_path = library_path / "documents" / _safe_repo(source_document_id)
     if not (doc_path / "manifest.json").exists():
         raise FileNotFoundError(
             f"원본 문헌을 찾을 수 없습니다: {source_document_id}\n"
@@ -270,7 +273,7 @@ def check_dependency(library_path: str | Path, interp_id: str) -> dict:
         각 tracked_file의 현재 해시를 계산하여 hash_at_base와 비교한다.
     """
     library_path = Path(library_path).resolve()
-    interp_path = library_path / "interpretations" / interp_id
+    interp_path = library_path / "interpretations" / _safe_repo(interp_id)
     dep_path = interp_path / "dependency.json"
 
     if not dep_path.exists():
@@ -281,7 +284,7 @@ def check_dependency(library_path: str | Path, interp_id: str) -> dict:
 
     dep = json.loads(dep_path.read_text(encoding="utf-8"))
     source_doc_id = dep["source"]["document_id"]
-    doc_path = library_path / "documents" / source_doc_id
+    doc_path = library_path / "documents" / _safe_repo(source_doc_id)
 
     # 원본 현재 HEAD
     source_head = _get_source_head_commit(doc_path)
@@ -355,7 +358,7 @@ def acknowledge_changes(
     출력: {acknowledged_count, dependency_status}.
     """
     library_path = Path(library_path).resolve()
-    interp_path = library_path / "interpretations" / interp_id
+    interp_path = library_path / "interpretations" / _safe_repo(interp_id)
     dep_path = interp_path / "dependency.json"
 
     dep = json.loads(dep_path.read_text(encoding="utf-8"))
@@ -402,12 +405,12 @@ def update_base(library_path: str | Path, interp_id: str) -> dict:
         모든 tracked_files의 해시를 다시 계산하여 status를 "unchanged"로 리셋한다.
     """
     library_path = Path(library_path).resolve()
-    interp_path = library_path / "interpretations" / interp_id
+    interp_path = library_path / "interpretations" / _safe_repo(interp_id)
     dep_path = interp_path / "dependency.json"
 
     dep = json.loads(dep_path.read_text(encoding="utf-8"))
     source_doc_id = dep["source"]["document_id"]
-    doc_path = library_path / "documents" / source_doc_id
+    doc_path = library_path / "documents" / _safe_repo(source_doc_id)
 
     # 새 base_commit
     new_base = _get_source_head_commit(doc_path)
@@ -489,7 +492,11 @@ def _layer_file_path(
         원본 저장소의 L4_text/pages/ 네이밍 규칙과 일관성을 유지한다.
         L5/L7은 구조화 데이터(JSON), L6은 텍스트(TXT)를 기본으로 한다.
     """
-    filename_base = f"{part_id}_page_{page_num:03d}"
+    # 층·하위 유형은 주소에서 온다 — 폴더 한 칸이어야 한다(core.safe_path, 2026-11-29 감사)
+    _check_segment(layer, "층 이름")
+    if sub_type:  # L7은 하위 유형 없이 부른다("")
+        _check_segment(sub_type, "하위 유형")
+    filename_base = f"{_safe_part(part_id)}_page_{page_num:03d}"
 
     if layer == "L7_annotation":
         # L7은 sub_type 없이 직접 하위
@@ -522,7 +529,7 @@ def _find_specialized_file(
 
     출력: 존재하는 파일 경로 또는 None.
     """
-    filename_base = f"{part_id}_page_{page_num:03d}"
+    filename_base = f"{_safe_part(part_id)}_page_{page_num:03d}"
 
     if layer == "L6_translation":
         # 번역 편집기: _translation.json 접미사 사용
@@ -646,7 +653,10 @@ def get_layer_content_at_commit(
     import git as _git
 
     interp_path = Path(interp_path).resolve()
-    filename_base = f"{part_id}_page_{page_num:03d}"
+    _check_segment(layer, "층 이름")
+    if sub_type:  # L7은 하위 유형 없이 부른다("")
+        _check_segment(sub_type, "하위 유형")
+    filename_base = f"{_safe_part(part_id)}_page_{page_num:03d}"
 
     # 기본 경로 + 전문 편집기 경로를 후보 목록으로 구성
     candidates = []
@@ -841,7 +851,7 @@ def _append_based_on_trailer(interp_path: Path, message: str) -> str:
     # 원본 저장소 경로: 해석 저장소의 상위 서고에서 documents/{doc_id}
     # 서고 구조: library/interpretations/{interp_id}/ → library/documents/{doc_id}/
     library_path = interp_path.parent.parent
-    doc_path = library_path / "documents" / source_doc_id
+    doc_path = library_path / "documents" / _safe_repo(source_doc_id)
 
     if not doc_path.exists():
         logger.debug("원본 저장소를 찾을 수 없어 trailer 생략: %s", doc_path)
@@ -941,7 +951,7 @@ def get_page_notes(interp_path: str | Path, part_id: str, page_num: int) -> dict
     출력: {part_id, page, entries, exists}.
     """
     interp_path = Path(interp_path).resolve()
-    notes_dir = interp_path / "_notes" / part_id
+    notes_dir = interp_path / "_notes" / _safe_part(part_id)
     file_path = notes_dir / f"page_{page_num:03d}.json"
 
     if file_path.exists():
@@ -982,7 +992,7 @@ def save_page_notes(
     출력: {status, file_path, count}.
     """
     interp_path = Path(interp_path).resolve()
-    notes_dir = interp_path / "_notes" / part_id
+    notes_dir = interp_path / "_notes" / _safe_part(part_id)
     notes_dir.mkdir(parents=True, exist_ok=True)
 
     file_path = notes_dir / f"page_{page_num:03d}.json"

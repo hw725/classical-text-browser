@@ -30,9 +30,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
 from lxml import html as lxml_html
 
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ class ArchivesJpFetcher(BaseFetcher):
             "IS_TYPE": "meta",
         }
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(
                 f"{_ARCHIVES_BASE}/DAS/meta/result",
                 params=params,
@@ -120,7 +120,7 @@ class ArchivesJpFetcher(BaseFetcher):
         """
         url = item_id if item_id.startswith("http") else f"{_ARCHIVES_BASE}{item_id}"
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(url)
             response.raise_for_status()
 
@@ -160,7 +160,7 @@ class ArchivesJpFetcher(BaseFetcher):
 
         # listPhoto 페이지에서 MID 목록 추출
         list_url = f"{_ARCHIVES_BASE}/DAS/meta/listPhoto?LANG=default&BID={bid}&ID=&TYPE=dljpeg"
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             resp = await client.get(list_url)
             resp.raise_for_status()
 
@@ -168,7 +168,7 @@ class ArchivesJpFetcher(BaseFetcher):
 
         # 각 MID의 페이지 수 조회
         assets = []
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with _guarded_client(timeout=30.0) as client:
             for entry in entries:
                 mid = entry["mid"]
                 try:
@@ -212,7 +212,7 @@ class ArchivesJpFetcher(BaseFetcher):
         title = raw_data.get("title", "")
         assets = []
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             for i, img_id in enumerate(img_ids):
                 manifest_url = f"{_ARCHIVES_BASE}/api/iiif/{img_id}/manifest.json"
                 try:
@@ -298,7 +298,7 @@ class ArchivesJpFetcher(BaseFetcher):
 
         # 1. IIIF manifest에서 이미지 URL 목록 추출
         manifest_url = f"{_ARCHIVES_BASE}/api/iiif/{img_id}/manifest.json"
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             resp = await client.get(manifest_url)
             resp.raise_for_status()
             manifest = resp.json()
@@ -314,7 +314,7 @@ class ArchivesJpFetcher(BaseFetcher):
 
         # 2. 각 이미지 다운로드
         jpeg_paths: list[Path] = []
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=60.0, follow_redirects=True) as client:
             for page_num, img_url in enumerate(image_urls, 1):
                 resp = await client.get(img_url)
                 resp.raise_for_status()
@@ -367,7 +367,7 @@ class ArchivesJpFetcher(BaseFetcher):
 
         # 페이지 수 모르면 재조회
         if not page_count:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with _guarded_client(timeout=30.0) as client:
                 size_resp = await client.get(
                     f"{_ARCHIVES_BASE}/acv/auto_conversion/sizeget?mid={mid}&dltype=jpeg"
                 )
@@ -381,7 +381,7 @@ class ArchivesJpFetcher(BaseFetcher):
 
         # 개별 JPEG 다운로드
         jpeg_paths: list[Path] = []
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with _guarded_client(timeout=60.0) as client:
             for page_num in range(1, page_count + 1):
                 jpeg_url = (
                     f"{_ARCHIVES_BASE}/acv/auto_conversion/conv/jp2jpeg?ID={mid}&p={page_num}"

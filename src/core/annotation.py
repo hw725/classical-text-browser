@@ -17,6 +17,7 @@ from pathlib import Path
 from jsonschema import validate
 
 from core.document import write_json_atomic
+from core.safe_path import check_part_id as _safe_part
 
 # ──────────────────────────────────────
 # 스키마 로드 (모듈 레벨 캐시)
@@ -107,7 +108,7 @@ def _annotation_file_path(interp_path: Path, part_id: str, page_num: int) -> Pat
         interp_path
         / "L7_annotation"
         / "main_text"
-        / f"{part_id}_page_{page_num:03d}_annotation.json"
+        / f"{_safe_part(part_id)}_page_{page_num:03d}_annotation.json"
     )
 
 

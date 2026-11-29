@@ -29,6 +29,10 @@ from pathlib import Path
 
 import jsonschema
 
+from core.safe_path import check_repo_id as _safe_repo
+from core.safe_path import check_segment as _check_segment
+from core.safe_path import inside as _inside
+
 logger = logging.getLogger(__name__)
 
 # ──────────────────────────
@@ -95,6 +99,17 @@ def _entity_dir_path(interp_path: Path, entity_type: str) -> Path:
     dir_path = interp_path / "core_entities" / subdir
     dir_path.mkdir(parents=True, exist_ok=True)
     return dir_path
+
+
+def _entity_file(dir_path: Path, entity_id) -> Path:
+    """엔티티 파일 경로 — id가 파일 이름 한 칸이 아니면 UnsafePathError(core.safe_path).
+
+    왜: id는 주소(`/entities/{유형}/{id}`)와 본문(`data.id`·병합 대상 id)에서 온다. 스키마의
+    `format: uuid`는 jsonschema가 강제하지 않아(FormatChecker 없음) `../../x`가 그대로 파일 이름이
+    됐다(2026-11-29 감사). 이미 있는 엔티티의 id 모양은 바꾸지 않고 위험한 글자만 막는다.
+    """
+    _check_segment(entity_id, "엔티티 id")
+    return _inside(dir_path, f"{entity_id}.json")
 
 
 def _validate_entity(entity_type: str, data: dict) -> None:
@@ -240,7 +255,7 @@ def _ensure_boundaries(interp_path: Path) -> None:
             lib = _library_root(interp_path)
             for doc_id, part_id, n in result["moved"]:
                 git_commit_document(
-                    lib / "documents" / doc_id,
+                    lib / "documents" / _safe_repo(doc_id),
                     f"feat: 경계 목록을 원본 저장소로 (D-097) — {part_id} {n}개",
                 )
             git_commit_interpretation(
@@ -326,7 +341,7 @@ def doc_part_lines(doc_path: Path, document_id: str, part_id: str):
 def _part_lines(interp_path: Path, document_id: str, part_id: str):
     """해석 저장소 경로로 부르는 옛 길 — 서고 루트를 얻어 문헌으로 내려간다."""
     return doc_part_lines(
-        _library_root(interp_path) / "documents" / document_id, document_id, part_id
+        _library_root(interp_path) / "documents" / _safe_repo(document_id), document_id, part_id
     )
 
 
@@ -450,7 +465,7 @@ def _unit_view(interp_path: str | Path) -> list[dict]:
     doc_id = document_of(interp_path)
     if not doc_id:
         return []
-    return doc_units(_library_root(interp_path) / "documents" / doc_id, doc_id)
+    return doc_units(_library_root(interp_path) / "documents" / _safe_repo(doc_id), doc_id)
 
 
 def _document_head(doc_path: Path) -> str | None:
@@ -653,7 +668,7 @@ def create_entity(
 
     # 파일 경로 결정
     dir_path = _entity_dir_path(interp_path, entity_type)
-    file_path = dir_path / f"{data['id']}.json"
+    file_path = _entity_file(dir_path, data["id"])
 
     if file_path.exists():
         raise FileExistsError(
@@ -699,7 +714,7 @@ def get_entity(
             )
         return hit
     dir_path = _entity_dir_path(interp_path, entity_type)
-    file_path = dir_path / f"{entity_id}.json"
+    file_path = _entity_file(dir_path, entity_id)
 
     # 옛 id로 물어봐도 《지금 무엇이 됐는지》를 알려준다 (D-128 2항). 병합으로 생긴
     # 새 id를 장부에 남기지 않으면, 그 id를 인용한 과거 참조가 조용히 끊긴다.
@@ -755,7 +770,7 @@ def update_entity(
         _ensure_boundaries(interp_path)
         return _update_boundary_from_unit(interp_path, entity_id, updates)
     dir_path = _entity_dir_path(interp_path, entity_type)
-    file_path = dir_path / f"{entity_id}.json"
+    file_path = _entity_file(dir_path, entity_id)
 
     if not file_path.exists():
         raise FileNotFoundError(
@@ -1239,7 +1254,7 @@ def create_unit_from_source(
     """
     interp_path = Path(interp_path).resolve()
     library_path = Path(library_path).resolve()
-    doc_path = library_path / "documents" / document_id
+    doc_path = library_path / "documents" / _safe_repo(document_id)
 
     # 원본 저장소의 현재 HEAD 커밋 해시
     commit_hash = _get_source_head_commit(doc_path)

@@ -11,6 +11,8 @@ from pathlib import Path
 from jsonschema import validate
 
 from core.document import write_json_atomic
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_segment as _check_segment
 
 # ──────────────────────────────────────
 # 스키마 로드 (모듈 레벨 캐시)
@@ -113,7 +115,12 @@ def _hyeonto_file_path(interp_path: Path, part_id: str, page_num: int) -> Path:
     주의: 이 경로는 페이지당 파일 1개뿐이라 블록별 분리가 안 된다.
           하위 호환용으로만 사용. 새 저장은 _hyeonto_block_file_path()를 사용.
     """
-    return interp_path / "L5_reading" / "main_text" / f"{part_id}_page_{page_num:03d}_hyeonto.json"
+    return (
+        interp_path
+        / "L5_reading"
+        / "main_text"
+        / f"{_safe_part(part_id)}_page_{page_num:03d}_hyeonto.json"
+    )
 
 
 def _hyeonto_block_file_path(
@@ -129,12 +136,13 @@ def _hyeonto_block_file_path(
     block_id가 긴 UUID일 수 있으므로 앞 8자만 사용한다 (표점과 동일한 규칙).
     """
     # block_id가 빈 문자열이면 "unknown"으로 대체
-    safe_id = block_id[:8] if block_id else "unknown"
+    # 앞 8자도 파일 이름 한 칸이다 — `../../x`가 그대로 들어가지 않게 거른다(core.safe_path)
+    safe_id = _check_segment(block_id[:8], "블록 id") if block_id else "unknown"
     return (
         interp_path
         / "L5_reading"
         / "main_text"
-        / f"{part_id}_page_{page_num:03d}_blk_{safe_id}_hyeonto.json"
+        / f"{_safe_part(part_id)}_page_{page_num:03d}_blk_{safe_id}_hyeonto.json"
     )
 
 

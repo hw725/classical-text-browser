@@ -46,6 +46,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.safe_path import check_repo_id as _safe_repo
+
 _src_dir = str(Path(__file__).resolve().parent.parent)
 if _src_dir not in sys.path:
     sys.path.insert(0, _src_dir)
@@ -359,7 +361,7 @@ def _process_one(
         # 작업 공간째 남겨 둔 경우다(keep_workspace가 기본 — 끝난 편은 실행 기록이 먼저 건너뛴다).
         # 다시 만들면 그때까지 돌린 OCR이 통째로 버려진다 — 60쪽짜리
         # 논문이면 LLM 호출 수십 회가 그대로 낭비된다.
-        doc_path = library_path / "documents" / doc_id
+        doc_path = library_path / "documents" / _safe_repo(doc_id)
         resumed = (doc_path / "manifest.json").exists()
         if not resumed:
             add_document(

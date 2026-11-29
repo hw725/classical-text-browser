@@ -56,9 +56,9 @@ _MAX_HEADER_CHARS = 8192
 _MAX_KEY_CHARS = 1024
 _MAX_PROVIDERS = 16
 # 프로바이더 id는 모르는 것도 그대로 보관한다(이후 lmstudio·openai_compat 추가 예정) — 모양만 본다.
-_PROVIDER_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_PROVIDER_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}\Z")
 # 키에 공백·제어 문자가 있으면 머리 주입이나 잘못 붙여 넣은 값이다.
-_KEY_CHARS = re.compile(r"^[\x21-\x7e]+$")
+_KEY_CHARS = re.compile(r"^[\x21-\x7e]+\Z")
 
 # 로컬로 볼 소켓 상대와 Host 이름. 셋 다 맞아야 로컬이다(is_local_request).
 _LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})

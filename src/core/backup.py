@@ -23,6 +23,7 @@ import git
 
 from core.document import write_json_atomic
 from core.git_commit_guard import commit_index, disable_repo_hooks
+from core.safe_path import check_not_unc
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,9 @@ def backup_library(
         error: str | None,
     }
     """
+    # UNC(\\서버\공유)는 resolve·존재 확인만으로 SMB 접속과 NTLM 인증이 나간다 — 먼저 거부한다
+    # (2026-11-29 감사, core.safe_path.check_not_unc). 오류는 아래 try 밖이라 호출부로 올라간다.
+    check_not_unc(backup_path, "백업 경로")
     library_path = Path(library_path).resolve()
     backup_path = Path(backup_path).resolve()
 
@@ -177,6 +181,9 @@ def restore_from_backup(
         error: str | None,
     }
     """
+    # UNC는 resolve만으로 SMB 접속이 나간다 — 먼저 거부한다(backup_library와 같은 까닭)
+    check_not_unc(backup_path, "백업 경로")
+    check_not_unc(restore_path, "복원 경로")
     backup_path = Path(backup_path).resolve()
     restore_path = Path(restore_path).resolve()
 

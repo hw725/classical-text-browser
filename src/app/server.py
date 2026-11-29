@@ -107,6 +107,27 @@ async def _repo_path_error_handler(request, exc: RepoPathError):
     return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
 
 
+# ── 경로 탈출 → 400 ─────────────────────────────
+# core.safe_path가 던지는 UnsafePathError(ValueError의 하위)를 라우트가 따로 잡지 않았으면 여기서
+# 400으로
+# 바꾼다. 문구는 한국어이고 절대 경로를 담지 않는다(safe_path가 그렇게 만든다). 이 처리기가 없으면
+# 잡히지 않은 예외가 500이 되어 《서버 고장》처럼 보인다.
+from core.safe_path import UnsafePathError  # noqa: E402
+from core.url_guard import UnsafeUrlError  # noqa: E402
+
+
+@app.exception_handler(UnsafePathError)
+@app.exception_handler(UnsafeUrlError)
+async def _unsafe_value_error_handler(request, exc: ValueError):
+    """경로 탈출(UnsafePathError)·내부망 주소(UnsafeUrlError) → 400.
+
+    문구는 한국어이고 절대 경로를 싣지 않는다.
+    """
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 # ── 라우터 마운트 ─────────────────────────────────
 app.include_router(library.router)
 app.include_router(documents.router)
@@ -295,6 +316,54 @@ async def _scrub_response(response, keys):
     return new
 
 
+async def _local_request_problem(request):
+    """이 PC에서 온 요청을 한 번 더 거른다(app/request_guard.py). 출력: 거부 응답 또는 None.
+
+    차례: ① 다른 출처가 브라우저를 시켜 보낸 요청(403) — 경로·본문을 보기 전에 끝낸다.
+    ② 주소의 경로 탈출 조각(400) — 경로 인자(`{part_id}` 등)는 여기서 통째로 끊긴다.
+    ③ 본문은 있는데 Content-Type이 없는 요청(415), 본문 크기 상한(413). ④ 쿼리·JSON 본문의 이름
+    값(400).
+    왜 이 순서인가: 다른 출처 요청에는 무엇이 틀렸는지 알려 줄 까닭이 없다(403 하나로 끝).
+    본문을 읽은 뒤에도 라우트가 같은 본문을 다시 읽는다 — Starlette의 http 미들웨어는 미들웨어가
+    읽은
+    본문을 캐시해 안쪽에 다시 흘려 준다(starlette 0.28+ `_CachedRequest`).
+    """
+    import json
+
+    from fastapi.responses import JSONResponse
+
+    from app import request_guard as rg
+
+    method = request.method
+    path = request.scope.get("path", "")
+    headers = request.headers
+    why = rg.origin_problem(method, path, headers, request.url.scheme)
+    if why:
+        return JSONResponse({"error": why}, status_code=403)
+    why = rg.path_problem(path)
+    if why:
+        return JSONResponse({"error": f"{why} — 요청을 거부했습니다."}, status_code=400)
+    why = rg.content_type_problem(method, path, headers)
+    if why:
+        return JSONResponse({"error": why}, status_code=415)
+    why = rg.body_size_problem(headers)
+    if why:
+        return JSONResponse({"error": why}, status_code=413)
+    why = rg.query_id_problem(request.query_params.multi_items())
+    if why:
+        return JSONResponse({"error": why}, status_code=400)
+    if rg.wants_body_inspection(method, path, headers):
+        raw = await request.body()
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            data = None  # 기형 JSON은 라우트가 422로 답한다
+        why = rg.body_id_problem(data) if data is not None else None
+        if why:
+            return JSONResponse({"error": why}, status_code=400)
+    return None
+
+
 async def _request_credentials(request, call_next):
     """요청마다 LLM 키 상태를 깐다 — 이 PC 요청인가, 브라우저가 키를 보냈는가 (llm/credentials.py).
 
@@ -305,6 +374,7 @@ async def _request_credentials(request, call_next):
       서고는 다른 기기와 공유하지 않는다(사용자 결정 2026-11-29) — 접속 암호가 없으니 한 경로라도
       열면 주소를 아는 누구나 서고를 읽고 고친다.
     - 키를 보낸 요청이면 응답 머리·본문에서 그 키를 가린다(_scrub_response).
+    - 로컬 요청도 다른 출처·경로 탈출·무타입 본문·이름 값을 한 번 더 거른다(_local_request_problem).
 
     왜 가장 바깥 미들웨어인가: 400·403은 다른 미들웨어·라우트에 닿기 전에 끝나야 하고, 안쪽
     미들웨어가 단 머리(폴백 알림)까지 가리려면 그보다 바깥이어야 한다. 안쪽 태스크는 컨텍스트를
@@ -319,6 +389,9 @@ async def _request_credentials(request, call_next):
     if remote:
         # 머리 해석(400)보다 먼저 — 원격에는 이 서버에 대해 아무것도 알려 주지 않는다
         return JSONResponse({"error": _credentials.REMOTE_FORBIDDEN_MESSAGE}, status_code=403)
+    rejected = await _local_request_problem(request)
+    if rejected is not None:
+        return rejected
     try:
         keys = _credentials.parse_header(request.headers.get(_credentials.HEADER))
     except _credentials.CredentialHeaderError as e:

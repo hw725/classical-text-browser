@@ -27,6 +27,8 @@ from pathlib import Path
 import git
 
 from core.git_commit_guard import commit_index, disable_repo_hooks
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
 
 logger = logging.getLogger(__name__)
 
@@ -252,8 +254,8 @@ def build_snapshot(
     출력: 스냅샷 딕셔너리. JSON 직렬화하여 파일로 저장할 수 있다.
     """
     library_path = Path(library_path).resolve()
-    doc_path = library_path / "documents" / doc_id
-    interp_path = library_path / "interpretations" / interp_id
+    doc_path = library_path / "documents" / _safe_repo(doc_id)
+    interp_path = library_path / "interpretations" / _safe_repo(interp_id)
 
     from .corpus_version import corpus_snapshot
 
@@ -578,8 +580,8 @@ def create_work_from_snapshot(
     base_interp_id = (src_info.get("interpretation_id") or "imported_interp")[:_IMPORT_ID_BASE_MAX]
     new_interp_id = f"{base_interp_id}_{timestamp_suffix}"
 
-    doc_path = library_path / "documents" / new_doc_id
-    interp_path = library_path / "interpretations" / new_interp_id
+    doc_path = library_path / "documents" / _safe_repo(new_doc_id)
+    interp_path = library_path / "interpretations" / _safe_repo(new_interp_id)
 
     doc_path.mkdir(parents=True, exist_ok=True)
     interp_path.mkdir(parents=True, exist_ok=True)
@@ -660,7 +662,7 @@ def _write_original_layers(
         for page_data in l3["pages"]:
             part_id = page_data.get("part_id", "vol1")
             page_num = page_data.get("page_number", 0)
-            fname = f"{part_id}_page_{page_num:03d}.json"
+            fname = f"{_safe_part(part_id)}_page_{page_num:03d}.json"
             _write_json(_inside(doc_path, l3_dir / fname), page_data)
 
     # L4: 텍스트 + 교정
@@ -691,14 +693,15 @@ def _write_original_layers(
         b_dir = doc_path / "boundaries"
         b_dir.mkdir(exist_ok=True)
         _write_json(
-            _inside(doc_path, b_dir / f"{part_id}.json"), dict(part, document_id=doc_path.name)
+            _inside(doc_path, b_dir / f"{_safe_part(part_id)}.json"),
+            dict(part, document_id=doc_path.name),
         )
 
     # 작업 계획
     for part_id, plan in ((layers.get("read_plan") or {}).get("parts") or {}).items():
         p_dir = doc_path / "read_plan"
         p_dir.mkdir(exist_ok=True)
-        _write_json(_inside(doc_path, p_dir / f"{part_id}.json"), plan)
+        _write_json(_inside(doc_path, p_dir / f"{_safe_part(part_id)}.json"), plan)
 
     # 문헌별 이체자 승인
     if isinstance(layers.get("variant_approvals"), dict):

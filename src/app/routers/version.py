@@ -39,6 +39,7 @@ from core.git_graph import (
 )
 from core.interpretation import _append_based_on_trailer
 from core.repo_id import REPO_ID_RULE_TEXT, is_valid_repo_id
+from core.safe_path import inside as _inside
 from core.snapshot import build_snapshot, create_work_from_snapshot, detect_imported_layers
 from core.snapshot_validator import validate_snapshot
 
@@ -500,7 +501,14 @@ async def api_import_interpretation_folder(files: list[UploadFile] = File(...)):
                 continue
 
             posix_path = PurePosixPath(rel_name)
-            if posix_path.is_absolute() or ".." in posix_path.parts:
+            # 드라이브 문자(`D:`)·NTFS 스트림(`a.json:x`)은 PurePosixPath가 절대 경로로 보지 않지만
+            # Windows에서 joinpath하면 서고 밖(D 드라이브)을 가리킨다(2026-11-29 감사) — 콜론도
+            # 거부한다.
+            if (
+                posix_path.is_absolute()
+                or ".." in posix_path.parts
+                or any(":" in part for part in posix_path.parts)
+            ):
                 raise ValueError(f"잘못된 파일 경로가 포함되어 있습니다: {original_name}")
 
             # 안전 규칙: .git 메타데이터는 가져오지 않는다.
@@ -509,7 +517,8 @@ async def api_import_interpretation_folder(files: list[UploadFile] = File(...)):
                 continue
 
             content = await uploaded.read()
-            target_file = target_interp_path.joinpath(*posix_path.parts)
+            # 마지막 방어선 — 합친 경로가 새 저장소 폴더 밖이면 거부(core.safe_path.inside)
+            target_file = _inside(target_interp_path, *posix_path.parts)
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_bytes(content)
             written_count += 1

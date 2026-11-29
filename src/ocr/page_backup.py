@@ -48,6 +48,8 @@ import logging
 import shutil
 from pathlib import Path
 
+from core.safe_path import check_part_id as _safe_part
+
 logger = logging.getLogger(__name__)
 
 BACKUP_DIRNAME = ".page_backup"
@@ -60,7 +62,7 @@ def _members(doc_path: Path, part_id: str, page_number: int) -> list[tuple[Path,
     되돌릴 때 어느 파일이 어디로 가는지 다시 계산해야 한다. 짧은 이름과
     복원 위치를 한 자리에서 짝지어 두면 그 계산이 필요 없다.
     """
-    stem = f"{part_id}_page_{page_number:03d}"
+    stem = f"{_safe_part(part_id)}_page_{page_number:03d}"
     return [
         (doc_path / "L2_ocr" / f"{stem}.json", "l2.json"),
         (doc_path / "L4_text" / "pages" / f"{stem}.txt", "l4_text.txt"),
@@ -73,7 +75,7 @@ def _members(doc_path: Path, part_id: str, page_number: int) -> list[tuple[Path,
 
 def backup_dir(doc_path: str | Path, part_id: str, page_number: int) -> Path:
     """이 쪽의 백업 디렉터리."""
-    return Path(doc_path) / BACKUP_DIRNAME / f"{part_id}_page_{page_number:03d}"
+    return Path(doc_path) / BACKUP_DIRNAME / f"{_safe_part(part_id)}_page_{page_number:03d}"
 
 
 def has_backup(doc_path: str | Path, part_id: str, page_number: int) -> bool:

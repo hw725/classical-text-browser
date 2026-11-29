@@ -32,6 +32,9 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
+
 logger = logging.getLogger(__name__)
 
 BOUNDARIES_DIRNAME = "boundaries"
@@ -75,7 +78,7 @@ def doc_boundaries_dir(doc_path: str | Path) -> Path:
 
 def doc_boundaries_file(doc_path: str | Path, part_id: str) -> Path:
     """권 하나의 경계 파일. 문헌 폴더 안이므로 이름은 part_id만으로 충분하다."""
-    return doc_boundaries_dir(doc_path) / f"{part_id}.json"
+    return doc_boundaries_dir(doc_path) / f"{_safe_part(part_id)}.json"
 
 
 def boundaries_dir(interp_path: str | Path) -> Path:
@@ -89,7 +92,8 @@ def boundaries_file(interp_path: str | Path, document_id: str, part_id: str) -> 
     부르는 쪽이 해석 저장소 경로를 주는 것은 그대로 두었다: 서고 루트를 그것에서 얻고,
     문헌 폴더로 내려간다. 해석 저장소는 경계를 **참조만** 한다.
     """
-    return doc_boundaries_file(library_root_of(interp_path) / "documents" / document_id, part_id)
+    doc_path = library_root_of(interp_path) / "documents" / _safe_repo(document_id)
+    return doc_boundaries_file(doc_path, part_id)
 
 
 def list_boundary_parts(interp_path: str | Path) -> list[tuple[str, str]]:
@@ -97,7 +101,7 @@ def list_boundary_parts(interp_path: str | Path) -> list[tuple[str, str]]:
     doc_id = document_of(interp_path)
     if not doc_id:
         return []
-    d = doc_boundaries_dir(library_root_of(interp_path) / "documents" / doc_id)
+    d = doc_boundaries_dir(library_root_of(interp_path) / "documents" / _safe_repo(doc_id))
     if not d.exists():
         return []
     out = []
@@ -670,7 +674,7 @@ def move_boundaries_to_document(interp_path: str | Path) -> dict:
         if owner and doc_id != owner:
             skipped.append(f"{f.name}: 이 저장소({owner})의 문헌이 아니다")
             continue
-        doc_path = lib / "documents" / doc_id
+        doc_path = lib / "documents" / _safe_repo(doc_id)
         if not doc_path.exists():
             skipped.append(f"{f.name}: 문헌 폴더가 없다")
             continue
@@ -738,7 +742,7 @@ def migrate_from_blocks(interp_path: str | Path, library_root: str | Path) -> di
 
     out_parts = []
     for (doc_id, part_id), blks in grouped.items():
-        doc_path = library_root / "documents" / doc_id
+        doc_path = library_root / "documents" / _safe_repo(doc_id)
         page_texts: dict[int, str] = {}
         if doc_path.exists():
             try:

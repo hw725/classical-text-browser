@@ -40,6 +40,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from core.safe_path import check_part_id as _safe_part
+
 logger = logging.getLogger(__name__)
 
 # ─── 쪽 단위 잠금 ─────────────────────────────────────────────────
@@ -256,7 +258,12 @@ def llm_kwargs_for_mode(
 
 def draft_path(doc_path: Path, part_id: str, page_number: int) -> Path:
     """초안 파일 경로. L4_text/correction_drafts/{part}_page_{NNN}.json."""
-    return Path(doc_path) / "L4_text" / DRAFT_DIRNAME / f"{part_id}_page_{page_number:03d}.json"
+    return (
+        Path(doc_path)
+        / "L4_text"
+        / DRAFT_DIRNAME
+        / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
+    )
 
 
 def load_draft(doc_path: Path, part_id: str, page_number: int) -> Optional[dict]:
@@ -474,7 +481,7 @@ def l2_fingerprint(doc_path: Path, part_id: str, page_number: int) -> Optional[s
     """
     import hashlib
 
-    p = Path(doc_path) / "L2_ocr" / f"{part_id}_page_{page_number:03d}.json"
+    p = Path(doc_path) / "L2_ocr" / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     if not p.exists():
         return None
     raw = p.read_bytes()
@@ -536,7 +543,7 @@ def list_review_pages(doc_path: Path, part_id: str) -> list[dict]:
     drafts_dir = Path(doc_path) / "L4_text" / DRAFT_DIRNAME
     if not drafts_dir.exists():
         return []
-    prefix = f"{part_id}_page_"
+    prefix = f"{_safe_part(part_id)}_page_"
     found: list[tuple[int, Path]] = []
     for path in drafts_dir.iterdir():
         # glob 대신 문자열 대조 — part_id에 [ * ? 가 들어와도 안전하다
@@ -664,7 +671,7 @@ def run_correction(
         b["block_id"]: b for b in (existing or {}).get("blocks", []) if b.get("block_id")
     }
 
-    l2_path = Path(doc_path) / "L2_ocr" / f"{part_id}_page_{page_number:03d}.json"
+    l2_path = Path(doc_path) / "L2_ocr" / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     l2_page = json.loads(l2_path.read_text(encoding="utf-8")) if l2_path.exists() else {}
 
     wanted = {c.block_id for c in candidates}
@@ -793,7 +800,7 @@ def _apply_draft_locked(
     """
     from core.document import get_page_text, save_page_text, write_json_atomic
 
-    l2_path = Path(doc_path) / "L2_ocr" / f"{part_id}_page_{page_number:03d}.json"
+    l2_path = Path(doc_path) / "L2_ocr" / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     if not l2_path.exists():
         raise FileNotFoundError(f"L2 OCR 결과가 없습니다: {l2_path}")
     l2_page = json.loads(l2_path.read_text(encoding="utf-8"))
@@ -820,7 +827,12 @@ def _apply_draft_locked(
     try:
         current = get_page_text(doc_path, part_id, page_number).get("text") or ""
     except Exception:  # noqa: BLE001 — 매니페스트가 없어도 L4 파일 유무로 판단한다
-        l4 = Path(doc_path) / "L4_text" / "pages" / f"{part_id}_page_{page_number:03d}.txt"
+        l4 = (
+            Path(doc_path)
+            / "L4_text"
+            / "pages"
+            / f"{_safe_part(part_id)}_page_{page_number:03d}.txt"
+        )
         current = l4.read_text(encoding="utf-8") if l4.exists() else ""
 
     applied: list[str] = []

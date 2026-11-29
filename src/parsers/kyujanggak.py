@@ -38,6 +38,7 @@ import httpx
 import urllib3
 from lxml import html as lxml_html
 
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 # SSL 인증서 경고 억제 — kyudb.snu.ac.kr의 SSL 문제 대응
@@ -116,7 +117,7 @@ class KyujanggakFetcher(BaseFetcher):
         else:
             url = f"{_KYU_BASE}/book/view.do?book_cd={item_id}"
 
-        async with httpx.AsyncClient(
+        async with _guarded_client(
             timeout=30.0, follow_redirects=True, verify=_SSL_CTX
         ) as client:
             response = await client.get(url)
@@ -148,7 +149,7 @@ class KyujanggakFetcher(BaseFetcher):
             return []
 
         assets = []
-        async with httpx.AsyncClient(
+        async with _guarded_client(
             timeout=30.0, follow_redirects=True, verify=_SSL_CTX
         ) as client:
             for vol_no in vol_list:
@@ -207,7 +208,7 @@ class KyujanggakFetcher(BaseFetcher):
 
         # 개별 JPEG 다운로드
         jpeg_paths: list[Path] = []
-        async with httpx.AsyncClient(
+        async with _guarded_client(
             timeout=60.0, follow_redirects=True, verify=_SSL_CTX
         ) as client:
             for page_num, file_info in enumerate(file_list, 1):

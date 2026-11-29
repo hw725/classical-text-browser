@@ -29,8 +29,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-import httpx
-
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 logger = logging.getLogger(__name__)
@@ -89,7 +88,7 @@ class NdlFetcher(BaseFetcher):
         if mediatype is not None:
             params["mediatype"] = mediatype
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with _guarded_client(timeout=30.0) as client:
             response = await client.get(_NDL_OPENSEARCH_URL, params=params)
             response.raise_for_status()
 
@@ -229,7 +228,7 @@ class NdlFetcher(BaseFetcher):
         # 같은 레코드만 돌려준다. 예전에는 cnt=1의 첫 건을 대조 없이 돌려줬다(2026-10-11 전수).
         params = {"any": item_id, "cnt": 10}
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with _guarded_client(timeout=30.0) as client:
             response = await client.get(_NDL_OPENSEARCH_URL, params=params)
             response.raise_for_status()
 

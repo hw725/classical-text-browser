@@ -35,7 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+from core.url_guard import async_client as _guarded_client
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ async def fetch_iiif_manifest(manifest_url: str) -> dict[str, Any]:
     출력: manifest JSON dict.
     에러: httpx.HTTPStatusError — 네트워크 오류 시.
     """
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with _guarded_client(timeout=30.0) as client:
         response = await client.get(manifest_url)
         response.raise_for_status()
         return response.json()
@@ -301,7 +301,7 @@ async def download_iiif_images_as_pdf(
 
     # 개별 이미지 다운로드
     jpeg_paths: list[Path] = []
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with _guarded_client(timeout=60.0) as client:
         for i, canvas in enumerate(canvases):
             image_url = canvas["image_url"]
 

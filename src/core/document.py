@@ -28,6 +28,8 @@ import git
 
 from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks
 from core.repo_id import REPO_ID_PATTERN
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
 
 # 문헌 ID 패턴 — 단일 진실원은 core/repo_id.py (기존 이름은 하위 호환 별칭)
 _DOC_ID_PATTERN = REPO_ID_PATTERN
@@ -55,7 +57,7 @@ def add_document(
         FileNotFoundError: 지정된 파일이 없을 때.
     """
     library_path = Path(library_path).resolve()
-    doc_path = library_path / "documents" / doc_id
+    doc_path = library_path / "documents" / _safe_repo(doc_id)
 
     # doc_id 형식 검증
     if not _DOC_ID_PATTERN.match(doc_id):
@@ -325,7 +327,7 @@ def _text_file_path(doc_path: Path, part_id: str, page_num: int) -> Path:
     왜 이렇게 하는가: 다권본에서 각 권의 각 페이지를 고유하게 식별하기 위해
                       part_id + 페이지 번호를 결합한다.
     """
-    filename = f"{part_id}_page_{page_num:03d}.txt"
+    filename = f"{_safe_part(part_id)}_page_{page_num:03d}.txt"
     return doc_path / "L4_text" / "pages" / filename
 
 
@@ -907,7 +909,7 @@ def _layout_file_path(doc_path: Path, part_id: str, page_num: int) -> Path:
     컨벤션: L3_layout/{part_id}_page_{NNN}.json (NNN = 3자리 zero-padded)
     왜 이렇게 하는가: L4_text와 동일한 네이밍 규칙을 사용하여 일관성을 유지한다.
     """
-    filename = f"{part_id}_page_{page_num:03d}.json"
+    filename = f"{_safe_part(part_id)}_page_{page_num:03d}.json"
     return doc_path / "L3_layout" / filename
 
 
@@ -1098,7 +1100,7 @@ def _corrections_file_path(doc_path: Path, part_id: str, page_num: int) -> Path:
                       텍스트 원본과 교정 기록을 독립적으로 관리할 수 있다.
                       네이밍 규칙은 L4_text/pages, L3_layout과 동일하게 유지한다.
     """
-    filename = f"{part_id}_page_{page_num:03d}_corrections.json"
+    filename = f"{_safe_part(part_id)}_page_{page_num:03d}_corrections.json"
     return doc_path / "L4_text" / "corrections" / filename
 
 
@@ -1922,7 +1924,7 @@ def _formatting_file_path(doc_path: Path, part_id: str, page_num: int) -> Path:
     왜 이렇게 하는가: 대두 등 서식 정보를 L4 txt 파일과 분리하여 저장하면,
                       기존 파이프라인에 전혀 영향 없이 서식 메타데이터를 관리할 수 있다.
     """
-    filename = f"{part_id}_page_{page_num:03d}_formatting.json"
+    filename = f"{_safe_part(part_id)}_page_{page_num:03d}_formatting.json"
     return doc_path / "L4_text" / "pages" / filename
 
 
@@ -1933,7 +1935,7 @@ def _hwp_clean_file_path(doc_path: Path, part_id: str, page_num: int) -> Path:
     왜 이렇게 하는가: HWP에서 분리한 표점·현토 데이터를 L4 옆에 보관해 두면,
                       나중에 L5(해석 저장소)로 가져갈 때 원본 데이터로 사용할 수 있다.
     """
-    filename = f"{part_id}_page_{page_num:03d}_hwp_clean.json"
+    filename = f"{_safe_part(part_id)}_page_{page_num:03d}_hwp_clean.json"
     return doc_path / "L4_text" / "pages" / filename
 
 
@@ -1942,7 +1944,7 @@ def _ocr_file_path(doc_path: Path, part_id: str, page_num: int) -> Path:
 
     컨벤션: L2_ocr/{part_id}_page_{NNN}.json
     """
-    filename = f"{part_id}_page_{page_num:03d}.json"
+    filename = f"{_safe_part(part_id)}_page_{page_num:03d}.json"
     return doc_path / "L2_ocr" / filename
 
 
@@ -2001,7 +2003,7 @@ def import_hwp_text_to_document(
 
     library_path = Path(library_path).resolve()
     hwp_file = Path(hwp_file)
-    doc_path = library_path / "documents" / doc_id
+    doc_path = library_path / "documents" / _safe_repo(doc_id)
 
     # 문서 존재 확인
     if not doc_path.exists():
@@ -2202,7 +2204,7 @@ def match_hwp_text_to_layout_blocks(
         FileNotFoundError: 문헌이 존재하지 않을 때.
     """
     library_path = Path(library_path).resolve()
-    doc_path = library_path / "documents" / doc_id
+    doc_path = library_path / "documents" / _safe_repo(doc_id)
 
     if not doc_path.exists():
         raise FileNotFoundError(f"문헌이 존재하지 않습니다: {doc_id}")
@@ -2469,7 +2471,8 @@ def create_document_from_hwp(
         )
 
     return {
-        "doc_path": str(doc_path),
+        # 서고 기준 상대 경로 — 응답에 PC의 절대 경로(사용자 이름·폴더 구조)를 싣지 않는다
+        "doc_path": f"documents/{doc_id}",
         "document_id": doc_id,
         "title": effective_title,
         "mode": "create_from_hwp",
@@ -2723,7 +2726,8 @@ async def create_document_from_url(
         raise
 
     result = {
-        "doc_path": str(doc_path),
+        # 서고 기준 상대 경로 — 응답에 PC의 절대 경로(사용자 이름·폴더 구조)를 싣지 않는다
+        "doc_path": f"documents/{doc_id}",
         "document_id": doc_id,
         "title": effective_title,
         "bibliography": bibliography,

@@ -16,6 +16,9 @@ from typing import Optional
 
 from PIL import Image
 
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
+
 from .base import OcrEngineError
 
 
@@ -200,7 +203,7 @@ def get_page_image_path(
       2. page_{NNN}.{ext}            (간단한 형식)
       3. *_p{NNN}.{ext}             (외부 다운로드 이미지)
     """
-    source_dir = Path(library_root) / "documents" / doc_id / "L1_source"
+    source_dir = Path(library_root) / "documents" / _safe_repo(doc_id) / "L1_source"
 
     if not source_dir.exists():
         return None
@@ -210,7 +213,7 @@ def get_page_image_path(
 
     # 1순위: {part_id}_page_{NNN}.{ext} (프로젝트 네이밍 컨벤션)
     for ext in extensions:
-        path = source_dir / f"{part_id}_{page_str}.{ext}"
+        path = source_dir / f"{_safe_part(part_id)}_{page_str}.{ext}"
         if path.exists():
             return str(path)
 
@@ -386,7 +389,7 @@ def load_page_image_from_pdf(
     """
     from core.document import page_rotation
 
-    doc_path = Path(library_root) / "documents" / doc_id
+    doc_path = Path(library_root) / "documents" / _safe_repo(doc_id)
     rotation = page_rotation(doc_path, part_id, page_number)  # 쪽 범위 회전 포함(D-126)
     pdf_path = resolve_part_pdf(doc_path, part_id)
     if pdf_path is None or not pdf_path.exists():

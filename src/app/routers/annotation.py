@@ -11,6 +11,7 @@ L7 주석 CRUD, 사전형 주석 생성/내보내기/가져오기, 참조 사전
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, Query, Request
@@ -78,11 +79,53 @@ from core.citation_mark import (
 )
 from core.entity import list_entities
 from core.interpretation import git_commit_interpretation
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
+from core.safe_path import relative_to_root
 from core.translation import load_translations
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["annotation"])
+
+# 사전형 주석 일괄 생성에서 한 번에 받을 쪽 수 상한. 쪽마다 LLM을 부르므로 목록이 끝없이 길면
+# 요청 하나가 몇 시간·많은 비용을 쓴다. 기본 2000쪽은 이 앱이 다루는 가장 큰 권(수백 쪽)을 넉넉히
+# 넘는다 — 더 필요하면 환경변수 CTB_DICT_BATCH_MAX_PAGES로 올린다.
+_DICT_BATCH_MAX_PAGES_DEFAULT = 2000
+
+
+def _dict_batch_max_pages() -> int:
+    """일괄 생성 쪽 수 상한(환경변수 CTB_DICT_BATCH_MAX_PAGES, 기본 2000)."""
+    try:
+        raw = os.environ.get("CTB_DICT_BATCH_MAX_PAGES")
+        return max(1, int(raw or _DICT_BATCH_MAX_PAGES_DEFAULT))
+    except ValueError:
+        return _DICT_BATCH_MAX_PAGES_DEFAULT
+
+
+# 응답 뒤에 도는 커밋 태스크의 참조. asyncio는 태스크를 약하게만 쥐어 참조가 없으면 도중에
+# 거둘 수 있고, 예외도 아무도 보지 않아 《커밋이 조용히 빠짐》이 기록에도 남지 않았다(2026-11-29
+# 감사).
+_background_tasks: set = set()
+
+
+def _spawn_logged(coro, what: str) -> None:
+    """코루틴을 배경 태스크로 띄우고, 끝날 때 예외가 있으면 서버 기록에 남긴다.
+
+    입력: coro — 돌릴 코루틴, what — 기록에 남길 작업 이름(한국어).
+    """
+    task = asyncio.get_running_loop().create_task(coro)
+    _background_tasks.add(task)
+
+    def _done(t) -> None:
+        _background_tasks.discard(t)
+        if t.cancelled():
+            return
+        exc = t.exception()
+        if exc is not None:
+            logger.warning("배경 작업 실패(%s): %s", what, exc, exc_info=exc)
+
+    task.add_done_callback(_done)
 
 
 # ── Pydantic 모델 ─────────────────────────────────
@@ -226,7 +269,7 @@ def _source_document(interp_path: Path) -> tuple[str | None, str | None]:
     if not doc_id:
         return None, None
     title = None
-    doc_manifest = interp_path.parent.parent / "documents" / doc_id / "manifest.json"
+    doc_manifest = interp_path.parent.parent / "documents" / _safe_repo(doc_id) / "manifest.json"
     if doc_manifest.exists():
         try:
             title = json.loads(doc_manifest.read_text(encoding="utf-8")).get("title")
@@ -245,9 +288,9 @@ def _pages_with_source_text(interp_path: Path, part_id: str) -> list[int]:
     doc_id, _title = _source_document(interp_path)
     if not doc_id:
         return []
-    pages_dir = interp_path.parent.parent / "documents" / doc_id / "L4_text" / "pages"
+    pages_dir = interp_path.parent.parent / "documents" / _safe_repo(doc_id) / "L4_text" / "pages"
     out = set()
-    for f in pages_dir.glob(f"{part_id}_page_*.txt"):
+    for f in pages_dir.glob(f"{_safe_part(part_id)}_page_*.txt"):
         try:
             out.add(int(f.stem.rsplit("_", 1)[1]))
         except ValueError:
@@ -1146,7 +1189,19 @@ async def api_dict_generate_batch(
 
         # 대상 페이지 결정
         if body and body.pages:
-            pages = body.pages
+            limit = _dict_batch_max_pages()
+            if len(body.pages) > limit:
+                return JSONResponse(
+                    {
+                        "error": f"한 번에 {limit}쪽까지만 생성할 수 있습니다"
+                        f"(요청 {len(body.pages)}쪽). "
+                        "범위를 나눠 보내거나 환경변수 CTB_DICT_BATCH_MAX_PAGES로 상한을 올리세요."
+                    },
+                    status_code=400,
+                )
+            if any(int(n) < 1 for n in body.pages):
+                return JSONResponse({"error": "쪽 번호는 1 이상이어야 합니다."}, status_code=400)
+            pages = sorted(set(body.pages))  # 같은 쪽을 두 번 부르지 않는다
         else:
             # L4는 원본 문헌의 것이다(B-022)
             pages_from_l4: set[int] = set(_pages_with_source_text(interp_path, part_id))
@@ -1154,7 +1209,7 @@ async def api_dict_generate_batch(
             pages_from_l6: set[int] = set()
             tr_dir = interp_path / "L6_translation" / "main_text"
             if tr_dir.exists():
-                for f in tr_dir.glob(f"{part_id}_page_*_translation.json"):
+                for f in tr_dir.glob(f"{_safe_part(part_id)}_page_*_translation.json"):
                     try:
                         pages_from_l6.add(int(f.stem.split("_page_")[1].split("_")[0]))
                     except Exception:
@@ -1296,7 +1351,8 @@ async def api_save_export(interp_id: str):
     saved_path = save_export(interp_path, dictionary_data)
 
     return {
-        "saved_path": str(saved_path),
+        # 해석 저장소 기준 상대 경로(절대 경로를 응답에 싣지 않는다)
+        "saved_path": relative_to_root(saved_path, interp_path),
         "total_entries": dictionary_data["statistics"]["total_entries"],
     }
 
@@ -1361,7 +1417,7 @@ async def api_register_reference_dict(interp_id: str, body: RefDictRegisterReque
         return JSONResponse({"error": f"해석 '{interp_id}'를 찾을 수 없습니다."}, status_code=404)
 
     saved_path = register_reference_dict(interp_path, body.dictionary_data, body.filename)
-    return {"saved_path": str(saved_path), "filename": saved_path.name}
+    return {"saved_path": relative_to_root(saved_path, interp_path), "filename": saved_path.name}
 
 
 @router.delete("/api/interpretations/{interp_id}/reference-dicts/{filename}")
@@ -1510,12 +1566,13 @@ async def api_add_citation_mark(
         added = add_citation_mark(data, mark)
         save_citation_marks(interp_path, part_id, page_num, data)
         # git commit을 별도 스레드에서 실행하여 이벤트 루프 블로킹 방지
-        asyncio.get_event_loop().create_task(
+        _spawn_logged(
             asyncio.to_thread(
                 git_commit_interpretation,
                 interp_path,
                 f"feat: 인용 마크 추가 — page {page_num}, {body.block_id}",
-            )
+            ),
+            "인용 마크 커밋",
         )
         return added
     except Exception as e:
@@ -1573,12 +1630,11 @@ async def api_update_citation_mark(
 
     try:
         save_citation_marks(interp_path, part_id, page_num, data)
-        asyncio.get_event_loop().create_task(
+        _spawn_logged(
             asyncio.to_thread(
-                git_commit_interpretation,
-                interp_path,
-                f"fix: 인용 마크 수정 — {mark_id}",
-            )
+                git_commit_interpretation, interp_path, f"fix: 인용 마크 수정 — {mark_id}"
+            ),
+            "인용 마크 커밋",
         )
         return updated
     except Exception as e:
@@ -1620,12 +1676,11 @@ async def api_delete_citation_mark(
 
     try:
         save_citation_marks(interp_path, part_id, page_num, data)
-        asyncio.get_event_loop().create_task(
+        _spawn_logged(
             asyncio.to_thread(
-                git_commit_interpretation,
-                interp_path,
-                f"fix: 인용 마크 삭제 — {mark_id}",
-            )
+                git_commit_interpretation, interp_path, f"fix: 인용 마크 삭제 — {mark_id}"
+            ),
+            "인용 마크 커밋",
         )
         return {"status": "deleted", "mark_id": mark_id}
     except Exception as e:

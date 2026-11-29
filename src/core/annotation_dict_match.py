@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 from core.document import write_json_atomic
+from core.safe_path import UnsafePathError, check_segment, inside
 
 # ──────────────────────────────────────
 # 참조 사전 저장소 관리
@@ -35,6 +36,18 @@ def _ref_dict_dir(interp_path: Path) -> Path:
       main_text/와 나란히 놓여 기존 annotation 파일과 구분된다.
     """
     return interp_path / "L7_annotation" / "reference_dicts"
+
+
+def _ref_dict_file(interp_path: Path, filename: str) -> Path:
+    """참조 사전 파일 하나의 경로. 사전 폴더 안의 `.json` 한 칸이 아니면 UnsafePathError.
+
+    왜: 파일 이름이 화면(경로 인자·본문)과 **들여온 사전의 source.document_id**에서 온다.
+    검사 없이 붙이면 `../../x.py`처럼 서고 밖·다른 확장자로 쓰고 지울 수 있었다(2026-11-29 감사).
+    """
+    check_segment(filename, "참조 사전 파일 이름")
+    if not filename.lower().endswith(".json"):
+        raise UnsafePathError(f"참조 사전 파일 이름은 .json으로 끝나야 합니다: {filename[:60]!r}")
+    return inside(_ref_dict_dir(interp_path), filename)
 
 
 def list_reference_dicts(interp_path: str | Path) -> list[dict]:
@@ -97,8 +110,11 @@ def register_reference_dict(
         doc_id = source.get("document_id", "unknown")
         timestamp = dictionary_data.get("export_timestamp", "")[:10].replace("-", "")
         filename = f"{doc_id}_dict_{timestamp}.json"
+    elif not filename.lower().endswith(".json"):
+        # 확장자 없이 준 이름은 .json을 붙인다 — 다른 확장자로 쓰지 않는다
+        filename = f"{filename}.json"
 
-    file_path = ref_dir / filename
+    file_path = _ref_dict_file(interp_path, filename)
 
     write_json_atomic(file_path, dictionary_data)  # 원자적 저장(D-069)
 
@@ -112,10 +128,11 @@ def load_reference_dict(interp_path: str | Path, filename: str) -> dict:
     Raises: FileNotFoundError — 파일이 없을 때.
     """
     interp_path = Path(interp_path).resolve()
-    file_path = _ref_dict_dir(interp_path) / filename
+    file_path = _ref_dict_file(interp_path, filename)
 
     if not file_path.exists():
-        raise FileNotFoundError(f"참조 사전 파일을 찾을 수 없습니다: {file_path}")
+        # 절대 경로는 싣지 않는다(응답으로 나간다)
+        raise FileNotFoundError(f"참조 사전 파일을 찾을 수 없습니다: {filename}")
 
     with open(file_path, encoding="utf-8") as f:
         return json.load(f)
@@ -132,7 +149,7 @@ def remove_reference_dict(interp_path: str | Path, filename: str) -> bool:
       참조 사전은 원본 문헌에 항상 있으므로 직접 삭제해도 안전하다.
     """
     interp_path = Path(interp_path).resolve()
-    file_path = _ref_dict_dir(interp_path) / filename
+    file_path = _ref_dict_file(interp_path, filename)
 
     if not file_path.exists():
         return False
@@ -300,7 +317,8 @@ def match_page_blocks(
             data = load_reference_dict(interp_path, fname)
             data["_filename"] = fname  # 매칭 결과에 출처 추적용
             ref_dicts.append(data)
-        except (FileNotFoundError, json.JSONDecodeError):
+        except (FileNotFoundError, json.JSONDecodeError, UnsafePathError):
+            # 이름이 틀린 사전은 건너뛴다 — 다른 사전의 매칭까지 막지 않는다
             continue
 
     if not ref_dicts:

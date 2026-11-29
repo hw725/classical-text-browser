@@ -35,6 +35,8 @@ import json
 import logging
 from pathlib import Path
 
+from core.safe_path import check_part_id as _safe_part
+
 logger = logging.getLogger(__name__)
 
 # 파일 수정 시각 비교에 두는 여유(초).
@@ -48,12 +50,12 @@ MTIME_TOLERANCE_SEC = 5.0
 
 def layout_path(doc_path: Path, part_id: str, page_number: int) -> Path:
     """이 쪽의 L3 레이아웃 파일 경로."""
-    return Path(doc_path) / "L3_layout" / f"{part_id}_page_{page_number:03d}.json"
+    return Path(doc_path) / "L3_layout" / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
 
 
 def ocr_path(doc_path: Path, part_id: str, page_number: int) -> Path:
     """이 쪽의 L2 OCR 결과 파일 경로."""
-    return Path(doc_path) / "L2_ocr" / f"{part_id}_page_{page_number:03d}.json"
+    return Path(doc_path) / "L2_ocr" / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
 
 
 def read_page_json(path: Path) -> dict | None:
