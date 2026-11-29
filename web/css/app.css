@@ -111,7 +111,9 @@ button.primary { background: var(--accent); color: var(--accent-ink); border-col
 button.ghost { background: transparent; }
 button.icon { padding: 6px 10px; }
 button.small { padding: 3px 10px; font-size: 0.84rem; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible, .btn:focus-within {
+/* 「파일 고르기」「사진 찍기」는 label이고 실제로 초점을 받는 것은 그 뒤의 숨은 input이다 — 초점 테를 label에 그린다 */
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible, .btn:focus-within,
+label.btn:has(+ input.sr-only:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
