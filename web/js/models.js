@@ -1,0 +1,113 @@
+/**
+ * 모델 설정 — 웹 판이 받는 모델의 정본은 이 파일 한 곳이다.
+ *
+ * 해시·크기는 로컬 앱의 표와 **같은 값**이어야 한다:
+ *   NDLOCR-Lite   → src/ocr/ndlocr/__init__.py 의 MODELS
+ *   古典籍OCR-Lite → src/ocr/ndlkotenocr/__init__.py 의 MODELS
+ * `tests/test_web_static.py`가 둘을 맞춰 본다. 판을 올릴 때는 저쪽을 먼저 고치고 여기를 따라 고친다.
+ *
+ * 받는 곳: NDL 원본 저장소의 **태그** 주소(raw.githubusercontent.com). 태그에 고정하는 까닭은
+ * 원본이 같은 파일명으로 다른 모델을 다시 낸 적이 있어서다(古典籍 1.4.0 — AGENTS.md 의존성 표).
+ * 받은 뒤 SHA-256을 맞춰 보고, 다르면 저장하지 않는다.
+ *
+ * 개발·검증: `serve_local.py --models`로 띄우고 주소에 `?models=local`을 붙이면, 이 PC의
+ * 로컬 앱 모델 캐시(~/.cache/classical-text-browser/…)를 같은 사이트에서 받는다. 이 갈래는
+ * 127.0.0.1·localhost에서만 켜진다.
+ */
+
+export const ENGINES = {
+  ndlocr: {
+    id: "ndlocr",
+    engineName: "NDLOCR-Lite 2.0.0",
+    version: "2.0.0",
+    baseUrl: "https://raw.githubusercontent.com/ndl-lab/ndlocr-lite/2.0.0/src/model/",
+    localDir: "ndlocr",
+    charset: "data/charset-ndlocr.json",
+    // 원본 엔진이 ORT_ENABLE_ALL로 세션을 연다
+    graphOptimization: "all",
+    files: [
+      {
+        key: "det",
+        name: "deim-s-1024x1024-261124.onnx",
+        sha256: "f9a41c8453dd687f370bee199fd6d47ecf583cc14f1d839a0b416db39b356e8c",
+        size: 40280965,
+        input: { width: 800, height: 800 }, // 이름은 1024지만 입력은 800×800이다
+      },
+      {
+        key: "p30",
+        name: "parseq-ndl-24x256-30-tiny-499epoch-261124.onnx",
+        sha256: "063ec5b3201bce79d56c3ad73b5726cf76ec6a82f42e11a89466ae683755296c",
+        size: 36738502,
+        input: { width: 256, height: 24 },
+      },
+      {
+        key: "p50",
+        name: "parseq-ndl-24x384-50-tiny-278epoch-261124.onnx",
+        sha256: "d3dd9e7733aeff5c9f50687c7da6e8d01915a0bf07cfbefe1d9ac58241c61471",
+        size: 37808553,
+        input: { width: 384, height: 24 },
+      },
+      {
+        key: "p100",
+        name: "parseq-ndl-24x768-100-tiny-153epoch-261124.onnx",
+        sha256: "06462b0dbd5b0b8508545c8c3d485cf20dbf4ffa652fe145e69c9e7457080602",
+        size: 42588187,
+        input: { width: 768, height: 24 },
+      },
+      // 표 구조 모델(tablecenternet_s_800_v3.onnx, 28MB)은 1단계에서 받지 않는다.
+    ],
+  },
+  koten: {
+    id: "koten",
+    engineName: "NDL古典籍OCR-Lite 1.4.3",
+    version: "1.4.3",
+    baseUrl: "https://raw.githubusercontent.com/ndl-lab/ndlkotenocr-lite/1.4.3/src/model/",
+    localDir: "koten",
+    charset: "data/charset-koten.json",
+    // 원본 엔진(rtmdet.py·parseq.py 1.4.3)은 그래프 최적화를 끄고(ORT_DISABLE_ALL) 연다.
+    // 웹 판은 켠다(all): onnxruntime-web wasm에서 끄면 모델 여는 데 47초·쪽당 15~30초였고, 켜면 9.9초·6~8초였다.
+    // 켠 채로 표본 4쪽 57줄이 파이썬 엔진과 글자·상자까지 같았다(2026-11-29 실측). 판을 올리면 다시 대조한다.
+    graphOptimization: "all",
+    files: [
+      {
+        key: "det",
+        name: "rtmdet-s-1280x1280.onnx",
+        sha256: "f46267754d406431f6e035f9e20b8552af8ff1ab5ca13bcac8f4b1abbd02090c",
+        size: 40188733,
+        input: { width: 1024, height: 1024 }, // 이름은 1280지만 입력은 1024×1024다
+      },
+      {
+        key: "rec",
+        name: "parseq-ndl-32x384-tiny-10.onnx",
+        sha256: "fd75b2c435d053fab9f9e563393ee5b6654a41434b2358b50fb63498a2c85b79",
+        size: 42442247,
+        input: { width: 384, height: 32 },
+      },
+    ],
+  },
+};
+
+/** 개발용 로컬 모델 갈래가 켜졌는가(127.0.0.1·localhost + ?models=local). */
+export function useLocalModels(loc = globalThis.location) {
+  if (!loc) return false;
+  const host = loc.hostname;
+  if (host !== "127.0.0.1" && host !== "localhost") return false;
+  return new URLSearchParams(loc.search).get("models") === "local";
+}
+
+/** 모델 파일 하나의 받는 주소. */
+export function modelUrl(engine, file, loc = globalThis.location) {
+  if (useLocalModels(loc)) return `_local-models/${engine.localDir}/${file.name}`;
+  return engine.baseUrl + file.name;
+}
+
+/** 엔진 모델 전체 바이트 수 */
+export function totalSize(engine) {
+  return engine.files.reduce((s, f) => s + f.size, 0);
+}
+
+/** 사람이 읽는 크기(MiB 기준, 로컬 앱 문서의 「약 150MB」와 같은 셈) */
+export function formatSize(bytes) {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 10 ? `${Math.round(mb)}MB` : `${mb.toFixed(1)}MB`;
+}

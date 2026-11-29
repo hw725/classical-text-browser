@@ -1,0 +1,65 @@
+# 웹 판(web/) 배포 설정 — 응답 머리의 정본은 이 파일 하나다(web/_headers는 두지 않는다).
+# web/serve_local.py도 이 파일을 읽어 같은 머리를 붙인다 — 로컬에서 본 것과 배포된 것이 달라지지 않게.
+# tests/test_web_static.py가 머리·경로를 맞춰 본다.
+#
+# 빌드 명령 없음: web/는 빌드 도구 없는 정적 파일이다.
+
+[build]
+  publish = "web"
+
+# ── 모든 응답 ──
+# COOP·COEP: wasm 다중 스레드(SharedArrayBuffer)를 켜는 《교차 출처 격리》 조건.
+# CSP:
+#   script-src 'self' 'wasm-unsafe-eval' — 스크립트는 이 사이트 파일만. onnxruntime-web이 wasm을
+#     컴파일하려면 'wasm-unsafe-eval'이 필요하다(eval·인라인 스크립트는 열지 않는다).
+#   connect-src — 이 사이트와 모델 주소(NDL 원본 GitHub 태그 raw)만. 2단계 LLM 호스트는 그때 더한다.
+#   img-src blob: data: — 올린 이미지를 화면에 그릴 때(밖으로 보내지 않는다).
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Cross-Origin-Opener-Policy = "same-origin"
+    Cross-Origin-Embedder-Policy = "require-corp"
+    Cross-Origin-Resource-Policy = "same-origin"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://raw.githubusercontent.com; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+
+# ── 캐시 ──
+# 판 번호가 경로에 붙은 것(vendor/<라이브러리>/<판>/)만 길게 둔다 — 판을 올리면 경로가 바뀐다.
+# 그 밖(index.html·js·css·data)은 판 번호가 없으므로 매번 서버에 물어본다(no-cache = 다시 확인 후 사용).
+# 모델은 이 사이트가 아니라 GitHub에서 받고 IndexedDB에 둔다(HTTP 캐시를 쓰지 않는다).
+[[headers]]
+  for = "/vendor/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/js/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/css/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/data/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/favicon.svg"
+  [headers.values]
+    Cache-Control = "no-cache"

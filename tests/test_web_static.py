@@ -1,0 +1,427 @@
+"""웹 판(`web/`) 정적 검사·배포 전 점검 — 서버 없이, 바깥 네트워크 없이 돈다.
+
+무엇을 지키는가:
+  1. 웹 판의 HTML·JS가 바깥 스크립트·CDN을 부르지 않는다(모든 import·script는 같은 사이트 경로).
+  2. 화면에 글을 넣을 때 innerHTML 계열을 쓰지 않는다(파일명·OCR 결과가 HTML로 해석되지 않게).
+  3. 응답 머리의 정본은 루트 `netlify.toml` 하나다(`web/_headers`는 없다).
+     CSP·COOP·COEP·nosniff·Referrer·Permissions가 있고, CSP가 인라인 스크립트·eval을 열지 않는다.
+     캐시는 판 번호 경로만 길게.
+  4. 배포 전 점검: publish 폴더가 있고, HTML·JS가 가리키는 같은 사이트 파일이 모두
+     `web/` 안에 있으며(깨진 링크 0), JS가 품은 바깥 주소는 CSP `connect-src`에 적힌 것
+     (또는 사람이 누르는 링크)뿐이다.
+  5. 웹 판 모델 표(`web/js/models.js`)의 해시·크기가 로컬 앱 표(`src/ocr/ndlocr/__init__.py`,
+     `src/ocr/ndlkotenocr/__init__.py`)와 같다. 한쪽만 고치면 웹 판이 다른 판의 모델을 받는다.
+  6. 글자표 JSON(`web/data/charset-*.json`)이 로컬 앱의 NDLmoji.yaml과 같다.
+  7. `web/data/llm-providers.json`이 정본(`src/llm/providers.json`)과 같다 — 다른 작업이 만드는
+     `scripts/sync_web_shared.py --check`로 본다(그 도구가 아직 없으면 건너뛴다).
+  8. (node가 있으면) 전처리 — 이미지 → 텐서 모양·정규화 값,
+     PIL bicubic 축소가 Pillow와 바이트까지 같은가.
+
+모델 표는 import하지 않고 ast로 읽는다 — 빠른 계층(CI)에는 onnxruntime이 없을 수 있다.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import tomllib
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+NETLIFY = ROOT / "netlify.toml"
+OWN_JS = sorted(p for p in (WEB / "js").rglob("*.js"))
+OWN_HTML = sorted(WEB.glob("*.html"))
+
+
+def _strip_js_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"(^|[^:\"'])//[^\n]*", r"\1", src)
+
+
+def _netlify() -> dict:
+    return tomllib.loads(NETLIFY.read_text(encoding="utf-8"))
+
+
+def _rules() -> list[tuple[str, dict[str, str]]]:
+    return [(r["for"], r.get("values", {})) for r in _netlify().get("headers", [])]
+
+
+def _all_headers() -> dict[str, str]:
+    return {k.lower(): v for pat, vals in _rules() if pat == "/*" for k, v in vals.items()}
+
+
+def _csp() -> dict[str, list[str]]:
+    csp = _all_headers().get("content-security-policy", "")
+    return {d.split()[0]: d.split()[1:] for d in (x.strip() for x in csp.split(";")) if d}
+
+
+def _connect_hosts() -> set[str]:
+    return {re.sub(r"^https?://", "", s).split("/")[0] for s in _csp().get("connect-src", [])[1:]}
+
+
+def test_web_files_exist():
+    assert (WEB / "index.html").is_file()
+    assert OWN_JS, "web/js 아래 JS가 없다"
+
+
+def test_netlify_publish_and_single_header_source():
+    cfg = _netlify()
+    assert cfg["build"]["publish"] == "web"
+    assert (ROOT / cfg["build"]["publish"]).is_dir()
+    assert not cfg["build"].get("command"), "빌드 명령이 없어야 한다(정적 파일 그대로)"
+    # 머리를 두 곳에 두면 어느 쪽이 이기는지 Netlify 규칙에 기대게 된다 — 한 곳만 쓴다
+    assert not (WEB / "_headers").exists(), "머리 정본은 netlify.toml — web/_headers를 두지 않는다"
+
+
+def test_no_external_scripts_or_cdn():
+    bad: list[str] = []
+    for f in OWN_HTML:
+        html = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"<(script|link)\b[^>]*\b(src|href)=\"([^\"]+)\"", html):
+            tag, _, url = m.groups()
+            if re.match(r"^(https?:)?//", url):
+                bad.append(f"{f.name}: <{tag}> {url}")
+        assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), (
+            f"{f.name}: 인라인 스크립트가 있다(CSP가 막는다)"
+        )
+        assert not re.search(r"\son[a-z]+=\"", html), (
+            f"{f.name}: 인라인 이벤트 속성(onclick= 등)이 있다"
+        )
+        assert 'style="' not in html, f"{f.name}: 인라인 style 속성(CSP style-src 'self'가 막는다)"
+    for f in OWN_JS:
+        src = _strip_js_comments(f.read_text(encoding="utf-8"))
+        rel = f.relative_to(WEB)
+        for m in re.finditer(r"\b(?:import|from)\s*\(?\s*[\"']([^\"']+)[\"']", src):
+            if not m.group(1).startswith((".", "/")):
+                bad.append(f"{rel}: import {m.group(1)}")
+        for cdn in ("cdn.", "unpkg", "jsdelivr", "googleapis", "cdnjs"):
+            if cdn in src:
+                bad.append(f"{rel}: CDN 흔적 {cdn}")
+    assert not bad, "바깥 스크립트·CDN:\n" + "\n".join(bad)
+
+
+def test_external_addresses_only_in_connect_src():
+    """JS가 품은 바깥 주소는 CSP connect-src의 호스트뿐이다. 예외는 사람이 누르는 링크(href)."""
+    hosts = _connect_hosts()
+    assert hosts == {"raw.githubusercontent.com"}
+    bad = []
+    for f in OWN_JS:
+        for line in _strip_js_comments(f.read_text(encoding="utf-8")).splitlines():
+            for m in re.finditer(r"https?://([A-Za-z0-9.-]+)", line):
+                if m.group(1) not in hosts and "href" not in line:
+                    bad.append(f"{f.relative_to(WEB)}: {m.group(0)}")
+    assert not bad, "connect-src 밖의 바깥 주소:\n" + "\n".join(bad)
+
+
+def test_no_html_injection_sinks():
+    """innerHTML·outerHTML·insertAdjacentHTML·document.write를 아예 쓰지 않는다(변수든 상수든)."""
+    bad = []
+    for f in OWN_JS:
+        src = _strip_js_comments(f.read_text(encoding="utf-8"))
+        for sink in (
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+        ):
+            if sink in src:
+                bad.append(f"{f.relative_to(WEB)}: {sink}")
+    assert not bad, "\n".join(bad)
+
+
+def test_headers_security_set():
+    h = _all_headers()
+    assert h.get("cross-origin-opener-policy") == "same-origin"
+    assert h.get("cross-origin-embedder-policy") == "require-corp"
+    assert h.get("x-content-type-options") == "nosniff"
+    assert h.get("referrer-policy") == "no-referrer"
+    assert "camera=()" in h.get("permissions-policy", "")
+    csp = h.get("content-security-policy", "")
+    d = _csp()
+    assert d.get("default-src") == ["'self'"]
+    assert d.get("script-src") == ["'self'", "'wasm-unsafe-eval'"]
+    assert d.get("connect-src", [None])[0] == "'self'"
+    assert "'unsafe-inline'" not in csp and "'unsafe-eval'" not in csp
+    assert d.get("object-src") == ["'none'"]
+
+
+def test_cache_rules():
+    """판 번호 경로(vendor/<이름>/<판>/)만 immutable, index.html은 no-cache."""
+    rules = _rules()
+    cache = {pat: v["Cache-Control"] for pat, v in rules if "Cache-Control" in v}
+    assert "immutable" in cache["/vendor/*"]
+    assert cache["/index.html"] == "no-cache" and cache["/"] == "no-cache"
+    for pat, val in cache.items():
+        if "immutable" in val:
+            assert pat == "/vendor/*", f"{pat}: 판 번호가 없는 경로를 길게 두면 고친 것이 안 보인다"
+    for lib in (WEB / "vendor").iterdir():
+        if lib.is_dir():
+            for ver in lib.iterdir():
+                assert re.fullmatch(r"\d+\.\d+\.\d+", ver.name), f"vendor/{lib.name}/{ver.name}"
+
+
+def test_serve_local_uses_same_headers():
+    """로컬 서버가 netlify.toml을 그대로 읽어 같은 경로 규칙으로 머리를 붙인다."""
+    sys.path.insert(0, str(WEB))
+    try:
+        import serve_local
+    finally:
+        sys.path.remove(str(WEB))
+    rules = serve_local.load_header_rules(NETLIFY)
+    assert rules == _rules()
+    idx = serve_local.headers_for("/index.html", rules)
+    assert idx["Cache-Control"] == "no-cache"
+    assert idx["Cross-Origin-Embedder-Policy"] == "require-corp"
+    ort = serve_local.headers_for("/vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs", rules)
+    assert "immutable" in ort["Cache-Control"]
+    assert "Content-Security-Policy" in ort
+
+
+_REF_EXT = r"(?:js|mjs|json|wasm|css|svg|html|png)"
+
+
+def test_no_broken_same_site_links():
+    """HTML·JS가 가리키는 같은 사이트 파일이 모두 web/ 안에 실제로 있다."""
+    missing = []
+    for f in OWN_HTML:
+        html = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"\b(?:src|href)=\"([^\"#]+)\"", html):
+            url = m.group(1)
+            if re.match(r"^(https?:|mailto:|data:|blob:)", url):
+                continue
+            if not (WEB / url.lstrip("/")).exists():
+                missing.append(f"{f.name}: {url}")
+    for f in OWN_JS:
+        src = _strip_js_comments(f.read_text(encoding="utf-8"))
+        # 같은 파일 안의 폴더 글(예: BASE = "vendor/pdfjs/3.11.174/")은 그 자체로 있어야 하고,
+        # 뒤에 붙는 파일 이름의 후보 위치가 된다.
+        dirs = [d for d in re.findall(r"[\"'`]([\w./-]+/)[\"'`]", src) if not d.startswith("http")]
+        bases = [f.parent, WEB] + [(f.parent / d) for d in dirs] + [(WEB / d) for d in dirs]
+        for d in dirs:
+            if not ((f.parent / d).is_dir() or (WEB / d).is_dir()):
+                missing.append(f"{f.relative_to(WEB)}: 폴더 {d}")
+        for m in re.finditer(rf"[\"'`]((?:\.{{0,2}}/)?[\w./-]+\.{_REF_EXT})[\"'`]", src):
+            ref = m.group(1)
+            if not any((b / ref).resolve().is_file() for b in bases):
+                missing.append(f"{f.relative_to(WEB)}: {ref}")
+    for ref in ("data/charset-ndlocr.json", "data/charset-koten.json", "favicon.svg"):
+        if not (WEB / ref).is_file():
+            missing.append(ref)
+    assert not missing, "깨진 같은 사이트 링크:\n" + "\n".join(missing)
+
+
+def test_llm_providers_copy_matches_source():
+    """web/data/llm-providers.json은 다른 작업이 만드는 공유 파일 — 정본과 같은지만 본다."""
+    script = ROOT / "scripts" / "sync_web_shared.py"
+    if not script.is_file():
+        pytest.skip("scripts/sync_web_shared.py가 아직 없다(다른 작업이 main에 넣는다)")
+    r = subprocess.run(
+        [sys.executable, str(script), "--check"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=ROOT,
+        timeout=60,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def _models_table(py: Path, table: str = "MODELS") -> dict[str, tuple[str, int]]:
+    """모듈 맨 위의 `이름 = "문자열"`과 `MODELS = {이름: (해시, 크기)}`를 ast로 읽는다."""
+    tree = ast.parse(py.read_text(encoding="utf-8"))
+    names: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                names[node.targets[0].id] = node.value.value
+    for node in tree.body:
+        target = (
+            node.target
+            if isinstance(node, ast.AnnAssign)
+            else (node.targets[0] if isinstance(node, ast.Assign) else None)
+        )
+        if isinstance(target, ast.Name) and target.id == table:
+            out = {}
+            for k, v in zip(node.value.keys, node.value.values):
+                key = names[k.id] if isinstance(k, ast.Name) else k.value
+                out[key] = (v.elts[0].value, v.elts[1].value)
+            return out
+    raise AssertionError(f"{py}에서 {table}를 찾지 못했다")
+
+
+def _web_models() -> dict[str, dict[str, tuple[str, int]]]:
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    out: dict[str, dict[str, tuple[str, int]]] = {}
+    for eng in ("ndlocr", "koten"):
+        block = src.split(f"  {eng}: {{", 1)[1].split("\n  },", 1)[0]
+        out[eng] = {
+            m.group(1): (m.group(2), int(m.group(3)))
+            for m in re.finditer(
+                r'name: "([^"]+)",\s*sha256: "([0-9a-f]{64})",\s*size: (\d+),', block
+            )
+        }
+    return out
+
+
+def test_model_table_matches_local_app():
+    web = _web_models()
+    assert web["ndlocr"] == _models_table(ROOT / "src" / "ocr" / "ndlocr" / "__init__.py")
+    assert web["koten"] == _models_table(ROOT / "src" / "ocr" / "ndlkotenocr" / "__init__.py")
+
+
+def test_model_urls_are_pinned_tags():
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    assert "https://raw.githubusercontent.com/ndl-lab/ndlocr-lite/2.0.0/src/model/" in src
+    assert "https://raw.githubusercontent.com/ndl-lab/ndlkotenocr-lite/1.4.3/src/model/" in src
+    assert "/master/" not in src and "/main/" not in src
+
+
+@pytest.mark.parametrize(
+    "yaml_path,json_path",
+    [
+        ("src/ocr/ndlocr/config/NDLmoji.yaml", "web/data/charset-ndlocr.json"),
+        ("src/ocr/ndlkotenocr/config/NDLmoji.yaml", "web/data/charset-koten.json"),
+    ],
+)
+def test_charset_matches_yaml(yaml_path, json_path):
+    expect = yaml.safe_load((ROOT / yaml_path).read_text(encoding="utf-8"))["model"][
+        "charset_train"
+    ]
+    got = json.loads((ROOT / json_path).read_text(encoding="utf-8"))
+    assert got["charset_train"] == expect
+    assert got["count"] == len(expect)
+
+
+def test_vendor_versions_and_licenses():
+    ort = WEB / "vendor" / "onnxruntime-web" / "1.31.1"
+    for f in (
+        "ort.webgpu.min.mjs",
+        "ort-wasm-simd-threaded.asyncify.mjs",
+        "ort-wasm-simd-threaded.asyncify.wasm",
+        "LICENSE",
+    ):
+        assert (ort / f).is_file(), f
+    assert (
+        "ONNX Runtime Web v1.31.1" in (ort / "ort.webgpu.min.mjs").read_text(encoding="utf-8")[:300]
+    )
+    pdfjs = WEB / "vendor" / "pdfjs" / "3.11.174"
+    for f in ("pdf.min.js", "pdf.worker.min.js", "LICENSE"):
+        assert (pdfjs / f).is_file(), f
+    worker = (WEB / "js" / "ocr-worker.js").read_text(encoding="utf-8")
+    assert "vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs" in worker
+
+
+# ── node로 전처리를 돌려 본다 ─────────────────────────────────────
+
+
+def _node_or_skip() -> str:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node가 없어 웹 판 JS 시험을 건너뛴다")
+    return node
+
+
+def _run_node(tmp_path: Path, body: str) -> dict:
+    node = _node_or_skip()
+    eng = (WEB / "js" / "engine").as_uri()
+    driver = tmp_path / "drive.mjs"
+    driver.write_text(
+        f'import * as P from "{eng}/pipeline.js";\n'
+        f'import * as I from "{eng}/imageops.js";\n{body}\n',
+        encoding="utf-8",
+    )
+    r = subprocess.run(
+        [node, str(driver)], capture_output=True, text=True, encoding="utf-8", timeout=120
+    )
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_preprocess_shapes_and_normalization(tmp_path):
+    out = _run_node(
+        tmp_path,
+        """
+const img = I.makeRgb(30, 20);
+img.data.fill(255);
+const d = P.deimPreprocess(img, 800);
+const r = P.rtmdetPreprocess(img, 1024);
+const crop = I.makeRgb(10, 40); crop.data.fill(0);
+const pn = P.parseqNdlPreprocess(crop, 256, 24);
+const pk = P.parseqKotenPreprocess(crop, 384, 32);
+console.log(JSON.stringify({
+  deimLen: d.tensor.length, deimMax: d.maxWh,
+  deimFirst: [d.tensor[0], d.tensor[800*800], d.tensor[2*800*800]],
+  deimPad: d.tensor[800*800 - 1],
+  rtmLen: r.tensor.length, rtmFirst: [r.tensor[0], r.tensor[1024*1024], r.tensor[2*1024*1024]],
+  pnLen: pn.length, pnFirst: pn[0], pkLen: pk.length, pkFirst: pk[0],
+  dec: P.decodeArgmax(new Float32Array([0,9,0, 0,0,9, 9,0,0, 0,9,0]), 4, 3, ["가","나"]),
+  punct: P.stripSpacesAroundJaPunct("一 、二 。 三"),
+}));
+""",
+    )
+    assert out["deimLen"] == 3 * 800 * 800 and out["deimMax"] == 30
+    # 흰 화소: (1 − mean) / std
+    for got, mean, std in zip(out["deimFirst"], (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)):
+        assert got == pytest.approx((1 - mean) / std, abs=1e-5)
+    # 정사각형으로 채운 자리(검정, 아래쪽): (0 − mean) / std
+    assert out["deimPad"] == pytest.approx(-0.485 / 0.229, abs=1e-5)
+    assert out["rtmLen"] == 3 * 1024 * 1024
+    for got, mean, std in zip(out["rtmFirst"], (103.53, 116.28, 123.675), (57.375, 57.12, 58.395)):
+        assert got == pytest.approx((255 - mean) / std, abs=1e-4)  # BGR 순서
+    assert out["pnLen"] == 3 * 24 * 256 and out["pnFirst"] == pytest.approx(-1.0)
+    assert out["pkLen"] == 3 * 32 * 384 and out["pkFirst"] == pytest.approx(-1.0)
+    assert out["dec"] == "가나"  # 0에서 멈추고, 번호 k는 k−1번째 글자
+    assert out["punct"] == "一、二。三"
+
+
+def test_pil_bicubic_matches_pillow(tmp_path):
+    """PIL bicubic(탐지기 입력)을 Pillow와 바이트까지 맞춰 본다 — 무작위 이미지, 축소·확대 둘 다."""
+    np = pytest.importorskip("numpy")
+    from PIL import Image
+
+    rng = np.random.default_rng(7)
+    cases = [((97, 61), (40, 40)), ((50, 120), (64, 64)), ((33, 21), (80, 50))]
+    data = []
+    for (w, h), (ow, oh) in cases:
+        arr = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+        ref = np.asarray(Image.fromarray(arr).resize((ow, oh), Image.BICUBIC))
+        data.append(
+            {
+                "w": w,
+                "h": h,
+                "ow": ow,
+                "oh": oh,
+                "src": arr.ravel().tolist(),
+                "ref": ref.ravel().tolist(),
+            }
+        )
+    (tmp_path / "cases.json").write_text(json.dumps(data), encoding="utf-8")
+    out = _run_node(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const cases = JSON.parse(readFileSync({json.dumps(str(tmp_path / "cases.json"))}, "utf-8"));
+const res = cases.map((c) => {{
+  const img = {{ width: c.w, height: c.h, data: Uint8Array.from(c.src) }};
+  const r = I.resizePilBicubic(img, c.ow, c.oh);
+  let diff = 0; for (let i = 0; i < r.data.length; i++) if (r.data[i] !== c.ref[i]) diff++;
+  return diff;
+}});
+console.log(JSON.stringify(res));
+""",
+    )
+    assert out == [0, 0, 0]

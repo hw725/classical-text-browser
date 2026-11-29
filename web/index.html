@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>고전서지 글자 읽기</title>
+  <meta name="description" content="스캔한 쪽 이미지에서 글자를 읽습니다. 계산은 이 브라우저 안에서만 합니다.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>고전서지 글자 읽기</h1>
+    <p class="lede">스캔한 쪽을 올리면 글자를 읽어 드립니다. 계산은 모두 이 브라우저 안에서 합니다.</p>
+  </header>
+
+  <main>
+    <!-- ① 고르기 -->
+    <section class="step" id="step-kind" aria-labelledby="h-kind">
+      <h2 id="h-kind"><span class="num">①</span> 무엇을 읽습니까</h2>
+      <div class="kinds" role="radiogroup" aria-labelledby="h-kind" id="kinds"></div>
+    </section>
+
+    <!-- ② 모델 받기 (또는 안내) -->
+    <section class="step" id="step-model" aria-labelledby="h-model" hidden>
+      <h2 id="h-model"><span class="num">②</span> <span id="h-model-text">모델 받기</span></h2>
+      <div id="model-body"></div>
+    </section>
+
+    <!-- ③ 파일 올리기 -->
+    <section class="step" id="step-file" aria-labelledby="h-file" hidden>
+      <h2 id="h-file"><span class="num">③</span> 파일 올리기</h2>
+      <label class="drop" id="drop">
+        <input type="file" id="file-input" accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf">
+        <span class="drop-main">쪽 이미지(JPG·PNG)나 PDF를 고르거나 여기에 끌어 놓으세요</span>
+        <span class="drop-sub" id="file-name"></span>
+      </label>
+      <div class="pdf-nav" id="pdf-nav" hidden>
+        <button type="button" class="ghost" id="pdf-prev" aria-label="앞 쪽">◀</button>
+        <label class="pdf-page">쪽 <input type="number" id="pdf-page" min="1" value="1" inputmode="numeric"> / <span id="pdf-count">1</span></label>
+        <button type="button" class="ghost" id="pdf-next" aria-label="다음 쪽">▶</button>
+        <button type="button" class="primary" id="pdf-read">이 쪽 읽기</button>
+      </div>
+      <p class="status" id="run-status" role="status" aria-live="polite"></p>
+      <progress id="run-progress" max="1" value="0" hidden></progress>
+    </section>
+
+    <!-- ④ 결과 -->
+    <section class="step" id="step-result" aria-labelledby="h-result" hidden>
+      <h2 id="h-result"><span class="num">④</span> 결과</h2>
+      <p class="meta" id="result-meta"></p>
+      <div class="result">
+        <div class="pane image-pane">
+          <canvas id="page-canvas" aria-label="쪽 이미지와 줄 상자"></canvas>
+        </div>
+        <div class="pane text-pane">
+          <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
+          <textarea id="result-text" spellcheck="false"></textarea>
+          <div class="actions">
+            <button type="button" id="btn-copy">복사</button>
+            <button type="button" id="btn-save">텍스트로 저장</button>
+            <span class="hint">줄을 누르면 왼쪽에 그 줄의 상자가 보입니다.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다.</p>
+    <details id="stored-models">
+      <summary>받은 모델</summary>
+      <div id="stored-list"></div>
+    </details>
+    <details>
+      <summary>출처·라이선스</summary>
+      <ul class="credits">
+        <li>NDLOCR-Lite 2.0.0 © 国立国会図書館(National Diet Library, Japan) — <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a> · <a href="https://github.com/ndl-lab/ndlocr-lite" rel="noopener noreferrer" target="_blank">원본 저장소</a>. 레이아웃 탐지 모델(DEIMv2)은 DINOv3를 증류한 백본을 써서 <a href="https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md" rel="noopener noreferrer" target="_blank">DINOv3 License</a>도 따릅니다.</li>
+        <li>NDL古典籍OCR-Lite 1.4.3 © 国立国会図書館 — <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a> · <a href="https://github.com/ndl-lab/ndlkotenocr-lite" rel="noopener noreferrer" target="_blank">원본 저장소</a></li>
+        <li>onnxruntime-web 1.31.1 © Microsoft — MIT License</li>
+        <li>PDF.js 3.11.174 © Mozilla — Apache License 2.0</li>
+        <li>전처리·읽기 순서 코드는 위 NDL 원본(파이썬)의 셈을 이 사이트의 자바스크립트로 옮긴 것입니다. 모델 파일은 NDL 원본 저장소에서 바로 받습니다.</li>
+      </ul>
+    </details>
+  </footer>
+</body>
+</html>
