@@ -71,7 +71,7 @@ _MODEL_FIELDS = (
 )
 _URL_FIELDS = ("lmstudio_url", "openai_compat_url")
 # 프로바이더 id 모양 — llm/credentials.py의 _PROVIDER_ID와 같다
-_PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}Z")
 
 # 추론 강도로 받는 값 — llm.providers.openai_oauth_provider.OpenAiOAuthProvider.EFFORTS와 같다.
 # 다른 글이 들어가면 프로바이더가 무시하고 medium으로 돌므로, 저장할 때 막아 화면과 실제를 맞춘다.
