@@ -799,6 +799,35 @@ console.log(JSON.stringify({
     assert out["maxBig"] == 4096
 
 
+def test_llm_browser_access_and_gemini_key_header(tmp_path):
+    """넷 다 브라우저 직접 호출 확인(2026-11-29 사전 요청 실측) — 회색으로 막힌 연결이 없다.
+
+    Gemini 키는 주소(?key=)가 아니라 x-goog-api-key 머리로만 간다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const prov = { id: "gemini", display_name: "Gemini", api_base: "https://g.test/v1beta" };
+const read = L.buildRequest(prov, { key: "SECRETKEY", model: "m", system: "S", user: "U" });
+const models = L.buildModelsRequest(prov, "SECRETKEY");
+console.log(JSON.stringify({
+  access: Object.fromEntries(Object.entries(L.BROWSER_ACCESS).map(([k, v]) => [k, v.status])),
+  sources: Object.values(L.BROWSER_ACCESS).map((v) => v.source),
+  urls: [read.url, models.url],
+  headers: [read.init.headers["x-goog-api-key"], models.init.headers["x-goog-api-key"]],
+}));
+""",
+    )
+    assert out["access"] == {
+        "anthropic": "confirmed",
+        "openai": "confirmed",
+        "gemini": "confirmed",
+        "openrouter": "confirmed",
+    }
+    assert all("2026-11-29" in s for s in out["sources"])
+    assert all("SECRETKEY" not in u and "key=" not in u for u in out["urls"])
+    assert out["headers"] == ["SECRETKEY", "SECRETKEY"]
+
+
 def test_llm_read_image_and_errors(tmp_path):
     """판독: 이미지 조각이 실리고 줄이 나온다.
 

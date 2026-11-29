@@ -13,30 +13,40 @@
 
 // ── 브라우저에서 바로 부를 수 있는가 ─────────────────────────────────
 //
-// 공식 문서로 확인한 것만 "confirmed"로 둔다. 문서가 밝히지 않으면 "unverified" — 고를 수는 있고,
-// 막히면 CORS 안내가 뜬다. 문서가 금지하면 "blocked"(목록에 회색, 고를 수 없음).
-// 2026-11-29 조사: Anthropic만 문서에 있다. 나머지 셋은 공식 문서에 명시가 없다.
+// "confirmed" = 브라우저 직접 호출이 통과함을 확인했다. "unverified" = 확인하지 않았다(고를 수는 있고,
+// 막히면 CORS 안내가 뜬다). "blocked" = 막힌다(목록에 회색, 고를 수 없음).
+//
+// 2026-11-29 실측(키 없이 OPTIONS 사전 요청만, Origin https://example.netlify.app):
+//   openai     POST /v1/chat/completions → 200, ACAO=요청 출처, 허용 머리 authorization·content-type
+//              GET  /v1/models           → 200, ACAO=*
+//   gemini     POST …:generateContent    → 200, ACAO=요청 출처, 허용 머리 content-type·x-goog-api-key
+//   openrouter POST /chat/completions    → 204, ACAO=*
+//   anthropic  POST /v1/messages         → 200, ACAO=*(허용 머리에 anthropic-dangerous-direct-browser-access 포함)
+// 사전 요청 통과는 본 요청의 성공을 보장하지 않는다(키·한도·모델 이름·회사 쪽 정책) — 처음 부를 때의
+// 오류 안내(describeError)는 그대로 둔다. Gemini 키는 주소 쿼리(?key=)가 아니라 x-goog-api-key 머리로
+// 보낸다 — 키가 주소·방문 기록·서버 기록에 남지 않게.
+const PREFLIGHT_SOURCE = "사전 요청(OPTIONS) 실측 2026-11-29";
 export const BROWSER_ACCESS = {
   anthropic: {
     status: "confirmed",
-    note: "브라우저에서 바로 부르는 방법을 공식 문서가 밝힙니다(요청 머리 anthropic-dangerous-direct-browser-access).",
-    // 근거: platform.claude.com/docs/en/manage-claude/authentication
-    source: "Anthropic 공식 문서 「Authentication」",
+    note: "브라우저에서 바로 부를 수 있습니다(요청 머리 anthropic-dangerous-direct-browser-access — 공식 문서에 있는 방법).",
+    // 근거: platform.claude.com/docs/en/manage-claude/authentication + 위 실측
+    source: `Anthropic 공식 문서 「Authentication」 · ${PREFLIGHT_SOURCE}`,
   },
   openai: {
-    status: "unverified",
-    note: "브라우저에서 바로 부르는 것을 공식 문서가 밝히지 않습니다. 막히면 안내가 뜹니다.",
-    source: null,
+    status: "confirmed",
+    note: "브라우저에서 바로 부를 수 있습니다.",
+    source: PREFLIGHT_SOURCE,
   },
   gemini: {
-    status: "unverified",
-    note: "브라우저에서 바로 부르는 것을 공식 문서가 밝히지 않습니다. 막히면 안내가 뜹니다. Google은 제한을 걸지 않은 키를 거부할 수 있습니다 — 키에 「API 제한」을 걸어 주세요.",
-    source: null,
+    status: "confirmed",
+    note: "브라우저에서 바로 부를 수 있습니다. Google은 제한을 걸지 않은 키를 거부할 수 있습니다 — 키에 「API 제한」을 걸어 주세요.",
+    source: PREFLIGHT_SOURCE,
   },
   openrouter: {
-    status: "unverified",
-    note: "브라우저에서 바로 부르는 것을 공식 문서가 밝히지 않습니다. 막히면 안내가 뜹니다. 모델은 vendor/model 꼴로 적습니다.",
-    source: null,
+    status: "confirmed",
+    note: "브라우저에서 바로 부를 수 있습니다. 모델은 vendor/model 꼴로 적습니다.",
+    source: PREFLIGHT_SOURCE,
   },
 };
 
