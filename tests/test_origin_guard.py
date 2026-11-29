@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from app import request_guard as rg
 from app.server import app
+from tests.route_list import api_routes, iter_routes, original_route
 
 STATIC_JS = Path(__file__).resolve().parent.parent / "src" / "app" / "static"
 H = "127.0.0.1:8000"
@@ -182,7 +183,7 @@ GET_ROUTES_THAT_WRITE = {
 
 
 def test_get_routes_that_write_table_matches_app():
-    gets = {r.path for r in app.routes if "GET" in getattr(r, "methods", set())}
+    gets = {r.path for r in api_routes(app) if "GET" in (getattr(r, "methods", None) or set())}
     for p in GET_ROUTES_THAT_WRITE:
         assert p in gets, p
 
@@ -197,8 +198,8 @@ def test_get_routes_that_write_are_listed():
         r"\.unlink\(|shutil\.|repair_\w+\(|migrate_\w+\(|\.commit\("
     )
     found = set()
-    for r in app.routes:
-        if "GET" in getattr(r, "methods", set()) and r.path.startswith("/api/"):
+    for r in api_routes(app):
+        if "GET" in (getattr(r, "methods", None) or set()):
             if pat.search(inspect.getsource(r.endpoint)):
                 found.add(r.path)
     assert found <= set(GET_ROUTES_THAT_WRITE), (
@@ -373,8 +374,8 @@ def test_get_routes_that_write_match_table_dynamically(
     monkeypatch.setattr(subprocess.Popen, "__init__", guarded_init)
 
     gets = [
-        r for r in app.routes
-        if "GET" in getattr(r, "methods", set()) and r.path.startswith("/api/")
+        r for r in api_routes(app)
+        if "GET" in (getattr(r, "methods", None) or set())
         and getattr(r, "dependant", None) is not None
     ]
     assert len(gets) > 80, len(gets)
@@ -463,7 +464,11 @@ def test_no_websocket_routes():
     Origin 검사를 그 라우트에 따로 붙여야 한다. 그때 이 시험이 깨져 알려 준다."""
     from starlette.routing import WebSocketRoute
 
-    ws = [r.path for r in app.routes if isinstance(r, WebSocketRoute)]
+    # 포함한 라우터 속까지 훑는다(tests/route_list.py) — app.routes만 보면 FastAPI 0.137+에서
+    # 라우터 안의 WebSocket 라우트가 안 보여 이 시험이 언제나 통과한다.
+    api_routes(app)  # 훑기가 비면 여기서 실패한다
+    routes = list(iter_routes(app))
+    ws = [r.path for r in routes if isinstance(original_route(r), WebSocketRoute)]
     assert ws == [], (
         f"WebSocket 라우트 {ws} — request_guard.origin_problem을 붙이고 이 시험을 고칠 것"
     )

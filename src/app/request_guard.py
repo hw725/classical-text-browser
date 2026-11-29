@@ -201,10 +201,16 @@ def has_body(headers: Mapping[str, str]) -> bool:
 def content_type_problem(method: str, path: str, headers: Mapping[str, str]) -> Optional[str]:
     """`/api/` 아래 상태를 바꾸는 요청에 본문이 있는데 Content-Type이 없으면 415 사유.
 
-    왜: FastAPI는 Content-Type이 없는 본문을 JSON으로 푼다. 브라우저의 `no-cors` 요청은
-    Content-Type을 고를 수 없지만 **빼는 것**은 된다(Blob 본문) — 그 길 하나로 JSON 라우트 전부가
-    다른 출처에서 실행됐다. 이 앱의 화면은 JSON에 언제나 Content-Type을 붙이고, 파일 올리기는
+    왜: FastAPI 0.129까지는 Content-Type이 없는 본문을 JSON으로 풀었다. 브라우저의 `no-cors`
+    요청은 Content-Type을 고를 수 없지만 **빼는 것**은 된다(Blob 본문) — 그 길 하나로 JSON 라우트
+    전부가 다른 출처에서 실행됐다. 이 앱의 화면은 JSON에 언제나 Content-Type을 붙이고, 파일 올리기는
     FormData라 브라우저가 multipart 머리를 붙인다(src/app/static/js 전수 확인, 2026-11-29).
+
+    FastAPI 0.132부터는 스스로 막는다(`strict_content_type` 기본 켬 — 무타입 본문을 JSON으로 풀지
+    않아 본문 모델 라우트는 422). 그래도 이 검사는 남긴다: 그 검사는 **FastAPI가 본문을 푸는
+    라우트**에만 걸리고, 본문을 직접 읽어 `json.loads`하는 라우트(`version.py`의 해석 가져오기)는
+    여전히 무타입 본문을 받는다. 여기서 막으면 라우트 모양과 무관하게 한 곳에서 415로 끝난다
+    (2026-11-29 웹 서버 묶음을 올리며 확인).
     """
     if method.upper() not in UNSAFE_METHODS or not path.startswith("/api/"):
         return None
