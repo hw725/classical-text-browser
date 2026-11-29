@@ -27,6 +27,7 @@ import {
   readImage,
   setKey,
   setModel,
+  translateText,
   webProviders,
 } from "./llm.js";
 import {
@@ -37,6 +38,7 @@ import {
   joinAll,
   makeZip,
   naturalCompare,
+  pageBody,
   pageLabel,
   parseRange,
   pastedImages,
@@ -144,8 +146,9 @@ const state = {
   fit: true,
   runId: 0,
   pasteNo: 1,
-  llm: { providers: null, prompt: null, providerId: "", direction: "horizontal_ltr", language: "mixed" },
-  llmPending: null, // 설정을 마치면 읽을 쪽들
+  llm: { providers: null, prompt: null, trPrompt: null, providerId: "", direction: "horizontal_ltr", language: "mixed" },
+  llmPending: null, // 설정을 마치면 할 일: { mode: "read" | "translate", items }
+  textTab: "read", // 글 칸: "read"(읽은 글) | "tr"(번역)
 };
 
 let nextId = 1;
@@ -363,15 +366,20 @@ function startEngine() {
 // ── 설정(톱니): LLM 연결 ─────────────────────────────────────────
 
 async function loadLlmData() {
-  if (state.llm.providers && state.llm.prompt) return;
+  if (state.llm.providers && state.llm.prompt && state.llm.trPrompt) return;
   const get = async (p) => {
     const r = await fetch(new URL(p, import.meta.url));
     if (!r.ok) throw new Error(`${p}: ${r.status}`);
     return r.json();
   };
-  const [prov, prompt] = await Promise.all([get("../data/llm-providers.json"), get("../data/ocr-prompt.json")]);
+  const [prov, prompt, trPrompt] = await Promise.all([
+    get("../data/llm-providers.json"),
+    get("../data/ocr-prompt.json"),
+    get("../data/translation-prompt.json"),
+  ]);
   state.llm.providers = webProviders(prov);
   state.llm.prompt = prompt;
+  state.llm.trPrompt = trPrompt;
   const usable = state.llm.providers.filter((p) => p.access.status !== "blocked");
   const pref = prefGet(PROVIDER_PREF);
   if (!usable.some((p) => p.id === state.llm.providerId)) {
@@ -428,14 +436,15 @@ function closeSettings() {
   if (state.kind && state.kind.llm) renderLlmLine();
 }
 
-/** 설정 판의 「고른 N쪽 읽기」 — 처음 LLM 단추를 눌러 판이 열렸을 때만. */
+/** 설정 판의 「고른 N쪽 읽기·번역하기」 — 키 없이 LLM·번역 단추를 눌러 판이 열렸을 때만. */
 function syncSheetRun() {
   const box = $("sheet-acts");
-  const items = state.llmPending;
-  box.hidden = !(items && items.length);
-  if (!items) return;
+  const p = state.llmPending;
+  box.hidden = !(p && p.items.length);
+  if (!p) return;
   const btn = $("sheet-run");
-  btn.textContent = items.length === 1 ? "이 쪽을 LLM으로 읽기" : `고른 ${items.length}쪽을 LLM으로 읽기`;
+  const what = p.items.length === 1 ? "이 쪽을" : `고른 ${p.items.length}쪽을`;
+  btn.textContent = p.mode === "translate" ? `${what} 한국어로 번역` : `${what} LLM으로 읽기`;
   btn.disabled = !llmReady() || state.running;
   btn.title = llmReady() ? "" : "위에서 키를 저장하면 누를 수 있습니다";
 }
@@ -582,7 +591,7 @@ function renderLlmStep() {
     sel("llm-language", "언어", prompt.languages, state.llm.language, (v) => (state.llm.language = v)),
     h("p", {
       class: "hint",
-      text: "공용 PC라면 다 쓴 뒤 「지우기」로 키를 지워 주세요. 판독 지시문은 로컬 앱(고전서지 통합 브라우저)의 이미지 판독 지시문과 같습니다.",
+      text: "공용 PC라면 다 쓴 뒤 「지우기」로 키를 지워 주세요. 판독·번역 지시문은 로컬 앱(고전서지 통합 브라우저)의 것과 같습니다. 번역도 이 연결·키·모델로 합니다(서사 방향·언어는 판독에만 씁니다).",
     }),
   );
 }
@@ -721,6 +730,7 @@ function setStartStatus(text, isError = false) {
 function setRunStatus(text, isError = false) {
   const s = $("run-status");
   s.textContent = text;
+  s.title = text; // 넓은 화면에서는 두 줄까지만 보이므로 전체를 마우스로 볼 수 있게
   s.classList.toggle("error", isError);
 }
 
@@ -1147,6 +1157,7 @@ async function runPending(only = null, reader = null) {
   state.durations = [];
   const total = todo.length;
   let n = 0;
+  let failedKeep = 0; // 다시 읽기에 실패해 앞 결과를 둔 쪽 수
   const bar = $("run-progress");
   bar.max = total;
   bar.value = 0;
@@ -1176,6 +1187,8 @@ async function runPending(only = null, reader = null) {
       },
       onDone: (it, r, ms) => {
         applyResult(it, r);
+        it.prev = null;
+        it.lastError = "";
         state.durations.push(ms);
         n++;
         bar.value = n;
@@ -1185,8 +1198,16 @@ async function runPending(only = null, reader = null) {
         setRunStatus(progressText());
       },
       onFail: (it, e) => {
-        it.status = "failed";
-        it.error = e && e.message ? e.message : String(e);
+        const msg = e && e.message ? e.message : String(e);
+        if (it.prev) {
+          // 다시 읽기 실패 — 앞 결과를 그대로 두고 사정만 적는다
+          Object.assign(it, it.prev, { status: "done", error: "", lastError: msg });
+          it.prev = null;
+          failedKeep++;
+        } else {
+          it.status = "failed";
+          it.error = msg;
+        }
         n++;
         bar.value = n;
         persistOne(it);
@@ -1208,10 +1229,16 @@ async function runPending(only = null, reader = null) {
   syncToolbar();
   const failed = state.queue.filter((q) => q.status === "failed").length;
   const left = state.queue.filter((q) => q.status === "pending").length;
-  const parts = [`${res.done}쪽을 읽었습니다.`];
+  const parts = [];
+  // 다시 읽기만 실패한 때 「0쪽을 읽었습니다」는 군말이다
+  if (res.done || !failedKeep) parts.push(`${res.done}쪽을 읽었습니다.`);
   if (failed) parts.push(`읽지 못한 쪽 ${failed}개 — 목록에서 「다시」를 누르세요.`);
+  if (failedKeep) {
+    const why = todo.find((q) => q.lastError)?.lastError || "";
+    parts.push(`${failedKeep}쪽은 다시 읽지 못해 앞 결과를 그대로 두었습니다. ${why}`);
+  }
   if (res.stopped) parts.push(`멈췄습니다. 남은 ${left}쪽은 「이어 읽기」로 계속합니다.`);
-  setRunStatus(parts.join(" "), failed > 0 && res.done === 0);
+  setRunStatus(parts.join(" "), (failed > 0 || failedKeep > 0) && res.done === 0);
 }
 
 // ── (나) 쪽 목록 ─────────────────────────────────────────────────
@@ -1331,6 +1358,9 @@ function syncToolbar() {
   const targets = scopeItems().filter((q) => q.file);
   $("btn-llm").disabled = state.running || !targets.length;
   $("btn-llm").title = targets.length ? "" : "원본 파일이 있는 쪽만 다시 읽을 수 있습니다(새로 고친 뒤에는 같은 파일을 다시 올리세요)";
+  const trs = translatable(scopeItems());
+  $("btn-translate").disabled = state.running || !trs.length;
+  $("btn-translate").title = trs.length ? "한국어로 번역합니다(LLM 연결·내 키)" : "다 읽은 쪽만 번역할 수 있습니다";
   syncSheetRun();
 }
 
@@ -1375,12 +1405,8 @@ async function selectItem(id, scrollIntoView) {
   const ta = $("result-text");
   if (document.activeElement !== ta || changed) ta.value = it.text || "";
   ta.disabled = it.status !== "done";
-  $("result-hint").textContent =
-    it.source === "llm"
-      ? "LLM 판독은 줄 위치를 알려 주지 않아 상자가 없습니다. [?]는 모델이 확신하지 못한 글자, □는 읽지 못한 자리입니다."
-      : it.file
-        ? "줄을 누르면 가운데 그 줄의 상자가 보입니다. 고친 글이 내보내기에 들어갑니다."
-        : "고친 글이 내보내기에 들어갑니다.";
+  showTranslation(it);
+  syncTextHint(it);
   if (!changed && state.pageImage) {
     drawPage();
     return;
@@ -1573,9 +1599,21 @@ function exportItems() {
   return exportScope === "picked" && state.picked.size ? state.queue.filter((q) => state.picked.has(q.id)) : state.queue;
 }
 
+function exportOpts() {
+  return { translation: !$("ex-tr-row").hidden && $("ex-tr").checked };
+}
+
 function syncExportMenu() {
   const done = state.queue.some((q) => q.status === "done");
   $("btn-export").disabled = !done;
+  // 번역이 하나라도 있으면 「번역도 넣기」를 보인다(처음 보일 때는 켜 둔다 — 번역했으면 넣고 싶은 쪽이 흔하다)
+  const anyTr = state.queue.some((q) => q.translation);
+  const row = $("ex-tr-row");
+  if (anyTr && row.hidden && !row.dataset.seen) {
+    $("ex-tr").checked = true;
+    row.dataset.seen = "1";
+  }
+  row.hidden = !anyTr;
   const box = $("ex-scope");
   box.replaceChildren();
   if (!state.picked.size) {
@@ -1633,14 +1671,15 @@ function bundleBase(items) {
 
 function saveAllText() {
   const items = exportItems();
-  download(`${bundleBase(items)}.txt`, new Blob([joinAll(items)], { type: "text/plain;charset=utf-8" }));
+  download(`${bundleBase(items)}.txt`, new Blob([joinAll(items, exportOpts())], { type: "text/plain;charset=utf-8" }));
 }
 
 function saveZip() {
   const items = exportItems();
   const done = items.filter((q) => q.status === "done");
   const names = txtNames(done);
-  const zip = makeZip(done.map((q, i) => ({ name: names[i], text: q.text })));
+  const opts = exportOpts();
+  const zip = makeZip(done.map((q, i) => ({ name: names[i], text: pageBody(q, opts) })));
   download(`${bundleBase(items)}.zip`, new Blob([zip], { type: "application/zip" }));
 }
 
@@ -1697,7 +1736,7 @@ async function llmButton() {
   applyKindDefaults();
   if (!llmReady()) {
     // 처음에는 그 자리에서 설정을 연다 — 키를 넣고 「고른 N쪽 읽기」
-    openSettings(targets);
+    openSettings({ mode: "read", items: targets });
     return;
   }
   const p = currentProvider();
@@ -1708,11 +1747,175 @@ async function llmButton() {
 
 function runLlm(targets) {
   for (const q of targets) {
+    // 다시 읽기가 실패해도(키·한도·CORS) 앞서 읽은 결과를 잃지 않게 쥐고 있는다 — 실패하면 되돌린다
+    q.prev = q.status === "done" ? { text: q.text, lines: q.lines, source: q.source, meta: q.meta } : null;
+    q.lastError = "";
     q.status = "pending";
     q.error = "";
   }
   renderList();
   runPending(targets, "llm");
+}
+
+// ── 번역(LLM, 같은 연결·같은 키) ─────────────────────────────────
+
+/** 번역할 수 있는 쪽 — 다 읽었고 글이 있는 쪽. 원본 이미지는 필요 없다(글만 보낸다). */
+function translatable(items) {
+  return items.filter((q) => q.status === "done" && q.text.trim());
+}
+
+async function translateButton() {
+  const targets = translatable(scopeItems());
+  if (!targets.length || state.running) return;
+  try {
+    await loadLlmData();
+  } catch {
+    setRunStatus("연결 목록을 읽지 못했습니다. 페이지를 새로 고쳐 주세요.", true);
+    return;
+  }
+  if (!llmReady()) {
+    openSettings({ mode: "translate", items: targets });
+    return;
+  }
+  const p = currentProvider();
+  const what = targets.length === 1 ? "이 쪽을" : `고른 ${targets.length}쪽을`;
+  const had = targets.filter((q) => q.translation).length;
+  const over = had ? ` 이미 번역한 ${had}쪽은 새 번역으로 바뀝니다.` : "";
+  if (!window.confirm(`${what} ${p.display_name}(${llmModel(p)})로 한국어로 번역합니다. 쪽마다 그 회사 요금이 듭니다.${over}`)) return;
+  runTranslate(targets);
+}
+
+/** 고른 쪽을 차례로 번역한다. 읽기와 같은 진행 띠·멈추기를 쓴다. 실패한 쪽은 그 쪽에 사정을 적고 다음으로 간다. */
+async function runTranslate(targets) {
+  if (state.running) return;
+  const p = currentProvider();
+  const model = llmModel(p);
+  setModel(p.id, model);
+  const todo = targets.map((q) => ({ q, done: false }));
+  state.running = true;
+  state.stopReq = false;
+  const bar = $("run-progress");
+  bar.max = todo.length;
+  bar.value = 0;
+  $("prog").hidden = false;
+  $("btn-stop").disabled = false;
+  syncToolbar();
+  renderList();
+  let n = 0;
+  let fails = 0;
+  const say = (extra = "") => setRunStatus(`번역 ${n} / ${todo.length}쪽${extra ? ` · ${extra}` : ""}`);
+  say();
+  const res = await runQueue(
+    todo,
+    (t) =>
+      translateText(p, { key: getKey(p.id), model, prompt: state.llm.trPrompt, text: t.q.text }),
+    {
+      skip: (t) => t.done,
+      shouldStop: () => state.stopReq,
+      onStart: (t) => say(`${pageLabel(t.q)} 번역 중`),
+      onDone: (t, r) => {
+        t.done = true;
+        const it = t.q;
+        it.translation = r.translation;
+        it.trSource = it.text;
+        const notes = [];
+        if (r.truncated || r.status === "recovered") notes.push("답이 길이 한도에서 잘렸습니다 — 끝부분이 빠졌을 수 있습니다");
+        if (r.status === "plain") notes.push("모델이 약속한 형식(JSON)으로 답하지 않아 받은 글을 그대로 옮겼습니다");
+        if (r.status === "empty") notes.push("모델이 빈 번역을 돌려주었습니다");
+        if (r.notes) notes.push(`모델 메모: ${r.notes}`);
+        it.trMeta = `${p.display_name} · ${model} · ${(r.ms / 1000).toFixed(1)}초${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
+        n++;
+        bar.value = n;
+        persistOne(it);
+        if (state.sel === it.id) showTranslation(it);
+        say();
+      },
+      onFail: (t, e) => {
+        t.done = true;
+        fails++;
+        n++;
+        bar.value = n;
+        t.q.trMeta = `번역하지 못함: ${e && e.message ? e.message : String(e)}`;
+        if (state.sel === t.q.id) showTranslation(t.q);
+      },
+    },
+  );
+  state.running = false;
+  $("prog").hidden = true;
+  renderList();
+  syncToolbar();
+  const parts = [`${res.done}쪽을 번역했습니다.`];
+  if (fails) parts.push(`번역하지 못한 쪽 ${fails}개 — 그 쪽의 「번역」 칸에 사정을 적었습니다.`);
+  if (res.stopped) parts.push("멈췄습니다.");
+  setRunStatus(parts.join(" "), fails > 0 && res.done === 0);
+  if (state.sel && targets.some((q) => q.id === state.sel)) setTextTab("tr");
+}
+
+/** 번역 칸을 채운다. 원문이 번역한 뒤 바뀌었으면 알린다(낡은 번역). */
+function showTranslation(it) {
+  $("tr-source").value = it.text || "";
+  const tr = $("tr-text");
+  if (document.activeElement !== tr) tr.value = it.translation || "";
+  tr.disabled = it.status !== "done";
+  tr.placeholder = it.status === "done" ? "아직 번역하지 않았습니다 — 위 「번역」 단추를 누르세요." : "";
+  if (state.textTab === "tr") syncTextHint(it);
+}
+
+/** 글 칸 아래 안내 한 줄 — 보고 있는 탭에 맞춘다. */
+function syncTextHint(it) {
+  const hint = $("result-hint");
+  if (state.textTab === "tr") {
+    const stale = it.translation && it.trSource && it.trSource !== it.text;
+    hint.textContent = stale
+      ? "번역한 뒤 원문이 바뀌었습니다 — 번역이 지금 원문과 맞지 않을 수 있습니다. 다시 번역하려면 「번역」을 누르세요."
+      : it.trMeta || "같은 LLM 연결로 한국어로 옮깁니다. 지시문은 로컬 앱의 번역 지시문과 같습니다. 고친 번역이 내보내기에 들어갑니다.";
+    hint.classList.toggle("error", !!stale || /^번역하지 못함/.test(it.trMeta || ""));
+    return;
+  }
+  // 읽지 못했거나, LLM으로 다시 읽지 못해 앞 결과를 둔 쪽은 그 사정을 먼저 보인다(한 줄 meta는 잘리므로)
+  const err = it.status === "failed" ? `읽지 못함: ${it.error}` : it.lastError ? `LLM으로 다시 읽지 못해 앞 결과를 그대로 둡니다: ${it.lastError}` : "";
+  hint.classList.toggle("error", !!err);
+  if (err) {
+    hint.textContent = err;
+    return;
+  }
+  hint.textContent =
+    it.source === "llm"
+      ? "LLM 판독은 줄 위치를 알려 주지 않아 상자가 없습니다. [?]는 모델이 확신하지 못한 글자, □는 읽지 못한 자리입니다."
+      : it.file
+        ? "줄을 누르면 가운데 그 줄의 상자가 보입니다. 고친 글이 내보내기에 들어갑니다."
+        : "고친 글이 내보내기에 들어갑니다.";
+}
+
+function setTextTab(tab) {
+  state.textTab = tab;
+  for (const [id, pane, on] of [
+    ["tab-read", "pane-read", tab === "read"],
+    ["tab-tr", "pane-tr", tab === "tr"],
+  ]) {
+    $(id).classList.toggle("on", on);
+    $(id).setAttribute("aria-selected", on ? "true" : "false");
+    $(pane).hidden = !on;
+  }
+  $("btn-copy").textContent = tab === "tr" ? "번역 복사" : "이 쪽 복사";
+  const it = selectedItem();
+  if (it) {
+    if (tab === "tr") showTranslation(it);
+    syncTextHint(it);
+  }
+}
+
+let trTimer = 0;
+function onTrEdit() {
+  const it = selectedItem();
+  if (!it || it.status !== "done") return;
+  it.translation = $("tr-text").value;
+  if (!it.trSource) it.trSource = it.text; // 손으로 처음 적은 번역도 지금 원문을 옮긴 것으로 본다
+  clearTimeout(trTimer);
+  trTimer = setTimeout(() => {
+    persistOne(it);
+    syncExportMenu();
+  }, 400);
 }
 
 // ── 붙여넣기 ─────────────────────────────────────────────────────
@@ -1853,7 +2056,7 @@ function wire() {
     toggleMenu(false);
     saveZip();
   });
-  $("ex-copy").addEventListener("click", () => copyToClipboard(joinAll(exportItems()), $("ex-copy"), "전체 복사"));
+  $("ex-copy").addEventListener("click", () => copyToClipboard(joinAll(exportItems(), exportOpts()), $("ex-copy"), "전체 복사"));
   document.addEventListener("click", (e) => {
     if (!$("export-menu").hidden && !e.target.closest(".menu-wrap")) toggleMenu(false);
   });
@@ -1871,11 +2074,16 @@ function wire() {
   $("btn-settings").addEventListener("click", () => ($("settings").hidden ? openSettings() : closeSettings()));
   $("settings-close").addEventListener("click", closeSettings);
   $("sheet-run").addEventListener("click", () => {
-    const items = state.llmPending;
-    if (!items || !llmReady()) return;
+    const p = state.llmPending;
+    if (!p || !llmReady()) return;
     closeSettings();
-    runLlm(items);
+    if (p.mode === "translate") runTranslate(p.items);
+    else runLlm(p.items);
   });
+  $("btn-translate").addEventListener("click", translateButton);
+  $("tab-read").addEventListener("click", () => setTextTab("read"));
+  $("tab-tr").addEventListener("click", () => setTextTab("tr"));
+  $("tr-text").addEventListener("input", onTrEdit);
   $("llm-body").addEventListener("change", (e) => {
     if (e.target.id === "llm-direction" || e.target.id === "llm-language") state.llmTouched = true;
   });
@@ -1891,7 +2099,10 @@ function wire() {
   ta.addEventListener("keyup", follow);
   ta.addEventListener("input", onEdit);
   $("page-canvas").addEventListener("click", onCanvasClick);
-  $("btn-copy").addEventListener("click", () => copyToClipboard($("result-text").value, $("btn-copy"), "이 쪽 복사"));
+  $("btn-copy").addEventListener("click", () => {
+    const tr = state.textTab === "tr";
+    copyToClipboard($(tr ? "tr-text" : "result-text").value, $("btn-copy"), tr ? "번역 복사" : "이 쪽 복사");
+  });
 
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawPage);
   // 이미지 칸 크기가 바뀌면(창 크기·탭 바꾸기) 맞춤 크기를 다시 셈한다

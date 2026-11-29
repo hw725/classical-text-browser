@@ -72,6 +72,7 @@
       <span class="grow"></span>
       <span class="scope hide-m" id="scope-label"></span>
       <button type="button" id="btn-llm">LLM으로 다시 읽기</button>
+      <button type="button" id="btn-translate">번역</button>
       <button type="button" class="ghost" id="btn-add" aria-label="쪽 더하기">+ 쪽<span class="hide-m"> 더하기</span></button>
       <div class="menu-wrap">
         <button type="button" class="primary" id="btn-export" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu">내보내기 ▾</button>
@@ -80,6 +81,7 @@
           <button type="button" role="menuitem" class="mi" id="ex-zip">쪽마다 .txt (zip)</button>
           <button type="button" role="menuitem" class="mi" id="ex-copy">전체 복사</button>
           <div class="menu-opt" id="ex-scope"></div>
+          <label class="menu-opt menu-check" id="ex-tr-row" hidden><input type="checkbox" id="ex-tr"> 번역도 넣기(원문 뒤 「--- 번역 ---」 아래)</label>
         </div>
       </div>
     </div>
@@ -118,12 +120,24 @@
       </section>
 
       <section class="col text" aria-label="글">
-        <div class="tabs" role="tablist">
-          <span class="tab on" role="tab" aria-selected="true">읽은 글</span>
+        <div class="tabs" role="tablist" aria-label="글 보기">
+          <button type="button" class="tab on" role="tab" id="tab-read" aria-selected="true" aria-controls="pane-read">읽은 글</button>
+          <button type="button" class="tab" role="tab" id="tab-tr" aria-selected="false" aria-controls="pane-tr">번역</button>
         </div>
-        <div class="pane">
+        <div class="pane" id="pane-read" role="tabpanel" aria-labelledby="tab-read">
           <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
           <textarea id="result-text" spellcheck="false"></textarea>
+        </div>
+        <!-- 번역: 원문과 번역을 나란히. 원문은 「읽은 글」에서 고친다 -->
+        <div class="pane pair" id="pane-tr" role="tabpanel" aria-labelledby="tab-tr" hidden>
+          <div class="pair-col">
+            <label class="pair-label" for="tr-source">원문</label>
+            <textarea id="tr-source" readonly spellcheck="false"></textarea>
+          </div>
+          <div class="pair-col">
+            <label class="pair-label" for="tr-text">번역(고칠 수 있습니다)</label>
+            <textarea id="tr-text" spellcheck="false"></textarea>
+          </div>
         </div>
         <div class="pane-foot">
           <span class="hint" id="result-hint"></span>

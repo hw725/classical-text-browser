@@ -72,10 +72,11 @@ const MAX_TOKENS = 8192;
 
 /**
  * 회사마다 다른 요청 모양을 만든다. 네트워크는 건드리지 않는다.
- * 입력: provider(정의), { key, model, system, user, image: { mime, base64 } }
+ * 입력: provider(정의), { key, model, system, user, image: { mime, base64 } | 없음(글만 — 번역), maxTokens }
  * 출력: { url, init } — fetch(url, init)로 보낸다.
  */
-export function buildRequest(provider, { key, model, system, user, image }) {
+export function buildRequest(provider, { key, model, system, user, image = null, maxTokens = MAX_TOKENS }) {
+  const limit = maxTokens; // 아래 네 회사 모양이 같은 답 길이 상한을 쓴다
   const base = provider.api_base.replace(/\/+$/, "");
   const json = (headers, body) => ({
     method: "POST",
@@ -85,7 +86,6 @@ export function buildRequest(provider, { key, model, system, user, image }) {
     credentials: "omit",
     referrerPolicy: "no-referrer",
   });
-  const dataUri = `data:${image.mime};base64,${image.base64}`;
   switch (provider.id) {
     case "anthropic":
       return {
@@ -99,13 +99,13 @@ export function buildRequest(provider, { key, model, system, user, image }) {
           },
           {
             model,
-            max_tokens: MAX_TOKENS,
+            max_tokens: limit,
             system,
             messages: [
               {
                 role: "user",
                 content: [
-                  { type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } },
+                  ...(image ? [{ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } }] : []),
                   { type: "text", text: user },
                 ],
               },
@@ -120,8 +120,13 @@ export function buildRequest(provider, { key, model, system, user, image }) {
           { "x-goog-api-key": key },
           {
             systemInstruction: { parts: [{ text: system }] },
-            contents: [{ role: "user", parts: [{ inline_data: { mime_type: image.mime, data: image.base64 } }, { text: user }] }],
-            generationConfig: { maxOutputTokens: MAX_TOKENS, responseMimeType: "application/json" },
+            contents: [
+              {
+                role: "user",
+                parts: [...(image ? [{ inline_data: { mime_type: image.mime, data: image.base64 } }] : []), { text: user }],
+              },
+            ],
+            generationConfig: { maxOutputTokens: limit, responseMimeType: "application/json" },
           },
         ),
       };
@@ -133,20 +138,23 @@ export function buildRequest(provider, { key, model, system, user, image }) {
           { role: "system", content: system },
           {
             role: "user",
-            content: [
-              { type: "text", text: user },
-              { type: "image_url", image_url: { url: dataUri } },
-            ],
+            // 글만 보낼 때(번역)는 여러 조각 대신 문자열 하나 — 이미지를 못 받는 모델도 받는 가장 흔한 모양
+            content: image
+              ? [
+                  { type: "text", text: user },
+                  { type: "image_url", image_url: { url: `data:${image.mime};base64,${image.base64}` } },
+                ]
+              : user,
           },
         ],
       };
       // OpenAI 최신 모델은 max_tokens 대신 max_completion_tokens를 받는다(로컬 앱 openai_provider와 같다).
       // OpenRouter는 여러 회사 모델을 중계하므로 공통인 max_tokens를 쓰고 JSON 모드는 켜지 않는다.
       if (provider.id === "openai") {
-        body.max_completion_tokens = MAX_TOKENS;
+        body.max_completion_tokens = limit;
         body.response_format = { type: "json_object" };
       } else {
-        body.max_tokens = MAX_TOKENS;
+        body.max_tokens = limit;
       }
       return { url: `${base}/chat/completions`, init: json({ authorization: `Bearer ${key}` }, body) };
     }
@@ -310,8 +318,11 @@ export function fetchErrorMessage(err, provider, online) {
 
 // ── 부르기 ───────────────────────────────────────────────────────
 
-/** 판독 한 번. 출력: { lines, status, truncated, ms }. 실패하면 한국어 안내를 담은 Error를 던진다. */
-export async function readImage(provider, opts, { fetchImpl = globalThis.fetch, online, timeoutMs = 180_000 } = {}) {
+/**
+ * 회사에 한 번 보내고 답의 글을 꺼낸다(판독·번역이 같이 쓴다).
+ * 출력: { text, truncated, ms }. 실패하면 한국어 안내를 담은 Error를 던진다.
+ */
+async function callLlm(provider, opts, { fetchImpl = globalThis.fetch, online, timeoutMs = 180_000 } = {}) {
   const { url, init } = buildRequest(provider, opts);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -335,8 +346,82 @@ export async function readImage(provider, opts, { fetchImpl = globalThis.fetch, 
   if (!res.ok) throw new Error(httpErrorMessage(res.status, provider, apiErrorMessage(json)));
   if (!json) throw new Error(`${provider.display_name}의 답을 읽지 못했습니다(JSON이 아님). 다시 해 보세요.`);
   const { text, truncated } = responseText(provider.id, json);
-  const parsed = parseLines(text);
-  return { ...parsed, truncated, ms: Date.now() - t0 };
+  return { text, truncated, ms: Date.now() - t0 };
+}
+
+/** 판독 한 번. 출력: { lines, status, truncated, ms }. 실패하면 한국어 안내를 담은 Error를 던진다. */
+export async function readImage(provider, opts, env = {}) {
+  const { text, truncated, ms } = await callLlm(provider, opts, env);
+  return { ...parseLines(text), truncated, ms };
+}
+
+// ── 번역 ─────────────────────────────────────────────────────────
+//
+// 지시문은 로컬 앱의 번역 프롬프트(src/app/_state.py _LLM_PROMPTS["translation"], D-131)를 옮긴
+// `data/translation-prompt.json`이다(web-dev/export_prompts.py로 만든다 — 손으로 옮겨 적지 않는다).
+// 답 길이 상한도 로컬 앱의 셈(1400 + 글자 수×0.8, 1400~4096)을 그대로 쓴다.
+
+/** 번역 답 길이 상한. 글자 수는 코드포인트로 센다(확장 한자 한 글자 = 1). */
+export function translateMaxTokens(prompt, text) {
+  const m = prompt.max_tokens;
+  const n = [...String(text || "")].length;
+  return Math.max(m.min, Math.min(m.max, m.base + Math.floor(n * m.per_char)));
+}
+
+/**
+ * 번역 답 읽기. 순서: ```json 울타리 걷기 → JSON {"translation","notes"} → (잘린 답) "translation" 값의 앞부분 →
+ * 그냥 글(모델이 형식을 무시한 때).
+ * 출력: { translation, notes, status: "ok" | "recovered" | "plain" | "empty" }
+ */
+export function parseTranslation(raw) {
+  let s = String(raw || "").trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
+  if (fence) s = fence[1].trim();
+  const a = s.indexOf("{");
+  const b = s.lastIndexOf("}");
+  if (a >= 0 && b > a) {
+    try {
+      const obj = JSON.parse(s.slice(a, b + 1));
+      if (obj && typeof obj.translation === "string") {
+        const translation = obj.translation.trim();
+        const notes = typeof obj.notes === "string" ? obj.notes.trim() : "";
+        return { translation, notes, status: translation ? "ok" : "empty" };
+      }
+    } catch {
+      /* 아래에서 잘린 답을 건진다 */
+    }
+  }
+  const cut = s.match(/"translation"\s*:\s*"((?:[^"\\]|\\.)*)/);
+  if (cut) {
+    // 끝 따옴표가 없는 잘린 값 — 마지막의 반쪽 이스케이프(\)를 떼고 JSON 문자열로 푼다
+    let body = cut[1].replace(/\\$/, "");
+    try {
+      body = JSON.parse(`"${body}"`);
+    } catch {
+      /* 풀지 못하면 그대로 둔다 */
+    }
+    return { translation: body.trim(), notes: "", status: body.trim() ? "recovered" : "empty" };
+  }
+  return { translation: s, notes: "", status: s ? "plain" : "empty" };
+}
+
+/**
+ * 번역 한 번. 입력: provider, { key, model, prompt(translation-prompt.json), text }.
+ * 출력: { translation, notes, status, truncated, ms }. 실패하면 한국어 안내를 담은 Error.
+ */
+export async function translateText(provider, { key, model, prompt, text }, env = {}) {
+  const r = await callLlm(
+    provider,
+    {
+      key,
+      model,
+      system: prompt.system,
+      user: prompt.user.replace("{text}", text),
+      maxTokens: translateMaxTokens(prompt, text),
+    },
+    env,
+  );
+  return { ...parseTranslation(r.text), truncated: r.truncated, ms: r.ms };
 }
 
 /** 모델 목록. 실패하면 null(그때는 직접 적는다). */

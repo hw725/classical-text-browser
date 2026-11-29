@@ -51,6 +51,10 @@ function persistable(it) {
     source: it.source || "",
     meta: it.meta || "",
     error: it.error || "",
+    // 번역(LLM) — 원문을 다시 읽으면 낡을 수 있으므로 어느 원문을 옮긴 것인지(trSource)도 둔다
+    translation: it.translation || "",
+    trSource: it.trSource || "",
+    trMeta: it.trMeta || "",
   };
 }
 

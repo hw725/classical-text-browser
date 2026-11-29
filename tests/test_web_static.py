@@ -116,7 +116,8 @@ def test_fonts_full_glyph_woff2_with_licenses():
     assert _csp().get("font-src") == ["'self'"]
     # 결과 글은 여러 문자가 섞이므로 Spoqa부터
     assert re.search(r'--multi:\s*"Spoqa Han Sans Neo"', css)
-    assert re.search(r"#result-text\s*\{[^}]*font-family:\s*var\(--multi\)", css)
+    # 인식 글·번역 칸(원문·번역)은 다국어 글꼴 — 셋을 한 규칙으로 묶어 둔다
+    assert re.search(r"#result-text[^{]*\{[^}]*font-family:\s*var\(--multi\)", css)
 
 
 def test_no_external_scripts_or_cdn():
@@ -696,3 +697,178 @@ console.log(JSON.stringify([B.bulkNote(100, 3000), B.bulkNote(123, 3000), B.bulk
     assert out[0] == ""
     assert out[1].startswith("예상 약 6분(") and out[1].endswith("로컬 앱(GPU)이 빠릅니다.")
     assert out[2].startswith("처음 3쪽을 읽으면") and "로컬 앱(GPU)" in out[2]
+
+
+# ── LLM 지시문 — 로컬 앱 원본과 같은가(같은 모델이면 같은 지시를 받는다) ──
+
+
+def test_ocr_prompt_matches_local_app(tmp_path):
+    """data/ocr-prompt.json과 웹 판이 조립한 사용자 프롬프트가 src/ocr/ocr_prompt.py와 같다."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from ocr import ocr_prompt
+
+    doc = json.loads((WEB / "data" / "ocr-prompt.json").read_text(encoding="utf-8"))
+    assert doc["system"] == ocr_prompt.build_system_prompt()
+    assert doc["directions"] == ocr_prompt._DIRECTION_DESC
+    assert doc["languages"] == ocr_prompt._LANGUAGE_DESC
+    combos = [(d, lang) for d in doc["directions"] for lang in doc["languages"]]
+    out = _run_node_js(
+        tmp_path,
+        f"const P = {json.dumps(doc, ensure_ascii=False)};\n"
+        f"const C = {json.dumps(combos)};\n"
+        "console.log(JSON.stringify(C.map(([d, l]) => L.buildUserPrompt(P, d, l))));",
+    )
+    assert out == [ocr_prompt.build_user_prompt(d, lang) for d, lang in combos]
+
+
+def test_translation_prompt_matches_local_app():
+    """data/translation-prompt.json = 로컬 앱 번역 지시문(_state._LLM_PROMPTS, D-131)과 길이 셈."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from app._state import _LLM_PROMPTS, _get_max_tokens_for_purpose
+
+    doc = json.loads((WEB / "data" / "translation-prompt.json").read_text(encoding="utf-8"))
+    assert doc["system"] == _LLM_PROMPTS["translation"]["system"]
+    assert doc["user"] == _LLM_PROMPTS["translation"]["user"]
+    mt = doc["max_tokens"]
+    for n in (0, 10, 500, 3000, 10_000):
+        want = _get_max_tokens_for_purpose("translation", n)
+        got = max(mt["min"], min(mt["max"], mt["base"] + int(n * mt["per_char"])))
+        assert got == want, n
+
+
+def test_llm_translate_requests_and_parse(tmp_path):
+    """번역: 글만 보내는 요청(이미지 없음)·답 읽기·가짜 fetch로 한 번 부르기.
+
+    실제 회사에는 보내지 않는다."""
+    doc = json.loads((WEB / "data" / "translation-prompt.json").read_text(encoding="utf-8"))
+    out = _run_node_js(
+        tmp_path,
+        f"const TP = {json.dumps(doc, ensure_ascii=False)};\n"
+        + """
+const prov = (id) => ({ id, display_name: id, api_base: "https://x.test/v1/" });
+const reqs = {};
+for (const id of ["anthropic", "gemini", "openai", "openrouter"]) {
+  const { url, init } = L.buildRequest(prov(id),
+    { key: "k", model: "m", system: "S", user: "U", maxTokens: 1500 });
+  reqs[id] = { url, body: JSON.parse(init.body) };
+}
+const parsed = [
+  L.parseTranslation('```json\\n{"translation": "왕융은 간요하다.", "notes": "王戎"}\\n```'),
+  L.parseTranslation('{"translation": "잘린 답이 여기서 끝', ),
+  L.parseTranslation('그냥 번역문만 돌려준 답'),
+  L.parseTranslation('{"translation": "", "notes": ""}'),
+];
+let sent = null;
+const fakeFetch = async (url, init) => {
+  sent = { url, body: JSON.parse(init.body), headers: init.headers };
+  return { ok: true, status: 200, json: async () => ({
+    content: [{ type: "text", text: '{"translation": "왕융은 간요하다.", "notes": ""}' }],
+    stop_reason: "end_turn" }) };
+};
+const r = await L.translateText(prov("anthropic"),
+  { key: "k", model: "m", prompt: TP, text: "王戎簡要𠀀" },
+  { fetchImpl: fakeFetch, online: true });
+console.log(JSON.stringify({
+  reqs, parsed, r: { translation: r.translation, status: r.status },
+  sentUser: sent.body.messages[0].content, sentSystem: sent.body.system,
+  sentMax: sent.body.max_tokens,
+  maxBig: L.translateMaxTokens(TP, "字".repeat(5000)),
+}));
+""",
+    )
+    rq = out["reqs"]
+    # 이미지 조각 없이 글만 간다
+    assert rq["anthropic"]["body"]["messages"][0]["content"] == [{"type": "text", "text": "U"}]
+    assert rq["anthropic"]["body"]["max_tokens"] == 1500
+    assert rq["gemini"]["body"]["contents"][0]["parts"] == [{"text": "U"}]
+    assert rq["gemini"]["body"]["generationConfig"]["maxOutputTokens"] == 1500
+    assert rq["openai"]["body"]["messages"][1]["content"] == "U"
+    assert rq["openai"]["body"]["max_completion_tokens"] == 1500
+    assert rq["openrouter"]["body"]["max_tokens"] == 1500
+    p = out["parsed"]
+    assert p[0] == {"translation": "왕융은 간요하다.", "notes": "王戎", "status": "ok"}
+    assert p[1]["status"] == "recovered" and p[1]["translation"] == "잘린 답이 여기서 끝"
+    assert p[2] == {"translation": "그냥 번역문만 돌려준 답", "notes": "", "status": "plain"}
+    assert p[3]["status"] == "empty"
+    assert out["r"] == {"translation": "왕융은 간요하다.", "status": "ok"}
+    # 사용자 프롬프트는 로컬 앱 틀 그대로, 길이는 코드포인트로 센다(확장 한자 𠀀은 한 글자)
+    want_user = doc["user"].replace("{text}", "王戎簡要𠀀")
+    assert out["sentUser"] == [{"type": "text", "text": want_user}]
+    assert out["sentSystem"] == doc["system"]
+    assert out["sentMax"] == 1400 + int(5 * 0.8)
+    assert out["maxBig"] == 4096
+
+
+def test_llm_read_image_and_errors(tmp_path):
+    """판독: 이미지 조각이 실리고 줄이 나온다.
+
+    401·429·CORS(TypeError)·끊김은 한국어 안내로 바뀐다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const prov = { id: "anthropic", display_name: "Claude", api_base: "https://x.test/v1",
+  help_url: "https://h.test" };
+const opts = { key: "k", model: "m", system: "S", user: "U",
+  image: { mime: "image/jpeg", base64: "QUJD" } };
+let sent = null;
+const answer = '{"lines":[{"text":"王戎"},{"text":"簡要"}]}';
+const ok = async (url, init) => { sent = JSON.parse(init.body); return { ok: true, status: 200,
+  json: async () => ({ content: [{ type: "text", text: answer }], stop_reason: "end_turn" }) }; };
+const r = await L.readImage(prov, opts, { fetchImpl: ok, online: true });
+const status = (code, body) => async () => ({ ok: false, status: code, json: async () => body });
+const fail = async (f, online = true) => {
+  try { await L.readImage(prov, opts, { fetchImpl: f, online }); return ""; }
+  catch (e) { return e.message; } };
+const typeErr = async () => { throw new TypeError("Failed to fetch"); };
+console.log(JSON.stringify({
+  lines: r.lines, kinds: sent.messages[0].content.map((c) => c.type), max: sent.max_tokens,
+  e401: await fail(status(401, { error: { message: "invalid x-api-key" } })),
+  e429: await fail(status(429, {})),
+  cors: await fail(typeErr, true),
+  offline: await fail(typeErr, false),
+}));
+""",
+    )
+    assert out["lines"] == ["王戎", "簡要"]
+    assert out["kinds"] == ["image", "text"] and out["max"] == 8192
+    e401 = out["e401"]
+    assert "(401)" in e401 and "invalid x-api-key" in e401 and "https://h.test" in e401
+    assert "(429)" in out["e429"] and "한도" in out["e429"]
+    assert "CORS" in out["cors"]
+    assert out["offline"].startswith("인터넷에 연결되어 있지 않습니다")
+
+
+def test_batch_exports_with_translation(tmp_path):
+    """내보내기에 번역 넣기.
+
+    텍스트 하나·쪽마다 파일 모두 원문 뒤에 「--- 번역 ---」 아래로 붙는다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [
+  { name: "a.jpg", page: null, status: "done", text: "王戎", translation: "왕융" },
+  { name: "b.jpg", page: null, status: "done", text: "簡要", translation: "" },
+];
+console.log(JSON.stringify({
+  plain: B.joinAll(items), withTr: B.joinAll(items, { translation: true }),
+  body: items.map((it) => B.pageBody(it, { translation: true })),
+}));
+""",
+    )
+    assert out["plain"] == "=== a.jpg ===\n王戎\n\n=== b.jpg ===\n簡要"
+    assert out["withTr"] == "=== a.jpg ===\n王戎\n\n--- 번역 ---\n왕융\n\n=== b.jpg ===\n簡要"
+    assert out["body"] == ["王戎\n\n--- 번역 ---\n왕융", "簡要"]
+
+
+def test_batch_queue_custom_skip(tmp_path):
+    """번역처럼 다 읽은 쪽을 다시 도는 일: skip을 바꾸면 done인 쪽도 돈다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [{ id: 1, status: "done" }, { id: 2, status: "done", tr: "x" }];
+const seen = [];
+const r = await B.runQueue(items, async (it) => seen.push(it.id), { skip: (it) => !!it.tr });
+console.log(JSON.stringify({ seen, r }));
+""",
+    )
+    assert out == {"seen": [1], "r": {"done": 1, "failed": 0, "stopped": False}}

@@ -59,12 +59,24 @@ export function pageHeader(item) {
   return `=== ${pageLabel(item)} ===`;
 }
 
+/** 번역을 원문과 가르는 줄(텍스트 하나·쪽마다 파일 모두 같다) */
+export const TRANSLATION_SEP = "--- 번역 ---";
+
+/**
+ * 쪽 하나의 내보낼 글. 입력: 쪽, { translation: 번역을 넣는가 }.
+ * 번역이 있으면 원문 뒤에 빈 줄·「--- 번역 ---」·번역문을 붙인다(번역이 없는 쪽은 원문만).
+ */
+export function pageBody(it, { translation = false } = {}) {
+  const tr = translation && it.translation ? `\n\n${TRANSLATION_SEP}\n${it.translation}` : "";
+  return `${it.text}${tr}`;
+}
+
 /** 쪽들을 글 하나로. 실패·대기 쪽은 구분 줄과 함께 사정을 적는다(빠진 쪽이 보이게). */
-export function joinAll(items) {
+export function joinAll(items, opts = {}) {
   return items
     .map((it) => {
       const body =
-        it.status === "done" ? it.text : it.status === "failed" ? `[읽지 못함: ${it.error || "오류"}]` : "[아직 읽지 않음]";
+        it.status === "done" ? pageBody(it, opts) : it.status === "failed" ? `[읽지 못함: ${it.error || "오류"}]` : "[아직 읽지 않음]";
       return `${pageHeader(it)}\n${body}`;
     })
     .join("\n\n");
@@ -172,15 +184,17 @@ export function makeZip(entries, date = new Date()) {
 
 /**
  * 쪽을 차례로 읽는다. 한 쪽이 실패해도 다음 쪽으로 간다. 멈추기(shouldStop)를 쪽 사이마다 본다.
- * 입력: items(status가 "done"이 아닌 것만 읽는다), readOne(item) → Promise<결과>,
- *       hooks { onStart(item), onDone(item, result, ms), onFail(item, error), shouldStop() }
+ * 입력: items, readOne(item) → Promise<결과>,
+ *       hooks { onStart(item), onDone(item, result, ms), onFail(item, error), shouldStop(),
+ *               skip(item) — 건너뛸 쪽(없으면 status가 "done"인 쪽. 번역처럼 다 읽은 쪽을 도는 일은 바꿔 준다) }
  * 출력: { done, failed, stopped }
  */
 export async function runQueue(items, readOne, hooks = {}) {
   let done = 0;
   let failed = 0;
+  const skip = hooks.skip || ((it) => it.status === "done");
   for (const it of items) {
-    if (it.status === "done") continue;
+    if (skip(it)) continue;
     if (hooks.shouldStop && hooks.shouldStop()) return { done, failed, stopped: true };
     if (hooks.onStart) hooks.onStart(it);
     const t0 = Date.now();
