@@ -42,6 +42,9 @@ class OpenAiProvider(BaseLlmProvider):
     KEY_REQUIRED = True
     KEY_PLACEHOLDER = "API 키 붙여 넣기"
     HELP_URL = "https://platform.openai.com/api-keys"
+    # 기본 모델은 서고 .env OPENAI_MODEL(③에서 고른다). OAuth·호환은 MODEL_FIELD·default_model을
+    # 자기 것으로 덮으므로 이 값을 읽지 않는다.
+    MODEL_FIELD = "openai_model"
 
     def _create_client(self):
         """AsyncOpenAI 클라이언트 생성.
@@ -101,8 +104,8 @@ class OpenAiProvider(BaseLlmProvider):
     # 기본 모델을 .env로 고르고, 프록시 목록에 없는 기본 모델은 부르지 않고, 추론 강도를 보낸다.
 
     def default_model(self) -> str:
-        """모델을 지정하지 않은 호출이 쓸 모델. 출력: 모델 이름."""
-        return self.DEFAULT_MODEL
+        """모델을 지정하지 않은 호출이 쓸 모델. 출력: 모델 이름. .env OPENAI_MODEL이 있으면 그것."""
+        return (self.config.get("openai_model") or "").strip() or self.DEFAULT_MODEL
 
     async def _check_default_model(self, model: str) -> None:
         """기본 모델로 부르기 전 확인. 쓸 수 없으면 LlmProviderError. 여기서는 아무것도 안 한다."""

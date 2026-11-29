@@ -47,6 +47,7 @@ PURE = [
     "lcVisionTag",
     "lcModelHtml",
     "lcCheckHtml",
+    "lcNextStep",
     "lcAutoIds",
     "lcAutoMove",
     "lcAutoOrderValue",
@@ -75,10 +76,10 @@ const PROVIDERS = [
   P("ollama", "local", { connection: conn({ url_field: "ollama_url", model_field: "ollama_text_model",
     builtin_model: "kimi-k3:cloud", url_default: "http://127.0.0.1:11434" }) }),
   P("openai_oauth", "signin", { connection: conn({ model_field: "openai_oauth_model", builtin_model: "gpt-6.1-sol" }) }),
-  P("claude_cli", "signin", { connection: conn({ model_list: false, builtin_model: "claude (CLI 기본)", overflow_only: true }) }),
-  P("gemini", "vendor", { connection: conn({ key_id: "gemini", key_required: true, builtin_model: "gemini-2.5-flash" }) }),
-  P("openai", "vendor", { connection: conn({ key_id: "openai", key_required: true, builtin_model: "gpt-5.4-mini" }) }),
-  P("anthropic", "vendor", { connection: conn({ key_id: "anthropic", key_required: true, builtin_model: "claude-sonnet-5" }) }),
+  P("claude_cli", "signin", { connection: conn({ model_list: false, model_field: "claude_cli_model", builtin_model: "claude (CLI 기본)", overflow_only: true }) }),
+  P("gemini", "vendor", { connection: conn({ key_id: "gemini", key_required: true, model_field: "gemini_model", builtin_model: "gemini-2.5-flash" }) }),
+  P("openai", "vendor", { connection: conn({ key_id: "openai", key_required: true, model_field: "openai_model", builtin_model: "gpt-5.4-mini" }) }),
+  P("anthropic", "vendor", { connection: conn({ key_id: "anthropic", key_required: true, model_field: "anthropic_model", builtin_model: "claude-sonnet-5" }) }),
   P("openrouter", "relay", { in_auto: false, connection: conn({ key_id: "openrouter", key_required: true, model_field: "openrouter_model" }) }),
   P("lmstudio", "local", { in_auto: false, connection: conn({ url_field: "lmstudio_url", model_field: "lmstudio_model",
     url_default: "http://127.0.0.1:1234/v1" }) }),
@@ -150,7 +151,9 @@ def test_model_mode_dropdown_or_input(tmp_path):
           lmstudioEmpty: lcModelMode(byId("lmstudio"), [], false),
           compat: lcModelMode(byId("openai_compat"), list, false),
           anthropic: lcModelMode(byId("anthropic"), list, false),
+          anthropicNoList: lcModelMode(byId("anthropic"), [], false),
           cli: lcModelMode(byId("claude_cli"), [], false),
+          unknown: lcModelMode(P("fake", "vendor"), list, false),
         }));
         """,
     )
@@ -159,9 +162,75 @@ def test_model_mode_dropdown_or_input(tmp_path):
         "openrouterManual": "input",
         "lmstudioEmpty": "input",
         "compat": "input",  # 목록을 못 받는 연결
-        "anthropic": "fixed",  # 기본 모델 칸이 없다 — 앱이 정한다
-        "cli": "fixed",
+        # 자사 전용도 ③에서 고른다(2026-11-29) — 목록이 있으면 드롭다운, 키가 없어 목록이 비면 입력
+        "anthropic": "dropdown",
+        "anthropicNoList": "input",
+        "cli": "input",  # 목록을 받을 길이 없다
+        "unknown": "fixed",  # 칸 정의가 없는 공급자만
     }
+
+
+def test_every_real_connection_has_a_model_field(monkeypatch, tmp_path):
+    """「기본 모델은 앱이 정합니다」만 보이는 연결이 남지 않는다 — 실제 공급자 전부가 저장 칸을 낸다."""
+    from app.routers.llm_ocr import _connection_info
+    from llm.config import LlmConfig
+    from llm.router import LlmRouter
+
+    monkeypatch.setenv("CTB_CONFIG_DIR", str(tmp_path / "cfg"))
+    router = LlmRouter(LlmConfig())
+    missing = [p.provider_id for p in router.all_providers() if not _connection_info(p)["model_field"]]
+    assert missing == []
+
+
+def test_vendor_default_model_reads_library_env(monkeypatch, tmp_path):
+    """③에서 저장한 값(서고 .env)이 「자동」 호출의 모델이 된다. 비우면 앱 기본."""
+    from llm.config import LlmConfig
+    from llm.router import LlmRouter
+
+    for name in ("ANTHROPIC_MODEL", "OPENAI_MODEL", "GEMINI_MODEL", "CLAUDE_CLI_MODEL", "OPENAI_OAUTH_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CTB_CONFIG_DIR", str(tmp_path / "cfg"))
+    cfg = LlmConfig()
+    cfg._env_cache = {}
+    router = LlmRouter(cfg)
+    get = router._get_provider
+    builtin = {pid: get(pid).default_model() for pid in ("anthropic", "openai", "gemini", "openai_oauth")}
+    assert builtin["anthropic"] == get("anthropic").DEFAULT_MODEL
+    assert builtin["openai"] == get("openai").DEFAULT_MODEL
+    assert builtin["gemini"] == get("gemini").DEFAULT_MODEL
+    cfg._env_cache = {
+        "ANTHROPIC_MODEL": "claude-opus-5", "OPENAI_MODEL": "gpt-x", "GEMINI_MODEL": "gemini-x",
+        "CLAUDE_CLI_MODEL": "opus",
+    }
+    assert get("anthropic").default_model() == "claude-opus-5"
+    assert get("openai").default_model() == "gpt-x"
+    assert get("gemini").default_model() == "gemini-x"
+    assert get("claude_cli").default_model() == "opus"
+    # OpenAI 계정(OAuth)은 자기 칸(OPENAI_OAUTH_MODEL)을 읽는다 — OPENAI_MODEL에 끌려가지 않는다(D-143)
+    assert get("openai_oauth").default_model() == builtin["openai_oauth"]
+
+
+def test_vendor_model_saves_to_library_env(tmp_path):
+    """POST /api/settings/llm-keys가 새 칸 넷을 서고 .env에 쓰고, 값은 비밀이 아니라 그대로 돌려준다."""
+    from core.env_settings import read_status, write_values
+
+    write_values(tmp_path, {"anthropic_model": "claude-opus-5", "openai_model": "gpt-x",
+                            "gemini_model": "gemini-x", "claude_cli_model": "opus"})
+    text = (tmp_path / ".env").read_text(encoding="utf-8")
+    for line in ("ANTHROPIC_MODEL=claude-opus-5", "OPENAI_MODEL=gpt-x", "GEMINI_MODEL=gemini-x",
+                 "CLAUDE_CLI_MODEL=opus"):
+        assert line in text
+    st = read_status(tmp_path)
+    assert st["keys"]["anthropic_model"]["value"] == "claude-opus-5"
+    import pytest
+
+    with pytest.raises(ValueError):
+        write_values(tmp_path, {"openai_model": "bad name with space"})
+    from app.routers.library import LlmKeysRequest
+
+    assert {"anthropic_model", "openai_model", "gemini_model", "claude_cli_model"} <= set(
+        LlmKeysRequest.model_fields
+    )
 
 
 def test_dropdown_has_switch_to_input_and_input_has_save(tmp_path):
@@ -274,8 +343,16 @@ def test_key_is_never_redrawn(tmp_path):
     assert "서버에 저장된 키가 있습니다" not in r["noServer"]
     # 서버 저장은 접힌 고급 항목 — 기본은 브라우저
     assert "<details" in r["noServer"] and "서버(.env)에 저장" in r["noServer"]
-    # 브라우저 키가 없으면 지우기는 눌리지 않는다
-    assert re.search(r'data-lck="clear"[^>]*disabled', r["none"])
+    # 브라우저 키가 없으면 지우기 단추 자체가 없다(2026-11-29 — 흐린 단추도 두지 않는다)
+    assert 'data-lck="clear"' not in r["none"]
+    assert 'data-lck="clear"' in r["noServer"]
+    # 260px 사이드바: 입력 칸은 한 줄 전체, 단추는 그 아래 줄 — 입력과 단추가 같은 줄(.lc-row)에 있지 않다
+    for html in (r["noServer"], r["none"]):
+        assert re.search(r'<input[^>]*class="[^"]*lc-full', html)
+        assert not re.search(r'<div class="lc-row[^"]*"><input', html)
+        assert re.search(r'class="lc-row lc-btns"><button[^>]*data-lck="save"', html)
+    # 상태 글은 한 줄(.lc-note 하나에 저장 여부와 《이 브라우저에만》)
+    assert "저장된 키 없음" not in r["none"]
     # 공용 PC 경고·저장 차단 같은 장치는 넣지 않는다(사용자 결정)
     assert "공용" not in r["noServer"]
 
@@ -387,7 +464,7 @@ def test_extract_panel_keeps_unknown(tmp_path):
     r = run_js(
         tmp_path,
         "extract-panel.js",
-        ["_loadExtractModels"],
+        ["_loadExtractModels", "_billingLabel"],
         _WS_SETUP
         + r"""
         const sel = makeSelect("extract-model-select", false);
@@ -403,6 +480,79 @@ def test_extract_panel_keeps_unknown(tmp_path):
     assert "lmstudio:local-a" in values and "openrouter:x/vl" in values
     assert "openrouter:x/text" not in values
     assert "이미지 입력 여부 모름" in dict(r)["lmstudio:local-a"]
+
+
+def test_extract_panel_billing_follows_model_cost(tmp_path):
+    """과금 표시는 서버가 모델마다 정한 cost를 따른다 — LM Studio(이 PC)는 「종량」이 아니다."""
+    r = run_js(
+        tmp_path,
+        "extract-panel.js",
+        ["_billingLabel"],
+        "",
+        """
+        console.log(JSON.stringify(["free", "subscription", "unknown", "paid", undefined].map(_billingLabel)));
+        """,
+    )
+    assert r == ["로컬 무료", "구독 한도", "단가 모름", "종량 과금", "종량 과금"]
+    src = (REPO / "src" / "app" / "static" / "js" / "extract-panel.js").read_text(encoding="utf-8")
+    body = src[src.index("async function _loadExtractModels"):]
+    body = body[: body.index("\n}\n")]
+    assert "_billingLabel(m.cost)" in body and '"종량 과금"' not in body
+
+
+def test_compat_status_says_what_is_missing(monkeypatch, tmp_path):
+    """「OpenAI 호환 주소」는 키가 선택 — 모자란 것(주소·모델)을 말하고, 다 있으면 상태를 덮지 않는다."""
+    from llm.config import LlmConfig
+    from llm.providers.openai_compat_provider import LMSTUDIO, OPENAI_COMPAT, OpenAiCompatProvider
+
+    for name in ("OPENAI_COMPAT_URL", "OPENAI_COMPAT_MODEL", "OPENAI_COMPAT_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CTB_CONFIG_DIR", str(tmp_path / "cfg"))
+    cfg = LlmConfig()
+    cfg._env_cache = {}
+    p = OpenAiCompatProvider(cfg, OPENAI_COMPAT)
+    assert p.status_override()[0] == "needs_url"
+    cfg._env_cache = {"OPENAI_COMPAT_URL": "https://example.invalid/v1"}
+    assert p.status_override()[0] == "needs_model"
+    cfg._env_cache["OPENAI_COMPAT_MODEL"] = "m1"
+    assert p.status_override() is None  # 키 없이도 쓸 수 있음 — 일반 규칙(ready)
+    assert OpenAiCompatProvider(cfg, LMSTUDIO).status_override() is None  # 다른 둘은 그대로
+
+
+def test_compat_ready_without_key_in_accounts(monkeypatch, tmp_path):
+    """accounts 조립부가 덮어쓰기를 반영한다 — 주소·모델만 있으면 「키 필요」가 아니라 연결됨."""
+    import asyncio
+
+    from app.routers import llm_ocr
+    from llm.config import LlmConfig
+    from llm.providers.openai_compat_provider import OPENAI_COMPAT, OpenAiCompatProvider
+
+    monkeypatch.setenv("CTB_CONFIG_DIR", str(tmp_path / "cfg"))
+    for name in ("OPENAI_COMPAT_URL", "OPENAI_COMPAT_MODEL", "OPENAI_COMPAT_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def make(env):
+        cfg = LlmConfig()
+        cfg._env_cache = env
+        return OpenAiCompatProvider(cfg, OPENAI_COMPAT)
+
+    class _R:
+        def __init__(self, ps):
+            self.providers = ps
+
+        def all_providers(self):
+            return self.providers
+
+    out = {}
+    for label, env in {
+        "none": {},
+        "url": {"OPENAI_COMPAT_URL": "https://example.invalid/v1"},
+        "both": {"OPENAI_COMPAT_URL": "https://example.invalid/v1", "OPENAI_COMPAT_MODEL": "m1"},
+    }.items():
+        monkeypatch.setattr(llm_ocr, "_get_llm_router", lambda ps=[make(env)]: _R(ps), raising=False)
+        res = asyncio.run(llm_ocr.api_llm_accounts())
+        out[label] = res["providers"][0]["status"]
+    assert out == {"none": "needs_url", "url": "needs_model", "both": "ready"}
 
 
 # ── 6. 이스케이프 ──────────────────────────────────────────────────────────
@@ -446,14 +596,26 @@ def test_check_step_shows_status_without_calling(tmp_path):
         const p = Object.assign({}, byId("openai"), { status: "needs_key", note: "OpenAI: **키** 없음" });
         const html = lcCheckHtml(p, lcAutoIds(PROVIDERS), { openai: { set: true, hint: "…9999" } });
         const or = lcCheckHtml(byId("openrouter"), lcAutoIds(PROVIDERS), {});
-        console.log(JSON.stringify({ html, or, called }));
+        const ready = lcCheckHtml(byId("openai"), lcAutoIds(PROVIDERS), { openai: { set: true, hint: "…9999" } });
+        const longNote = "OpenRouter (여러 회사 중계): 키가 없습니다 — 설정 ▸ LLM 연결에 넣으세요(OPENROUTER_API_KEY, 판정 모델과 같은 키).";
+        const nk = lcCheckHtml(Object.assign({}, byId("openrouter"), { status: "needs_key", note: longNote }), [], {});
+        const url = lcCheckHtml(Object.assign({}, byId("openai_compat"), { status: "needs_url" }), [], {});
+        const model = lcCheckHtml(Object.assign({}, byId("openai_compat"), { status: "needs_model" }), [], {});
+        console.log(JSON.stringify({ html, or, ready, nk, url, model, called }));
         """,
     )
     assert r["called"] == 0
     assert "키 필요" in r["html"] and "**" not in r["html"]
-    assert "이 브라우저의 키" in r["html"]  # 브라우저 키가 서버 키보다 먼저
-    assert "5번째" in r["html"]
-    assert "들어 있지 않" in r["or"]
+    assert "이 브라우저의 키" in r["ready"]  # 브라우저 키가 서버 키보다 먼저
+    assert "「자동」 5번" in r["html"]
+    assert "「자동」 밖" in r["or"]
+    # 보이는 것은 두 줄(상태 + 다음에 할 일) — 환경변수 이름·긴 안내는 「자세히」 안
+    visible = r["nk"].split("<details")[0]
+    assert "OPENROUTER_API_KEY" not in visible and "OPENROUTER_API_KEY" in r["nk"]
+    assert "② 칸에 키를 넣으세요" in visible
+    assert visible.count('class="lc-note') <= 3  # 자동 순번 칸 + 다음 할 일
+    assert "주소 필요" in r["url"] and "② 칸에 주소를" in r["url"]
+    assert "모델 필요" in r["model"] and "③ 칸에 모델" in r["model"]
 
 
 # ── 8. 서버가 주는 칸 정의 ─────────────────────────────────────────────────
@@ -472,7 +634,15 @@ def test_accounts_carry_connection_fields(monkeypatch, tmp_path):
     cfg._env_cache = {"LMSTUDIO_URL": "http://127.0.0.1:4321/v1"}
     router = LlmRouter(cfg)
     info = {p.provider_id: _connection_info(p) for p in router.all_providers()}
-    assert info["anthropic"]["key_id"] == "anthropic" and info["anthropic"]["model_field"] is None
+    assert info["anthropic"]["key_id"] == "anthropic"
+    assert info["anthropic"]["model_field"] == "anthropic_model"
+    assert info["openai"]["model_field"] == "openai_model"
+    assert info["gemini"]["model_field"] == "gemini_model"
+    assert info["claude_cli"]["model_field"] == "claude_cli_model"
+    # 키 칸 안내 글에 키 앞머리를 넣지 않는다 — accounts 응답의 유출 검사가 그것을 새는 키로 본다
+    for c in info.values():
+        for marker in ("sk-", "AIza"):
+            assert marker not in (c["key_placeholder"] or "")
     assert info["openai"]["key_id"] == "openai"
     assert info["gemini"]["key_id"] == "gemini"
     assert info["openai_oauth"]["key_id"] is None  # 부모(OpenAI 키)를 물려받지 않는다

@@ -71,8 +71,10 @@ class ClaudeCliProvider(BaseLlmProvider):
     # 자동 순서에서는 OAuth 넘침분에만 쓴다(라우터가 본다).
     OVERFLOW_ONLY = True
     DEFAULT_MODEL = "claude (CLI 기본)"
-    # 설정 화면 칸(base.connection_info) — 모델 목록을 받을 길이 없고 모델은 CLI가 정한다
+    # 설정 화면 칸(base.connection_info) — 모델 목록을 받을 길이 없어 ③은 직접 입력이다.
+    # 비우면 CLI가 정한 기본 모델(--model을 넘기지 않는다). 서고 .env CLAUDE_CLI_MODEL
     MODEL_LIST = False
+    MODEL_FIELD = "claude_cli_model"
 
     def default_model(self) -> str:
         return (self.config.get("claude_cli_model") or "").strip() or self.DEFAULT_MODEL

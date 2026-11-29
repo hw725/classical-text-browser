@@ -49,6 +49,8 @@ const LC_STATUS_LABEL = {
   offline: "실행 안 됨",
   no_model: "모델 없음",
   checking: "확인 중",
+  needs_url: "주소 필요",
+  needs_model: "모델 필요",
 };
 
 // 과금 방식 — 구독형이 《무료》로 오해되지 않게 늘 보인다(D-056)
@@ -176,16 +178,18 @@ function lcKeyHtml(keyId, label, placeholder, serverState, helpUrl) {
   const hint = lcKeyHint(keyId);
   const server = serverState || {};
   const id = `lc-key-input-${lcEsc(keyId)}`;
+  // 좁은 사이드바(약 260px)에서 단추가 입력 칸과 겹치지 않게: 입력 칸이 한 줄 전체, 그 아래 줄에 단추.
+  // 「지우기」는 지울 것이 있을 때만 그린다(없는데 흐린 단추를 두면 눌러야 할 것처럼 보인다).
   let html =
     `<div class="lc-field">` +
     `<label class="lc-label" for="${id}">${lcEsc(label)}</label>` +
-    `<div class="lc-row"><input type="password" id="${id}" class="bib-input lc-key-input" autocomplete="off"` +
+    `<input type="password" id="${id}" class="bib-input lc-key-input lc-full" autocomplete="off"` +
     ` placeholder="${lcEsc(hint ? `저장됨 (${hint}) — 바꾸려면 새 키` : placeholder)}" aria-label="${lcEsc(label)}" />` +
-    `<button type="button" class="text-btn text-btn-sm text-btn-primary" data-lck="save">이 브라우저에 저장</button></div>` +
-    `<div class="lc-note">키는 이 브라우저에만 저장됩니다.</div>` +
-    `<div class="lc-row lc-key-state">` +
-    `<span class="lc-note">${hint ? `이 브라우저에 저장됨 (${lcEsc(hint)})` : "이 브라우저에 저장된 키 없음"}</span>` +
-    `<button type="button" class="text-btn text-btn-sm" data-lck="clear"${hint ? "" : " disabled"}>이 브라우저에서 지우기</button></div>`;
+    `<div class="lc-row lc-btns">` +
+    `<button type="button" class="text-btn text-btn-sm text-btn-primary" data-lck="save">이 브라우저에 저장</button>` +
+    (hint ? `<button type="button" class="text-btn text-btn-sm" data-lck="clear">이 브라우저에서 지우기</button>` : "") +
+    `</div>` +
+    `<div class="lc-note">${hint ? `이 브라우저에 저장됨 (${lcEsc(hint)}) · ` : ""}키는 이 브라우저에만 저장됩니다.</div>`;
   if (server.set) {
     html +=
       `<div class="lc-note lc-note-info">서버에 저장된 키가 있습니다 (${lcEsc(server.hint || "…")}) — ` +
@@ -264,25 +268,26 @@ function lcModelHtml(p, choices, keyState, manual, loading) {
       `<button type="button" class="lc-link" data-lc-act="model-manual">목록에 없으면 직접 입력</button>`;
   } else {
     body =
-      `<div class="lc-row"><input type="text" id="lc-model-input" class="bib-input" data-lc-keep="1"` +
-      ` value="${lcEsc(current)}" placeholder="${lcEsc(builtin ? `비우면 앱 기본 (${builtin})` : "모델 이름 (예: vendor/model)")}"` +
+      `<input type="text" id="lc-model-input" class="bib-input lc-full" data-lc-keep="1"` +
+      ` value="${lcEsc(current)}" placeholder="${lcEsc(builtin ? `비우면 앱 기본 (${builtin})` : "모델 이름")}"` +
       ` aria-label="모델 이름" />` +
-      `<button type="button" class="text-btn text-btn-sm" data-lc-act="model-save">모델 저장</button></div>`;
-    if (c.model_list && list.length) {
-      body += `<button type="button" class="lc-link" data-lc-act="model-list">목록에서 고르기</button>`;
-    } else if (c.model_list && loading) {
+      `<div class="lc-row lc-btns"><button type="button" class="text-btn text-btn-sm" data-lc-act="model-save">모델 저장</button>` +
+      (c.model_list && list.length ? `<button type="button" class="lc-link" data-lc-act="model-list">목록에서 고르기</button>` : "") +
+      `</div>`;
+    if (c.model_list && !list.length && loading) {
       body += `<div class="lc-note">모델 목록을 받는 중… 이름을 알면 바로 넣어도 됩니다.</div>`;
-    } else if (c.model_list) {
-      body += `<div class="lc-note">모델 목록을 아직 받지 못했습니다 — ②를 마치면 목록이 보입니다. 이름을 알면 바로 넣으세요.</div>`;
-    } else {
-      body += `<div class="lc-note">이 연결은 목록을 받지 않습니다 — 그 서버가 쓰는 모델 이름을 그대로 넣으세요.</div>`;
+    } else if (c.model_list && !list.length) {
+      body += `<div class="lc-note">목록을 아직 받지 못했습니다 — ②를 마치면 보입니다.</div>`;
+    } else if (!c.model_list) {
+      body += `<div class="lc-note">목록을 받지 않는 연결입니다 — 모델 이름을 그대로 넣으세요.</div>`;
     }
   }
   if (mode !== "fixed") {
+    // 한 줄만 — 「모델」 칸에서 따로 고른 호출과의 관계는 「자동」 순서 아래 설명이 맡는다
     const now = current || builtin;
     body += now
-      ? `<div class="lc-note">「자동」에서는 ${lcEsc(now)}(으)로 갑니다. 작업 화면 「모델」 칸에서 따로 고른 호출은 이 값을 쓰지 않습니다.</div>`
-      : `<div class="lc-note">모델을 고르지 않으면 「자동」에서 이 연결은 실패하고 다음으로 넘어갑니다.</div>`;
+      ? `<div class="lc-note">「자동」에서 쓰는 모델: ${lcEsc(now)}</div>`
+      : `<div class="lc-note lc-note-warn">모델을 고르지 않으면 「자동」에서 이 연결은 건너뜁니다.</div>`;
   }
   const dm = (p && p.default_model) || null;
   if (dm && dm.effort_key) {
@@ -308,7 +313,7 @@ function lcModelHtml(p, choices, keyState, manual, loading) {
     return (
       `<div class="lc-sub"><div class="lc-sub-title">일반 모델</div>${body}</div>` +
       `<div class="lc-sub"><div class="lc-sub-title">판정 모델</div>` +
-      `<div class="lc-note">같은 OpenRouter 키를 씁니다. 글을 쓰지 않고 《예·아니오·고르기》의 확률만 답하는 모델입니다.</div>` +
+      `<div class="lc-note">같은 키로 《예·아니오》 확률만 답하는 모델입니다.</div>` +
       `<div data-lc-slot="judge"></div></div>`
     );
   }
@@ -324,22 +329,51 @@ function lcCheckHtml(p, autoIds, keyState) {
   const badge = p.status === "ready" ? "ready" : p.status === "needs_signin" ? "needs_signin" : "needs_key";
   const billing = LC_BILLING_LABEL[p.billing_model] || p.billing_model || "";
   const c = p.connection || {};
+  const pos = (autoIds || []).indexOf(p.provider_id);
+  // 보이는 것은 두 줄: 상태(배지·과금·자동 순번) + 다음에 할 일. 서버의 긴 안내(환경변수 이름·다른 화면
+  // 경로)는 「자세히」에 접는다 — 사용자 요구(2026-11-29): 시각적으로 단순하게.
+  const auto = pos >= 0 ? `「자동」 ${pos + 1}번` : "「자동」 밖";
   let html =
     `<div class="lc-row"><span class="settings-llm-badge llm-badge-${badge}">${lcEsc(st)}</span>` +
-    `<span class="settings-llm-billing">${lcEsc(billing)}</span></div>` +
-    // 서버가 **강조**를 마크다운처럼 보내므로 벗긴다
-    `<div class="lc-note">${lcEsc(String(p.note || "").replace(/\*\*/g, ""))}</div>`;
-  const pos = (autoIds || []).indexOf(p.provider_id);
-  html +=
+    `<span class="settings-llm-billing">${lcEsc(billing)}</span>` +
+    `<span class="lc-note">${lcEsc(auto)}</span></div>` +
+    `<div class="lc-note${p.status === "ready" ? "" : " lc-note-warn"}">${lcEsc(lcNextStep(p, keyState))}</div>`;
+  const more = [String(p.note || "").replace(/\*\*/g, "")]; // 서버가 **강조**를 마크다운처럼 보내므로 벗긴다
+  more.push(
     pos >= 0
-      ? `<div class="lc-note">「자동」 순서 ${pos + 1}번째${c.overflow_only ? " — 앞 연결이 넘칠 때만 씁니다" : ""}.</div>`
-      : `<div class="lc-note">「자동」에 들어 있지 않습니다 — 작업 화면 「모델」 칸에서 고를 때만 씁니다(아래 「자동」 순서에서 넣을 수 있습니다).</div>`;
-  if (c.key_id) {
+      ? `「자동」 순서 ${pos + 1}번째${c.overflow_only ? " — 앞 연결이 넘칠 때만 씁니다" : ""}.`
+      : "「자동」에 들어 있지 않습니다 — 작업 화면 「모델」 칸에서 고를 때만 씁니다(아래 「자동」 순서에서 넣을 수 있습니다).",
+  );
+  html +=
+    `<details class="lc-adv"><summary>자세히</summary>` +
+    more.filter(Boolean).map((t) => `<div class="lc-note">${lcEsc(t)}</div>`).join("") +
+    `</details>`;
+  return html;
+}
+
+/**
+ * ④의 《다음에 할 일》 한 줄. 입력: 연결, /api/settings/llm-keys의 keys. 출력: 한국어 한 줄.
+ * 다 됐으면 어떤 키로 도는지를 적는다(브라우저 키가 서버 키를 이긴다, D-153).
+ */
+function lcNextStep(p, keyState) {
+  const c = p.connection || {};
+  if (p.status === "ready") {
+    if (!c.key_id) return "쓸 수 있습니다.";
     const ks = (keyState || {})[c.key_id] || {};
     const src = lcKeyHint(c.key_id) ? "이 브라우저의 키" : ks.set ? "서버(.env)의 키" : "키 없음";
-    html += `<div class="lc-note">쓰는 키: ${lcEsc(src)}</div>`;
+    return `쓸 수 있습니다 — 쓰는 키: ${src}`;
   }
-  return html;
+  const local = p.group === "local";
+  const steps = {
+    needs_key: "② 칸에 키를 넣으세요.",
+    needs_url: "② 칸에 주소를 넣으세요.",
+    needs_model: "③ 칸에 모델 이름을 넣으세요.",
+    needs_signin: "② 칸에서 로그인하세요.",
+    no_model: "③ 칸에서 모델을 고르거나 받으세요.",
+    checking: "확인하는 중입니다 — 잠시 뒤 다시 봅니다.",
+    offline: local ? "그 프로그램(서버)을 켜고 「다시 확인」을 누르세요." : "② 칸에서 로그인·실행을 확인하세요.",
+  };
+  return steps[p.status] || "「자세히」를 보세요.";
 }
 
 /** 「자동」 순서 — 서버가 준 목록에서 in_auto인 것을 그 차례대로(서버는 자동 순서를 먼저 싣는다). */
@@ -503,18 +537,19 @@ function lcKeyStepHtml(p) {
     const val = c.url_value || "";
     html +=
       `<div class="lc-field"><label class="lc-label" for="lc-url-input">주소</label>` +
-      `<div class="lc-row"><input type="text" id="lc-url-input" class="bib-input" data-lc-keep="1" value="${lcEsc(val)}"` +
+      `<input type="text" id="lc-url-input" class="bib-input lc-full" data-lc-keep="1" value="${lcEsc(val)}"` +
       ` placeholder="${lcEsc(c.url_default || "http://127.0.0.1:포트/v1")}" aria-label="주소" />` +
-      `<button type="button" class="text-btn text-btn-sm" data-lc-act="url-save">주소 저장</button></div>` +
-      `<div class="lc-note">서고 .env에 저장됩니다.${c.url_default ? ` 비우고 저장하면 기본 주소(${lcEsc(c.url_default)})로 돌아갑니다.` : ""}</div></div>`;
+      `<div class="lc-row lc-btns"><button type="button" class="text-btn text-btn-sm" data-lc-act="url-save">주소 저장</button></div>` +
+      `<div class="lc-note">서고 .env에 저장됩니다.${c.url_default ? ` 비우면 기본 주소(${lcEsc(c.url_default)}).` : ""}</div></div>`;
   }
   if (p.provider_id === "openai_oauth") html += `<div data-lc-slot="oauth"></div>`;
   if (p.provider_id === "ollama") html += `<div data-lc-slot="ollama-check"></div>`;
   if (!c.key_id && p.status !== "ready" && (p.setup_steps || []).length) {
+    // 설치·실행 순서는 처음 한 번 읽는 글이라 접어 둔다
     html +=
-      `<ol class="settings-llm-steps">` +
+      `<details class="lc-adv"><summary>설정 방법</summary><ol class="settings-llm-steps">` +
       p.setup_steps.map((s) => `<li>${lcEsc(s)}</li>`).join("") +
-      `</ol>`;
+      `</ol></details>`;
   }
   return html || `<div class="lc-note">이 연결은 넣을 것이 없습니다.</div>`;
 }
@@ -641,6 +676,12 @@ async function lcPost(payload, okMessage) {
       throw new Error(data.error || detail || `HTTP ${res.status}`);
     }
     lcToast(okMessage, "success");
+    // 저장 응답이 곧 새 .env 상태다 — 연결 목록을 다시 받기(느리다) 전에 ③의 《「자동」에서 쓰는 모델》을
+    // 바로 고친다. 안 그러면 방금 고른 모델과 다른 이름이 몇 초 동안 보였다(2026-11-29 headless 실측)
+    if (data && data.keys) {
+      lcState.keyState = data.keys;
+      lcRenderModel();
+    }
     document.dispatchEvent(new CustomEvent("llm-accounts-changed"));
     return true;
   } catch (e) {

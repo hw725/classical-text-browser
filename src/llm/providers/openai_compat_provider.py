@@ -323,6 +323,29 @@ class OpenAiCompatProvider(OpenAiProvider):
             )
         return None
 
+    def status_override(self) -> Optional[tuple[str, str]]:
+        """설정 화면 상태를 공급자가 직접 정할 때 (status, note). 아니면 None(일반 규칙).
+
+        왜: 「OpenAI 호환 주소」는 키가 선택 사항인데 setup_kind가 env_key라 일반 규칙이
+        쓸 수 없으면 늘 「키 필요」라고 했다(2026-11-29 지적). 이 연결에 모자란 것은 주소나
+        모델이다 — 그것을 말한다.
+        원격 차단 사유는 일반 규칙(setup_hint)이 그대로 알린다. 접속해 보지 않는다(설정만 본다).
+        """
+        if self.spec.provider_id != OPENAI_COMPAT.provider_id:
+            return None
+        if credentials.subscription_blocked_reason(self.provider_id):
+            return None
+        problem = self._url_problem()
+        if problem:
+            return "needs_url", problem
+        if not self.default_model():
+            return (
+                "needs_model",
+                f"{self.display_name}: 모델이 없습니다 — ③에 그 서버가 쓰는 모델 이름을 넣으세요"
+                f"(서고 .env {self._model_env()}).",
+            )
+        return None
+
     def model_hint(self) -> Optional[str]:
         """쓸 수는 있는데 기본 모델이 없을 때의 한 줄. 정했으면 None."""
         if self.default_model():

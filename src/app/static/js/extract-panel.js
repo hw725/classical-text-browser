@@ -186,6 +186,17 @@ async function _loadExtractEngines() {
 }
 
 /**
+ * 모델의 과금 표시(/api/llm/models의 cost → 한국어). 입력: "free"|"subscription"|"unknown"|"paid".
+ * 출력: 「로컬 무료」 등. 모르는 값은 「종량 과금」 — 무료로 오해하게 하지 않는다.
+ */
+function _billingLabel(cost) {
+  if (cost === "free") return "로컬 무료";
+  if (cost === "subscription") return "구독 한도";
+  if (cost === "unknown") return "단가 모름";
+  return "종량 과금";
+}
+
+/**
  * LLM Vision용 모델 목록을 채운다.
  *
  * 왜 모델을 보여 주는가:
@@ -215,10 +226,9 @@ async function _loadExtractModels() {
       const opt = document.createElement("option");
       opt.value = `${m.provider}:${m.model}`;
       // 과금 방식을 이름에 함께 적는다. 《free》만 보고 공짜로 오해하면 안 된다.
-      const billing =
-        m.provider === "ollama"
-          ? (m.model || "").includes("cloud") ? "구독 한도" : "로컬 무료"
-          : m.provider === "openai_oauth" ? "구독 한도" : "종량 과금";
+      // 서버(llm/router.py)가 모델마다 정한 cost를 따른다 — 공급자 이름으로 가리면 LM Studio(이 PC,
+      // 무료)·Claude CLI(구독)가 「종량 과금」으로 보였다(2026-11-29).
+      const billing = _billingLabel(m.cost);
       opt.textContent = `${m.display || m.model} — ${billing}${visionUnknown ? " [이미지 입력 여부 모름]" : ""}`;
       select.appendChild(opt);
     }

@@ -803,6 +803,11 @@ class LlmKeysRequest(BaseModel):
     openai_compat_model: str | None = None
     # 「자동」 순서 — 쉼표로 나눈 프로바이더 id. 빈 문자열이면 지워서 앱에 든 순서로
     llm_auto_order: str | None = None
+    # 자사 전용·Claude CLI의 기본 모델(2026-11-29) — 비밀이 아니라 응답에 값이 실린다
+    anthropic_model: str | None = None
+    openai_model: str | None = None
+    gemini_model: str | None = None
+    claude_cli_model: str | None = None
 
 
 @router.get("/api/settings/decision-models")

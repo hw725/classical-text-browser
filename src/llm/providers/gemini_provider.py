@@ -41,6 +41,12 @@ class GeminiProvider(BaseLlmProvider):
     KEY_REQUIRED = True
     KEY_PLACEHOLDER = "API 키 붙여 넣기"
     HELP_URL = "https://aistudio.google.com/apikey"
+    # 기본 모델은 서고 .env GEMINI_MODEL(설정 「LLM 연결」 ③에서 고른다). 비우면 DEFAULT_MODEL
+    MODEL_FIELD = "gemini_model"
+
+    def default_model(self) -> str:
+        """모델을 지정하지 않은 호출(「자동」)이 쓸 모델. .env GEMINI_MODEL이 있으면 그것."""
+        return (self.config.get("gemini_model") or "").strip() or self.DEFAULT_MODEL
 
     # 주요 모델 목록 (2026-02 기준)
     # Gemini 3 시리즈는 preview 상태. 안정성이 필요하면 2.5 사용.
@@ -212,7 +218,7 @@ class GeminiProvider(BaseLlmProvider):
             raise LlmProviderError("GOOGLE_API_KEY가 설정되지 않았습니다.")
 
         client = genai.Client(api_key=api_key)
-        selected_model = model or self.DEFAULT_MODEL
+        selected_model = model or self.default_model()
 
         # Gemini는 system_instruction을 별도 파라미터로 받음
         # 사고 예산을 답변 예산에 더한다 (D-083) — 비전 경로와 같은 회계.
@@ -293,7 +299,7 @@ class GeminiProvider(BaseLlmProvider):
             raise LlmProviderError("GOOGLE_API_KEY가 설정되지 않았습니다.")
 
         client = genai.Client(api_key=api_key)
-        selected_model = model or self.DEFAULT_MODEL
+        selected_model = model or self.default_model()
 
         # generate_content_stream 메서드 확인 — 없으면 heartbeat 폴백
         if not hasattr(client.aio.models, "generate_content_stream"):
@@ -414,7 +420,7 @@ class GeminiProvider(BaseLlmProvider):
             raise LlmProviderError("GOOGLE_API_KEY가 설정되지 않았습니다.")
 
         client = genai.Client(api_key=api_key)
-        selected_model = model or self.DEFAULT_MODEL
+        selected_model = model or self.default_model()
 
         # 사고 예산을 답변 예산에 더한다 (D-083).
         # Gemini 2.5 계열은 기본으로 사고하고, 사고 토큰이 max_output_tokens에

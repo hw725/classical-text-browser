@@ -425,7 +425,8 @@ async def api_llm_accounts():
         "plan": "pro",
         "setup_kind": "cli_signin",   # env_key | cli_signin | local
         "setup_steps": [...],
-        "status": "ready" | "needs_signin" | "needs_key" | "offline",
+        "status": "ready" | "needs_signin" | "needs_key" | "offline"
+                  | "needs_url" | "needs_model"(OpenAI 호환 주소 — status_override),
         "note": "사람이 읽을 한 줄",
         "group": "vendor" | "relay" | "local" | "signin",  # 화면 묶음
         "in_auto": true,              # 「자동」 순서(LLM_AUTO_ORDER)에 들어 있는가
@@ -554,6 +555,13 @@ async def api_llm_accounts():
                 entry["note"] = hint
         elif entry["reachable"] and hasattr(provider, "model_hint"):
             entry["note"] += provider.model_hint() or ""
+        # 공급자가 자기 상태를 더 정확히 아는 경우(「OpenAI 호환 주소」 — 키는 선택이고 모자란 것은
+        # 주소·모델이다). 그 공급자만 덮어쓴다
+        override = getattr(provider, "status_override", None)
+        if callable(override):
+            res = override()
+            if res:
+                entry["status"], entry["note"] = res
         dm = entry.get("default_model")
         if dm and not dm["listed"] and dm.get("substitute"):
             entry["note"] += (

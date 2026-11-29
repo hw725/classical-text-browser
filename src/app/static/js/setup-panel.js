@@ -75,9 +75,41 @@ async function _loadDecisionModels(check = false) {
     if (gen !== _decisionModelsGen) return; // 더 새 요청이 있다
     if (!check && typing()) return; // 치는 중 — 지우지 않는다
     box.innerHTML = "";
-    // D-142: 판정은 OpenRouter 하나 — 모델 셋을 여기서 고른다. 키 줄(아래)보다 먼저 보인다
+    // D-142: 판정은 OpenRouter 하나 — 모델 셋을 여기서 고른다. 보이는 것은 드롭다운 셋과 한 줄
+    // 설명뿐이고(2026-11-29 사용자 요구: 시각적으로 단순하게), 연결 상태·목록 출처·긴 설명·추가 예정은
+    // 아래 「자세히」 하나에 접는다. 기능은 그대로다.
     box.appendChild(_decisionModelPicker(data));
+    const more = document.createElement("details");
+    more.className = "lc-adv";
+    const sum = document.createElement("summary");
+    sum.textContent = "자세히";
+    more.appendChild(sum);
+    const cat = data.catalog || [];
+    const srcNote = document.createElement("div");
+    srcNote.className = "settings-llm-note";
+    srcNote.textContent =
+      data.catalog_source === "live"
+        ? `OpenRouter decisions 목록 ${cat.length}개(지금 받은 것)에서 고릅니다.`
+        : `OpenRouter 목록에 닿지 않아 앱에 든 목록 ${cat.length}개(2026-10-17)를 보입니다.`;
+    more.appendChild(srcNote);
+    for (const s of _DECISION_SLOTS) {
+      const long = document.createElement("div");
+      long.className = "settings-llm-note";
+      long.textContent = `${s.label}: ${s.hint}`;
+      more.appendChild(long);
+    }
+    box.appendChild(more);
     for (const m of models) {
+      // 키가 없거나 확인이 실패했을 때만 드러난 한 줄 — 나머지 상태는 「자세히」 안
+      if (m.status === "needs_key" || m.status === "error") {
+        const warn = document.createElement("div");
+        warn.className = "lc-note lc-note-warn";
+        warn.textContent =
+          m.status === "needs_key"
+            ? "위 ②에 OpenRouter 키를 넣으면 판정 모델도 그 키로 돕니다."
+            : `연결 실패${m.detail ? ` — ${m.detail}` : ""}`;
+        box.insertBefore(warn, more);
+      }
       const row = document.createElement("div");
       row.className = `settings-llm-row llm-${m.status === "ready" ? "ready" : "needs_key"}`;
       const head = document.createElement("div");
@@ -100,14 +132,8 @@ async function _loadDecisionModels(check = false) {
       row.appendChild(note);
 
       // 키 칸은 여기 두지 않는다 — OpenRouter 키는 하나이고(D-154) 설정 ②에서 넣는다(2026-11-29
-      // 재구성: 이 칸 전체가 OpenRouter의 ③ 「판정 모델」 줄로 옮겨졌다). 키가 없으면 그 자리만 알린다.
-      if (m.status === "needs_key") {
-        const need = document.createElement("div");
-        need.className = "settings-llm-note";
-        need.textContent = "위 ②에 OpenRouter 키를 넣으면 판정 모델도 그 키로 돕니다.";
-        row.appendChild(need);
-      }
-      box.appendChild(row);
+      // 재구성: 이 칸 전체가 OpenRouter의 ③ 「판정 모델」 줄로 옮겨졌다).
+      more.appendChild(row);
     }
     // 다른 플랫폼은 《추가 예정》으로만 적는다(사용자 결정 2026-10-17) — 키 칸을 두지 않는다
     const planned = (data.platforms || []).filter((p) => p.status === "planned");
@@ -115,7 +141,7 @@ async function _loadDecisionModels(check = false) {
       const note = document.createElement("div");
       note.className = "settings-llm-note";
       note.textContent = `추가 예정: ${planned.map((p) => p.label).join(" · ")} — 지금은 판정을 OpenRouter로만 부릅니다(서고 .env에 그 키가 있어도 쓰지 않습니다).`;
-      box.appendChild(note);
+      more.appendChild(note);
     }
   } catch (e) {
     box.innerHTML = `<div class="placeholder">판정 모델 상태를 확인하지 못했습니다: ${String(e.message || e).replace(/[<>&]/g, "")}</div>`;
@@ -129,10 +155,11 @@ async function _loadDecisionModels(check = false) {
 
 // 판정 모델 칸 셋(D-142). inputs가 이미지를 받는 모델만 《이미지》 칸에 서고,
 // 폴백 칸은 《폴백 없음》(빈 값)을 고를 수 있다
+// short는 드롭다운 아래 늘 보이는 한 줄, hint는 「자세히」 안의 긴 설명
 const _DECISION_SLOTS = [
-  { slot: "text", label: "텍스트 모델", hint: "편성 「판정 모델로 고르기」의 본문 판정과 목차 대조", image: false, allowNone: false },
-  { slot: "text_fallback", label: "텍스트 폴백 모델", hint: "편성 본문 판정에서 텍스트 모델이 실패한 호출만 대신 답합니다(목차 대조는 폴백하지 않습니다)", image: false, allowNone: true },
-  { slot: "image", label: "이미지 모델", hint: "「말로 지시」 ① 자동 스캔의 《무슨 글인가》 — 실패한 쪽은 기본 비전 모델로 넘어갑니다", image: true, allowNone: false },
+  { slot: "text", label: "텍스트 모델", short: "편성 본문·목차 판정", hint: "편성 「판정 모델로 고르기」의 본문 판정과 목차 대조", image: false, allowNone: false },
+  { slot: "text_fallback", label: "텍스트 폴백 모델", short: "텍스트 모델이 실패한 호출만", hint: "편성 본문 판정에서 텍스트 모델이 실패한 호출만 대신 답합니다(목차 대조는 폴백하지 않습니다)", image: false, allowNone: true },
+  { slot: "image", label: "이미지 모델", short: "자동 스캔의 《무슨 글인가》", hint: "「말로 지시」 ① 자동 스캔의 《무슨 글인가》 — 실패한 쪽은 기본 비전 모델로 넘어갑니다", image: true, allowNone: false },
 ];
 
 /** 단가(입력 100만 토큰당 $) → 짧은 글. 0이면 《무료》, 모르면 빈 글. */
@@ -149,27 +176,14 @@ function _decisionPrice(usd) {
  * 목록에 없는 저장값(목록보다 새 모델이거나 목록이 바뀐 것)도 옵션으로 세워 사라지지 않게 한다.
  */
 function _decisionModelPicker(data) {
+  // 제목·목록 출처 줄은 「자세히」로 옮겼다(_loadDecisionModels) — 여기는 드롭다운 셋과 한 줄 설명뿐
   const wrap = document.createElement("div");
-  wrap.className = "settings-llm-row";
-  const head = document.createElement("div");
-  head.className = "settings-llm-head";
-  const name = document.createElement("span");
-  name.className = "settings-llm-name";
-  name.textContent = "판정 모델 고르기 (OpenRouter)";
-  head.appendChild(name);
-  wrap.appendChild(head);
-  const src = document.createElement("div");
-  src.className = "settings-llm-note";
+  wrap.className = "lc-judge-slots";
   const cat = data.catalog || [];
-  src.textContent =
-    data.catalog_source === "live"
-      ? `OpenRouter decisions 목록 ${cat.length}개(지금 받은 것)에서 고릅니다.`
-      : `OpenRouter 목록에 닿지 않아 앱에 든 목록 ${cat.length}개(2026-10-17)를 보입니다.`;
-  wrap.appendChild(src);
   const sel = data.selection || {};
   for (const s of _DECISION_SLOTS) {
     const label = document.createElement("label");
-    label.className = "settings-decision-slot";
+    label.className = "settings-decision-slot lc-label";
     label.textContent = `${s.label} `;
     label.title = s.hint;
     const select = document.createElement("select");
@@ -195,8 +209,8 @@ function _decisionModelPicker(data) {
     select.addEventListener("change", () => _saveDecisionModel(s.slot, select));
     label.appendChild(select);
     const hint = document.createElement("div");
-    hint.className = "settings-llm-note";
-    hint.textContent = s.hint;
+    hint.className = "lc-note";
+    hint.textContent = s.short;
     wrap.append(label, hint);
   }
   return wrap;

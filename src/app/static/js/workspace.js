@@ -2056,8 +2056,10 @@ function _fillLlmSelect(select, models) {
     const opt = document.createElement("option");
     opt.value = `${m.provider}:${m.model}`;
     const icon = m.available ? "●" : "○";
+    // 단가를 모르는 모델(OpenRouter 목록 밖·호환 주소, D-154)을 《유료》로 단정하지 않는다
     const costLabel =
-      m.cost === "free" ? "" : m.cost === "subscription" ? " [구독 한도]" : " [유료]";
+      m.cost === "free" ? "" : m.cost === "subscription" ? " [구독 한도]"
+        : m.cost === "unknown" ? " [단가 모름]" : " [유료]";
     // <option> 안에는 SVG를 넣을 수 없다 — 이모지(👁)는 OS 폰트에 따라
     // 렌더링이 크게 달라 텍스트 라벨로 표기한다.
     const visionLabel = m.vision ? " [비전]" : visionOnly && visionUnknown ? " [이미지 입력 여부 모름]" : "";

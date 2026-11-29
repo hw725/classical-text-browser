@@ -5128,8 +5128,28 @@ details[open] > .punct-section-summary::before {
   min-width: 0;
 }
 
-.lc-key-state {
-  justify-content: space-between;
+/* 입력 칸은 한 줄 전체 — 단추는 아래 줄(.lc-btns). 좁은 사이드바에서 단추가 칸을 덮지 않게 */
+.lc-root input.lc-full,
+.lc-keyrow input.lc-full {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.lc-btns {
+  margin-top: 4px;
+}
+
+/* .text-btn의 margin-left:auto가 단추를 오른쪽 끝으로 밀어 줄마다 따로 떨어져 보였다 — 왼쪽부터 나란히 */
+.lc-btns > .text-btn {
+  margin-left: 0;
+}
+
+.lc-judge-slots .settings-decision-slot {
+  display: block;
+  margin-top: 6px;
 }
 
 .lc-link {
