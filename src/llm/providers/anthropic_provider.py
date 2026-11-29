@@ -46,6 +46,11 @@ class AnthropicProvider(BaseLlmProvider):
         "https://console.anthropic.com/settings/keys 에서 키 발급",
         "설정 ▸ LLM 연결의 입력 칸에 붙여 넣고 「저장」",
     )
+    # 설정 화면 칸(base.connection_info) — 기본 모델을 저장할 칸은 없다(앱이 정한다)
+    KEY_ID = "anthropic"
+    KEY_REQUIRED = True
+    KEY_PLACEHOLDER = "API 키 붙여 넣기"
+    HELP_URL = "https://console.anthropic.com/settings/keys"
 
     # 목록은 API(/v1/models)에서 받는다 — 손으로 적은 목록은 반년이면 낡는다(2026-09-05:
     # 목록이 sonnet-4 하나였다). 아래는 API를 못 부를 때의 폴백이자 층(cost) 힌트다.

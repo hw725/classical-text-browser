@@ -428,7 +428,8 @@ async def api_llm_accounts():
         "status": "ready" | "needs_signin" | "needs_key" | "offline",
         "note": "사람이 읽을 한 줄",
         "group": "vendor" | "relay" | "local" | "signin",  # 화면 묶음
-        "in_auto": true               # 「자동」 순서(LLM_AUTO_ORDER)에 들어 있는가
+        "in_auto": true,              # 「자동」 순서(LLM_AUTO_ORDER)에 들어 있는가
+        "connection": {...}           # 설정 화면 칸 정의(공급자의 connection_info — 키 값은 없다)
     }, ...]}
     순서: 「자동」 순서의 것이 먼저(시도 순서 그대로), 그다음 자동에 없는 공급자(고를 수만 있다).
 
@@ -460,6 +461,7 @@ async def api_llm_accounts():
             "plan": None,
             "group": provider_group(provider),
             "in_auto": bool(in_auto(provider.provider_id)) if in_auto else True,
+            "connection": _connection_info(provider),
         }
 
         try:
@@ -577,6 +579,27 @@ async def api_llm_accounts():
         else router_inst.providers
     )
     return {"providers": list(await asyncio.gather(*(_one(p) for p in listed)))}
+
+
+def _connection_info(provider) -> dict:
+    """설정 화면 한 연결의 칸 정의(키·주소·모델 칸이 있는가). 공급자가 모르면 빈 칸 정의.
+
+    왜 감싸는가: 시험의 가짜 공급자는 connection_info가 없을 수 있다 — 칸 정의 하나 때문에
+    연결 목록 전체가 죽으면 안 된다.
+    """
+    empty = {
+        "key_id": None, "key_required": False, "key_placeholder": "", "help_url": None,
+        "url_field": None, "url_value": None, "url_default": None, "model_field": None,
+        "model_list": False, "builtin_model": None, "overflow_only": False,
+    }
+    fn = getattr(provider, "connection_info", None)
+    if not callable(fn):
+        return empty
+    try:
+        info = fn()
+    except Exception:  # noqa: BLE001
+        return empty
+    return {**empty, **(info if isinstance(info, dict) else {})}
 
 
 async def _default_model_info(provider) -> dict:

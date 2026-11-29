@@ -206,6 +206,12 @@ class OpenAiOAuthProvider(OpenAiProvider):
         "npx -y openai-oauth   (Windows에서는 start_server.bat가 자동 기동)",
         "브라우저가 열리면 ChatGPT 계정으로 로그인",
     )
+    # 설정 화면 칸(base.connection_info) — 부모(OpenAI 키)의 값을 덮는다: 키 없음, 기본 모델은 .env
+    KEY_ID = None
+    KEY_REQUIRED = False
+    KEY_PLACEHOLDER = ""
+    HELP_URL = None
+    MODEL_FIELD = "openai_oauth_model"
 
     # is_available()에서 발견한 프록시 URL을 캐싱.
     # 매 호출마다 포트 스캔을 반복하지 않기 위함.

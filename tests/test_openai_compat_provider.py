@@ -580,7 +580,9 @@ def test_accounts_and_models_carry_group_and_in_auto(clean_env, tmp_path):
     assert NEW_IDS | set(OLD_AUTO) <= set(accounts)
     assert accounts["openrouter"]["group"] == "relay"
     assert accounts["lmstudio"]["group"] == "local"
-    assert accounts["ollama"]["group"] == "signin"
+    # Ollama는 《이 PC에서 도는 것》(설정 화면 재구성, 사용자 결정 2026-11-29 — 전에는 signin)
+    assert accounts["ollama"]["group"] == "local"
+    assert accounts["openai_oauth"]["group"] == "signin"
     assert accounts["anthropic"]["group"] == "vendor"
     assert accounts["openrouter"]["in_auto"] is False
     assert accounts["ollama"]["in_auto"] is True

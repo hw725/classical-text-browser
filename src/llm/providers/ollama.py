@@ -181,6 +181,33 @@ class OllamaProvider(BaseLlmProvider):
         "ollama serve   (서버가 이미 떠 있으면 생략)",
         "ollama signin  (클라우드 모델을 쓸 때만 — 브라우저가 열립니다)",
     )
+    # 설정 화면 칸(base.connection_info) — 키 없음, 주소·기본 글 모델은 서고 .env
+    URL_FIELD = "ollama_url"
+    MODEL_FIELD = "ollama_text_model"
+
+    def group(self) -> str:
+        """화면 묶음은 《이 PC에서 도는 것》(local)이다 — 로그인이 필요한 것은 클라우드 모델뿐이다.
+
+        setup_kind는 cli_signin 그대로 둔다(로그인 안내·계정 조회가 그 값을 본다). 묶음만 다르게 —
+        사용자 결정(2026-11-29 설정 화면): Ollama·LM Studio는 《이 PC에서 도는 것》.
+        """
+        return "local"
+
+    def connection_url(self) -> str | None:
+        """지금 부르는 주소 — 사용자 이름·쿼리가 든 주소는 보이지 않는다(키가 묻어 있을 수 있다)."""
+        from core.env_settings import validate_base_url
+
+        try:
+            url = self._url
+        except Exception:  # noqa: BLE001 — 원격 요청이면 주소를 보이지 않는다
+            return None
+        return url if validate_base_url(url) is None else None
+
+    def connection_info(self) -> dict:
+        info = super().connection_info()
+        info["url_default"] = "http://127.0.0.1:11434"
+        info["builtin_model"] = self.DEFAULT_TEXT_MODEL
+        return info
 
     async def account_info(self) -> dict | None:
         """ollama.com 로그인 계정을 조회한다.

@@ -37,6 +37,11 @@ class OpenAiProvider(BaseLlmProvider):
         "https://platform.openai.com/api-keys 에서 키 발급",
         "설정 ▸ LLM 연결의 입력 칸에 붙여 넣고 「저장」",
     )
+    # 설정 화면 칸(base.connection_info). 상속하는 OAuth·호환 셋은 자기 값으로 덮는다
+    KEY_ID = "openai"
+    KEY_REQUIRED = True
+    KEY_PLACEHOLDER = "API 키 붙여 넣기"
+    HELP_URL = "https://platform.openai.com/api-keys"
 
     def _create_client(self):
         """AsyncOpenAI 클라이언트 생성.

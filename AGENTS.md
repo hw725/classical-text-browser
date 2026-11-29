@@ -244,7 +244,7 @@ src/app/
   (`npx -y openai-oauth`, 포트 10531–10540 스캔, Bearer 토큰 `oauth-proxy` 하드코딩)와
   SikuRoBERTa 표점 Docker(punctuation-service/.env 존재 시)를 자동 기동.
 - 프론트(static/)가 약 4.7만 줄 — index.html 약 5.1천 줄 단일 파일, workspace.css 약 8.2천 줄,
-  JS 34개(약 3.3만 줄). 테스트 130파일 — 그중 화면 JS를 node로 돌리는 것(`tests/js_harness.py`)은
+  JS 35개(약 3.3만 줄). 테스트 131파일 — 그중 화면 JS를 node로 돌리는 것(`tests/js_harness.py`)은
   `tests/test_annotation_editor_js.py`(2026-09-16 Codex 교차검증 반영 때 처음)·
   `tests/test_entity_manager_js.py`(D-128)·`tests/test_structure_jev.py`·
   `tests/test_read_path_writes.py`(화면을 열기만 해도 쓰던 것, 2026-09-30)·
@@ -253,7 +253,8 @@ src/app/
   `tests/test_sweep_20261011.py`(2026-10-11 전수 결함 B-012~B-077과 릴리스 리뷰 B-078·시험 정리 B-079의 회귀 — 인용·현토·번역 좌표, 번역 집계, 시작 행 옮기기,
   사전 활성화, 백업·.env·휴지통 데이터 손실, 이스케이프)·
   `tests/test_default_models_20261018.py`(《자동》 기본 모델과 앞 순위 실패 알림 문구, D-143)·
-  `tests/test_model_choice_memory_20261018.py`(작업 화면 「모델」 칸이 새로고침 뒤에도 고른 모델을 기억, D-143). **CI는 빠른 계층만** — `.github/workflows/tests.yml`이 main에 올릴 때마다
+  `tests/test_model_choice_memory_20261018.py`(작업 화면 「모델」 칸이 새로고침 뒤에도 고른 모델을 기억, D-143)·
+  `tests/test_llm_connections_js.py`(설정 「LLM 연결」 ①~④ — 종류 묶기·브라우저 키·「자동」 순서·이미지 입력 《모름》, 2026-11-29). **CI는 빠른 계층만** — `.github/workflows/tests.yml`이 main에 올릴 때마다
   빈 Windows 서버에서 `-m "not slow"`를 돌린다(D-144, 2026-10-20). slow·network 시험과 실제 OCR 모델 품질은 CI 밖이다.
   (이미지 기본 kimi-k3는 `tests/test_vision_default_20261018.py`, 글 기본이 없을 때 glm 대체는
   `tests/test_text_fallback_20261018.py`가 본다 — 둘 다 화면 JS는 돌리지 않는다.)

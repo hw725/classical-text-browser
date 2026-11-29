@@ -6,7 +6,8 @@
  *   알려면 GitHub 저장소를 직접 봐야 했다. 처음 쓰는 사람에게 둘 다 넘기 어려운 문턱이다.
  *
  * 무엇을 하는가:
- *   - 프로바이더 카드마다 키 입력칸 (저장하면 **서고 .env**에 쓴다 — 앱을 갈아도 남는다)
+ *   - 서고 .env에 키를 저장하는 줄(_llmKeyRow) — 2026-11-29부터 설정 ② 「고급: 서버(.env)에 저장」 안에
+ *     들어간다. 기본 키 저장은 이 브라우저다(llm-connections.js). 연결 화면 본체도 그 파일이다
  *   - Ollama가 도는지 눌러서 확인
  *   - 새 판 확인과 내려받기 (고친 파일이 남아 있으면 받지 않는다)
  *
@@ -25,6 +26,8 @@ const PROVIDER_KEY_HELP = {
   // D-136·D-139 — TypeSafe 키가 없을 때의 OpenRouter 경유 Jev(편성 판정의 주)와, Jev가 실패한 호출만
   // 대신 답하는 Perplexity decider v1.1을 부른다
   openrouter: { label: "OpenRouter API 키", placeholder: "sk-or-…" },
+  // OpenAI 호환 주소(D-154)의 키 — 설정 ② 「고급: 서버(.env)에 저장」이 이 줄을 쓴다
+  openai_compat: { label: "OpenAI 호환 주소 키", placeholder: "키(있으면)" },
   // D-135 — 주소에 계정 id가 들어가 칸이 둘이다(아래 _loadDecisionModels가 extra_keys로 붙인다)
   cloudflare: { label: "Cloudflare API 토큰", placeholder: "Workers AI 권한 토큰" },
   cloudflare_account: { label: "Cloudflare 계정 id(Account ID)", placeholder: "32자리 계정 id" },
@@ -62,17 +65,13 @@ async function _loadDecisionModels(check = false) {
     btn.textContent = "확인 중…";
   }
   try {
-    const [res, kr] = await Promise.all([
-      fetch(`/api/settings/decision-models${check ? "?check=true" : ""}`),
-      fetch("/api/settings/llm-keys"),
-    ]);
+    const res = await fetch(`/api/settings/decision-models${check ? "?check=true" : ""}`);
     if (!res.ok) {
       box.innerHTML = '<div class="placeholder">판정 모델 상태를 확인하지 못했습니다.</div>';
       return;
     }
     const data = await res.json();
     const models = data.models || [];
-    const keyState = kr.ok ? (await kr.json()).keys || {} : {};
     if (gen !== _decisionModelsGen) return; // 더 새 요청이 있다
     if (!check && typing()) return; // 치는 중 — 지우지 않는다
     box.innerHTML = "";
@@ -100,30 +99,14 @@ async function _loadDecisionModels(check = false) {
       note.textContent = m.role + (m.detail ? ` — ${m.detail}` : "");
       row.appendChild(note);
 
-      // 가입 안내는 키가 없거나 연결이 실패했을 때만 — 키가 있으면 《연결 확인》만 남긴다
-      if ((m.status === "needs_key" || m.status === "error") && (m.steps || []).length) {
-        const steps = document.createElement("ol");
-        steps.className = "settings-llm-steps";
-        for (const s of m.steps) {
-          const li = document.createElement("li");
-          li.textContent = s;
-          steps.appendChild(li);
-        }
-        if (m.signup_url) {
-          const li = document.createElement("li");
-          const a = document.createElement("a");
-          a.href = m.signup_url;
-          a.target = "_blank";
-          a.rel = "noopener";
-          a.textContent = m.signup_url;
-          a.style.wordBreak = "break-all"; // 좁은 설정 패널에서 주소가 옆으로 잘리지 않게
-          li.append("주소: ", a);
-          steps.appendChild(li);
-        }
-        row.appendChild(steps);
+      // 키 칸은 여기 두지 않는다 — OpenRouter 키는 하나이고(D-154) 설정 ②에서 넣는다(2026-11-29
+      // 재구성: 이 칸 전체가 OpenRouter의 ③ 「판정 모델」 줄로 옮겨졌다). 키가 없으면 그 자리만 알린다.
+      if (m.status === "needs_key") {
+        const need = document.createElement("div");
+        need.className = "settings-llm-note";
+        need.textContent = "위 ②에 OpenRouter 키를 넣으면 판정 모델도 그 키로 돕니다.";
+        row.appendChild(need);
       }
-      row.appendChild(_llmKeyRow(m.id, keyState));
-      for (const extraId of m.extra_keys || []) row.appendChild(_llmKeyRow(extraId, keyState));
       box.appendChild(row);
     }
     // 다른 플랫폼은 《추가 예정》으로만 적는다(사용자 결정 2026-10-17) — 키 칸을 두지 않는다
@@ -437,96 +420,9 @@ function _oauthRow() {
   return wrap;
 }
 
-/**
- * Ollama·OpenAI(OAuth) 카드의 《자동 모드 기본 모델》 칸 (D-143).
- * 입력: dm — /api/llm/accounts 항목의 default_model. 출력: 붙일 요소.
- *
- * 왜: 「모델」 드롭다운이 《자동(폴백순서)》이면 공급자마다 기본 모델로 간다. 4월에 넣은 기본 모델이
- * 이 PC에 없어 앞 두 순위가 반년 동안 실패했고 아무도 몰랐다(2026-10-18). 카드에서 지금 기본 모델과
- * 목록에 있는지를 보이고 바로 고르게 한다. 고르면 서고 .env에 저장한다 — 저장 단추를 따로 두지
- * 않는다(판정 모델 칸과 같은 이유: 고르고 잊은 값이 남는다).
- */
-function _defaultModelRow(dm) {
-  const wrap = document.createElement("div");
-  wrap.className = "settings-default-model"; // 카드 안에 들어가므로 카드 테두리(settings-llm-row)를 겹치지 않는다
-  const label = document.createElement("label");
-  label.className = "settings-decision-slot";
-  label.textContent = "자동 모드 기본 모델 ";
-  const select = document.createElement("select");
-  select.className = "bib-input";
-  select.setAttribute("aria-label", "자동 모드 기본 모델");
-  select.appendChild(new Option(`앱 기본 (${dm.builtin})`, ""));
-  for (const name of dm.choices || []) select.appendChild(new Option(name, name));
-  const current = dm.source === "env" ? dm.model : "";
-  if (current && !(dm.choices || []).includes(current)) {
-    select.appendChild(new Option(`${current} (목록에 없음)`, current));
-  }
-  select.value = current;
-  select.dataset.saved = current;
-  select.addEventListener("change", () =>
-    _saveDefaultModel({ [dm.env_key]: select.value }, select, "기본 모델을 저장했습니다.")
-  );
-  label.appendChild(select);
-  wrap.appendChild(label);
-
-  if (dm.effort_key) {
-    const el = document.createElement("label");
-    el.className = "settings-decision-slot";
-    el.textContent = "추론 강도 ";
-    const es = document.createElement("select");
-    es.className = "bib-input";
-    es.setAttribute("aria-label", "추론 강도");
-    es.appendChild(new Option(`앱 기본 (${dm.effort_builtin})`, ""));
-    for (const e of dm.efforts || []) es.appendChild(new Option(e, e));
-    const cur = dm.effort_source === "env" ? dm.effort : "";
-    es.value = cur;
-    es.dataset.saved = cur;
-    es.addEventListener("change", () =>
-      _saveDefaultModel({ [dm.effort_key]: es.value }, es, "추론 강도를 저장했습니다.")
-    );
-    el.appendChild(es);
-    wrap.appendChild(el);
-  }
-
-  const note = document.createElement("div");
-  note.className = "settings-llm-note";
-  note.textContent = dm.listed
-    ? `지금 ${dm.model}(으)로 갑니다. 「모델」 칸에서 따로 고른 호출은 이 값을 쓰지 않습니다.`
-    : dm.substitute
-      ? `기본 모델 ${dm.model}이(가) 목록에 없어 ${dm.substitute}(으)로 대신 갑니다 — 위에서 고를 수 있습니다.`
-      : `지금 기본 모델 ${dm.model}이(가) 목록에 없어 자동 모드에서 이 공급자를 건너뜁니다 — 위에서 고르세요.`;
-  wrap.appendChild(note);
-  return wrap;
-}
-
-/** 기본 모델·추론 강도 저장. 실패하면 고르기 전 값으로 되돌린다 — 화면이 서버와 다른 값을 보이지 않게. */
-async function _saveDefaultModel(payload, select, okMessage) {
-  select.disabled = true;
-  try {
-    const res = await fetch("/api/settings/llm-keys", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      // 서버 검사(400)는 error, FastAPI 형식 검사(422)는 detail(목록)에 까닭을 싣는다
-      const detail = Array.isArray(data.detail)
-        ? data.detail.map((d) => d.msg).join("; ")
-        : data.detail;
-      throw new Error(data.error || detail || `HTTP ${res.status}`);
-    }
-    select.dataset.saved = select.value;
-    showToast(okMessage, "success");
-    if (typeof _loadLlmAccounts === "function") await _loadLlmAccounts();
-    document.dispatchEvent(new CustomEvent("llm-accounts-changed"));
-  } catch (e) {
-    select.value = select.dataset.saved ?? "";
-    showToast(`저장하지 못했습니다(앞 값으로 되돌림): ${e.message}`, "error");
-  } finally {
-    select.disabled = false;
-  }
-}
+// 《자동 모드 기본 모델》·《추론 강도》 칸(D-143)은 llm-connections.js의 ③ 「모델 고르기」로 옮겼다
+// (2026-11-29 재구성) — 같은 서고 .env 칸(OLLAMA_TEXT_MODEL·OPENAI_OAUTH_MODEL·OPENAI_OAUTH_EFFORT)에
+// 고르면 바로 저장한다.
 
 /** Ollama 카드에 붙는 《지금 도는지 확인》 줄. */
 function _ollamaRow() {
@@ -1013,8 +909,8 @@ async function _wizardLlm(body) {
   }
   body.innerHTML = `
     <p class="wizard-lead">번역·주석 초안, 목차 읽기에 씁니다. <b>하나만 연결돼 있어도</b> 됩니다.
-      키는 서고 폴더에 저장되므로 앱을 갈아도 남고, 화면 어디에도 키 전체는 나오지 않습니다.
-      지금 없으면 그냥 「마침」 — 설정 ▸ LLM 연결에서 언제든 넣습니다.</p>
+      키는 <b>이 브라우저에만</b> 저장되고, 화면 어디에도 키 전체는 나오지 않습니다(서고 .env에 두려면
+      각 칸의 「고급」). 지금 없으면 그냥 「마침」 — 설정 ▸ LLM 연결에서 언제든 넣습니다.</p>
     <div id="wizard-llm-list" class="settings-llm-list"></div>`;
   const box = document.getElementById("wizard-llm-list");
 
@@ -1034,8 +930,14 @@ async function _wizardLlm(body) {
   // 이 단계는 《번역·주석 초안》용 LLM 키만 받는다 — 판정 모델 키(Perplexity·TypeSafe·OpenRouter·
   // Cloudflare)는 설정 ▸ 판정 모델에서 넣는다. 전에는 PROVIDER_KEY_HELP 전체를 돌아 그 키들까지
   // 같은 목록에 보였고, Cloudflare는 《 API 키》 꼬리가 없어 이름도 이상했다(2026-10-11 재확인).
+  // 키는 이 브라우저에 — 설정 ②와 같은 줄(llm-connections.js::lcBrowserKeyRow, 2026-11-29)
   for (const pid of ["anthropic", "openai", "gemini"]) {
-    card(PROVIDER_KEY_HELP[pid].label.replace(" API 키", "")).appendChild(_llmKeyRow(pid, keyState));
+    const help = PROVIDER_KEY_HELP[pid];
+    card(help.label.replace(" API 키", "")).appendChild(
+      typeof lcBrowserKeyRow === "function"
+        ? lcBrowserKeyRow(pid, help.label, help.placeholder, keyState[pid] || {}, null)
+        : _llmKeyRow(pid, keyState),
+    );
   }
   const ollamaCard = card("Ollama (내 컴퓨터, 무료)");
   ollamaCard.appendChild(_ollamaRow());

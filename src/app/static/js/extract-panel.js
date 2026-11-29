@@ -208,8 +208,10 @@ async function _loadExtractModels() {
     select.appendChild(auto);
 
     for (const m of Array.isArray(models) ? models : []) {
-      // 비전이 되는 모델만 — OCR은 이미지를 봐야 한다.
-      if (!m.vision || !m.available) continue;
+      // 비전이 안 되는 모델(false)은 뺀다 — OCR은 이미지를 봐야 한다. 《모름》(null — LM Studio·호환
+      // 주소, D-154)은 빼지 않고 그렇다고 적는다. 빼면 그 연결을 고를 길이 없다.
+      const visionUnknown = m.vision === null || m.vision === undefined;
+      if (m.vision === false || !m.available) continue;
       const opt = document.createElement("option");
       opt.value = `${m.provider}:${m.model}`;
       // 과금 방식을 이름에 함께 적는다. 《free》만 보고 공짜로 오해하면 안 된다.
@@ -217,7 +219,7 @@ async function _loadExtractModels() {
         m.provider === "ollama"
           ? (m.model || "").includes("cloud") ? "구독 한도" : "로컬 무료"
           : m.provider === "openai_oauth" ? "구독 한도" : "종량 과금";
-      opt.textContent = `${m.display || m.model} — ${billing}`;
+      opt.textContent = `${m.display || m.model} — ${billing}${visionUnknown ? " [이미지 입력 여부 모름]" : ""}`;
       select.appendChild(opt);
     }
     select.dataset.loaded = "1";

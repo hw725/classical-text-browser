@@ -381,120 +381,13 @@ async function _loadSettings() {
  *   그 사실이 화면에 보여야 한다(D-056).
  */
 
-const _LLM_STATUS_LABEL = {
-  ready: "연결됨",
-  needs_signin: "로그인 필요",
-  needs_key: "키 필요",
-  offline: "실행 안 됨",
-  no_model: "모델 없음",
-  checking: "확인 중",
-};
-
+/**
+ * 설정 「LLM 연결」을 다시 그린다 — 본체는 llm-connections.js(①~④ 흐름, 2026-11-29 재구성).
+ * 이 이름은 남긴다: 키 저장(setup-panel.js)·모델 받기 뒤에 이 함수를 부르는 곳이 여럿이다.
+ */
 async function _loadLlmAccounts() {
-  const box = document.getElementById("settings-llm-accounts");
-  if (!box) return;
-
-  try {
-    const res = await fetch("/api/llm/accounts");
-    if (!res.ok) {
-      box.innerHTML = '<div class="placeholder">연결 상태를 확인하지 못했습니다.</div>';
-      return;
-    }
-    const data = await res.json();
-    // 어떤 키가 이미 들어 있는가(값이 아니라 《있는가》만 온다 — D-102)
-    let keyState = {};
-    try {
-      const kr = await fetch("/api/settings/llm-keys");
-      if (kr.ok) keyState = (await kr.json()).keys || {};
-    } catch (_) {
-      /* 키 상태를 못 읽어도 연결 목록은 보여 준다 */
-    }
-    const providers = data.providers || [];
-    if (!providers.length) {
-      box.innerHTML = '<div class="placeholder">등록된 프로바이더가 없습니다.</div>';
-      return;
-    }
-
-    box.innerHTML = "";
-    for (const p of providers) {
-      const row = document.createElement("div");
-      row.className = `settings-llm-row llm-${p.status}`;
-
-      const head = document.createElement("div");
-      head.className = "settings-llm-head";
-
-      const name = document.createElement("span");
-      name.className = "settings-llm-name";
-      name.textContent = p.display_name;
-      head.appendChild(name);
-
-      const badge = document.createElement("span");
-      badge.className = `settings-llm-badge llm-badge-${p.status}`;
-      badge.textContent = _LLM_STATUS_LABEL[p.status] || p.status;
-      head.appendChild(badge);
-
-      // 과금 방식은 늘 보인다. 구독형이 《무료》로 오해되지 않도록.
-      const billing = document.createElement("span");
-      billing.className = "settings-llm-billing";
-      billing.textContent =
-        { metered: "종량 과금", subscription: "구독 한도", free: "로컬 무료", unknown: "확인 중" }[
-          p.billing_model
-        ] || p.billing_model;
-      head.appendChild(billing);
-
-      row.appendChild(head);
-
-      const note = document.createElement("div");
-      note.className = "settings-llm-note";
-      // 백엔드가 **강조**를 마크다운처럼 보내므로 그대로 두지 않고 벗긴다.
-      note.textContent = (p.note || "").replace(/\*\*/g, "");
-      row.appendChild(note);
-
-      // 아직 못 쓰는 프로바이더만 《무엇을 해야 하는가》를 펼쳐 보여 준다.
-      if (p.status !== "ready" && (p.setup_steps || []).length) {
-        const steps = document.createElement("ol");
-        steps.className = "settings-llm-steps";
-        for (const s of p.setup_steps) {
-          const li = document.createElement("li");
-          li.textContent = s;
-          steps.appendChild(li);
-        }
-        row.appendChild(steps);
-      }
-
-      // 키로 붙는 곳은 여기서 바로 넣는다 — .env를 메모장으로 여는 일이 없게(D-102).
-      if (p.setup_kind === "env_key" && typeof _llmKeyRow === "function") {
-        row.appendChild(_llmKeyRow(p.provider_id, keyState));
-      }
-      if (p.provider_id === "ollama" && typeof _ollamaRow === "function") {
-        row.appendChild(_ollamaRow());
-        // 비전 모델을 골라 받는다 — 기본은 클라우드(내려받는 파일 없음), 로그인하지 않을 PC는
-        // 로컬을 고른다(D-114). 서버가 떠 있으면 상태와 무관하게 보인다.
-        if (p.status !== "offline") row.appendChild(_ollamaPullRow(p));
-      }
-      // ChatGPT 계정 길은 단추로 프록시를 띄우고 로그인 창을 연다 — 로그를 열게 하지 않는다(D-107).
-      if (p.provider_id === "openai_oauth" && typeof _oauthRow === "function") {
-        row.appendChild(_oauthRow());
-      }
-      // 자동(폴백 순서) 모드의 기본 모델 — 지금 값·목록에 있는지·고르기(D-143)
-      if (p.default_model && typeof _defaultModelRow === "function") {
-        row.appendChild(_defaultModelRow(p.default_model));
-      }
-
-      box.appendChild(row);
-    }
-    // 《확인 중》이 있으면 뒤에서 마저 고른 결과를 몇 초 뒤 다시 받아 온다(최대 3번).
-    if (providers.some((p) => p.status === "checking")) {
-      _llmAccountsRecheck = (_llmAccountsRecheck || 0) + 1;
-      if (_llmAccountsRecheck <= 3) setTimeout(_loadLlmAccounts, 3000);
-    } else {
-      _llmAccountsRecheck = 0;
-    }
-  } catch (e) {
-    box.innerHTML = '<div class="placeholder">연결 상태를 확인하지 못했습니다.</div>';
-  }
+  if (typeof llmConnLoad === "function") await llmConnLoad();
 }
-let _llmAccountsRecheck = 0;
 let _pullPollTimer = null;
 
 /* ─── Ollama 비전 모델 골라 받기 (D-114) ─────────────────────────────── */
@@ -719,10 +612,16 @@ function _initLibraryControls() {
   // 터미널에서 로그인한 뒤 앱을 다시 켜지 않아도 되도록 다시 확인을 둔다.
   const refreshLlmBtn = document.getElementById("btn-refresh-llm-accounts");
   if (refreshLlmBtn) {
-    refreshLlmBtn.addEventListener("click", () => {
-      const box = document.getElementById("settings-llm-accounts");
-      if (box) box.innerHTML = '<div class="placeholder">확인 중...</div>';
-      _loadLlmAccounts();
+    // 화면을 비우지 않는다 — ①~④의 뼈대와 판정 칸(#lc-judge)이 그 안에 있다(llm-connections.js)
+    refreshLlmBtn.addEventListener("click", async () => {
+      refreshLlmBtn.disabled = true;
+      refreshLlmBtn.textContent = "확인 중…";
+      try {
+        await _loadLlmAccounts();
+      } finally {
+        refreshLlmBtn.disabled = false;
+        refreshLlmBtn.textContent = "다시 확인";
+      }
     });
   }
 }
@@ -2150,7 +2049,10 @@ function _fillLlmSelect(select, models) {
 
   select.innerHTML = '<option value="auto">자동 (폴백순서)</option>';
   for (const m of models) {
-    if (visionOnly && !m.vision) continue; // 비전 미지원 모델 제외
+    // 비전 미지원(false)만 뺀다. 《모름》(null — LM Studio·호환 주소, D-154)은 빼지 않고 그렇다고 적는다:
+    // 빼면 그 연결의 모델을 이미지 작업에 고를 길이 아예 없다(호출은 막지 않는다).
+    const visionUnknown = m.vision === null || m.vision === undefined;
+    if (visionOnly && m.vision === false) continue;
     const opt = document.createElement("option");
     opt.value = `${m.provider}:${m.model}`;
     const icon = m.available ? "●" : "○";
@@ -2158,7 +2060,7 @@ function _fillLlmSelect(select, models) {
       m.cost === "free" ? "" : m.cost === "subscription" ? " [구독 한도]" : " [유료]";
     // <option> 안에는 SVG를 넣을 수 없다 — 이모지(👁)는 OS 폰트에 따라
     // 렌더링이 크게 달라 텍스트 라벨로 표기한다.
-    const visionLabel = m.vision ? " [비전]" : "";
+    const visionLabel = m.vision ? " [비전]" : visionOnly && visionUnknown ? " [이미지 입력 여부 모름]" : "";
     opt.textContent = `${icon} ${m.display}${costLabel}${visionLabel}`;
     opt.disabled = !m.available;
     select.appendChild(opt);

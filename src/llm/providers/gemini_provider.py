@@ -36,6 +36,11 @@ class GeminiProvider(BaseLlmProvider):
         "https://aistudio.google.com/apikey 에서 키 발급",
         ".env에 GOOGLE_API_KEY=... 를 적고 서버 재시작",
     )
+    # 설정 화면 칸(base.connection_info)
+    KEY_ID = "gemini"
+    KEY_REQUIRED = True
+    KEY_PLACEHOLDER = "API 키 붙여 넣기"
+    HELP_URL = "https://aistudio.google.com/apikey"
 
     # 주요 모델 목록 (2026-02 기준)
     # Gemini 3 시리즈는 preview 상태. 안정성이 필요하면 2.5 사용.

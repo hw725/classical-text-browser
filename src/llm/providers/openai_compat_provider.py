@@ -245,6 +245,35 @@ class OpenAiCompatProvider(OpenAiProvider):
             host = ""
         return "local" if host in _LOOPBACK_HOSTS else "relay"
 
+    def connection_url(self) -> Optional[str]:
+        """지금 쓰는 주소(주소 칸이 있는 것만). 검사를 통과한 주소만 보인다."""
+        from core.env_settings import validate_base_url
+
+        if not self.spec.url_key:
+            return None
+        url = self._configured_url()
+        return url if url and validate_base_url(url) is None else None
+
+    def connection_info(self) -> dict:
+        """설정 화면 칸 — 설정표(CompatSpec)에서 낸다. 클래스 값(OpenAI 키)을 물려받지 않는다."""
+        info = super().connection_info()
+        is_or = self.spec.key_id == "openrouter"
+        info.update(
+            key_id=self.spec.key_id,
+            key_required=self.spec.key_required,
+            key_placeholder=(
+                "API 키 붙여 넣기" if is_or else ("키(있으면)" if self.spec.key_id else "")
+            ),
+            help_url="https://openrouter.ai/settings/keys" if is_or else None,
+            url_field=self.spec.url_key,
+            url_default=self.spec.default_url if self.spec.url_key else None,
+            model_field=self.spec.model_key,
+            # 호환 주소는 무엇이 붙을지 몰라 /models를 주지 않는 서버도 있다 — 화면은 직접 입력
+            model_list=self.spec.provider_id != OPENAI_COMPAT.provider_id,
+            builtin_model=None,  # 앱이 정한 기본 모델이 없다(D-154)
+        )
+        return info
+
     # ── 가용성 ──
 
     async def is_available(self) -> bool:

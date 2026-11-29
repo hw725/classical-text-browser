@@ -149,6 +149,59 @@ class BaseLlmProvider(ABC):
     def __init__(self, config):
         self.config = config
 
+    # ── 설정 화면 「LLM 연결」이 그리는 칸 ──
+    #
+    # 왜 공급자 클래스에 두는가: 화면(llm-connections.js)은 《이 연결에 키 칸이 있는가·주소 칸이
+    # 있는가·기본 모델을 어느 이름으로 저장하는가·모델 목록을 받을 수 있는가》를 알아야 한다.
+    # 그 표를 화면 JS에 따로 적으면 공급자를 늘릴 때 한쪽만 고쳐진다. 그래서 공급자가 자기 값을
+    # 갖고, `/api/llm/accounts`가 `connection`으로 실어 보낸다(connection_info).
+    #
+    #   KEY_ID          — 키 이름. 브라우저 저장(localStorage `ctb.llmKeys`)·요청 머리
+    #                     (X-CTB-LLM-Credentials)·서고 .env 저장(POST /api/settings/llm-keys)이
+    #                     모두 같은 이름을 쓴다. None이면 키 칸이 없다(로그인·로컬).
+    #   KEY_REQUIRED    — 키가 없으면 못 쓰는가(False면 《키가 필요하면》 칸).
+    #   KEY_PLACEHOLDER — 키 칸에 흐리게 보일 모양(예: sk-ant-…).
+    #   HELP_URL        — 키를 받는 곳(새 창 링크).
+    #   URL_FIELD       — 주소를 저장할 칸 이름(/api/settings/llm-keys). None이면 주소 칸이 없다.
+    #   MODEL_FIELD     — 「자동」에서 쓸 기본 모델을 저장할 칸 이름. None이면 앱이 정한다.
+    #   MODEL_LIST      — 모델 목록을 받을 수 있는가. False면 화면은 직접 입력 칸을 보인다.
+    KEY_ID: str | None = None
+    KEY_REQUIRED: bool = False
+    # 키 입력 칸 안내 글. 「sk-…」 같은 키 앞머리를 넣지 않는다 — /api/llm/accounts가
+    # 키처럼 보이는 문자열을 내보내지 않는다는 시험
+    # (test_accounts_route_never_leaks_api_keys)이 그것을 새는 키로 본다.
+    KEY_PLACEHOLDER: str = ""
+    HELP_URL: str | None = None
+    URL_FIELD: str | None = None
+    MODEL_FIELD: str | None = None
+    MODEL_LIST: bool = True
+
+    def connection_url(self) -> str | None:
+        """지금 쓰는 주소(화면에 보일 것). 주소 칸이 없는 공급자는 None."""
+        return None
+
+    def connection_info(self) -> dict:
+        """설정 화면 한 연결의 칸 정의 — 위 클래스 값을 dict로. `/api/llm/accounts`의 `connection`.
+
+        출력: {key_id, key_required, key_placeholder, help_url, url_field, url_value, url_default,
+               model_field, model_list, builtin_model, overflow_only}
+        url_value는 지금 쓰는 주소다. 키 값은 싣지 않는다(키는 KEY_ID 이름만).
+        """
+        return {
+            "key_id": self.KEY_ID,
+            "key_required": self.KEY_REQUIRED,
+            "key_placeholder": self.KEY_PLACEHOLDER,
+            "help_url": self.HELP_URL,
+            "url_field": self.URL_FIELD,
+            "url_value": self.connection_url(),
+            "url_default": None,
+            "model_field": self.MODEL_FIELD,
+            "model_list": self.MODEL_LIST,
+            "builtin_model": getattr(self, "DEFAULT_MODEL", "") or None,
+            # 「자동」에 넣어도 OAuth가 넘칠 때만 쓰는 공급자(claude_cli) — 순서 칸에 그렇게 적는다
+            "overflow_only": bool(getattr(self, "OVERFLOW_ONLY", False)),
+        }
+
     def group(self) -> str:
         """화면 묶음 — vendor(회사 API 키)·relay(여러 회사 중계)·local(이 PC)·signin(구독 로그인).
 
