@@ -205,6 +205,44 @@ export function decodeArgmax(logits, T, C, charlist) {
   return s;
 }
 
+/**
+ * decodeArgmax와 같은 글 + 글자마다의 확신도(그 자리에서 고른 글자의 확률).
+ * 출력: { text, conf: [글자 수만큼 0~1] }.
+ * 모델 출력이 이미 확률(0~1, 합 1)이면 그대로 쓰고, 아니면(로짓) softmax로 바꾼다 — 자리마다 따로 본다.
+ * 왜 따로 두는가: 글자는 decodeArgmax와 한 글자도 다르면 안 된다(시험이 둘을 맞춰 본다). 확신도는 덧붙이는 것뿐이다.
+ */
+export function decodeArgmaxConf(logits, T, C, charlist) {
+  let text = "";
+  const conf = [];
+  for (let t = 0; t < T; t++) {
+    const o = t * C;
+    let best = 0;
+    let bv = logits[o];
+    for (let c = 1; c < C; c++) {
+      const v = logits[o + c];
+      if (v > bv) {
+        bv = v;
+        best = c;
+      }
+    }
+    if (best === 0) break;
+    let isProb = true;
+    let sum = 0;
+    let sumExp = 0;
+    for (let c = 0; c < C; c++) {
+      const v = logits[o + c];
+      if (v < 0 || v > 1) isProb = false;
+      sum += v;
+      sumExp += Math.exp(v - bv);
+    }
+    const p = isProb && Math.abs(sum - 1) < 1e-3 ? bv : 1 / sumExp;
+    const ch = charlist[best - 1];
+    text += ch;
+    for (let k = Array.from(ch).length; k > 0; k--) conf.push(p);
+  }
+  return { text, conf };
+}
+
 /** NDLOCR 원본: 「、」「。」 앞뒤의 ASCII 공백을 지운다. */
 export function stripSpacesAroundJaPunct(text) {
   for (const p of ["、", "。"]) {
@@ -212,6 +250,29 @@ export function stripSpacesAroundJaPunct(text) {
     text = text.split(`${p} `).join(p);
   }
   return text;
+}
+
+/**
+ * stripSpacesAroundJaPunct와 같은 일을 확신도 목록과 함께 한다(지운 공백 자리의 확신도도 뺀다).
+ * 입력·출력: { text, conf }. 글은 stripSpacesAroundJaPunct(text)와 같다(시험이 맞춰 본다).
+ */
+export function stripSpacesConf(r) {
+  const chars = Array.from(r.text);
+  const conf = r.conf || [];
+  // 원본은 「 、」「、 」을 차례로 바꾼다 — 바꾼 뒤 새로 붙은 공백까지 다시 보지 않는다. 같은 결과를 내려고 문자열 셈을 그대로 따라 한다.
+  let cur = chars.map((ch, i) => ({ ch, c: conf[i] }));
+  for (const p of ["、", "。"]) {
+    for (const before of [true, false]) {
+      const out = [];
+      for (let i = 0; i < cur.length; i++) {
+        if (before && cur[i].ch === " " && cur[i + 1] && cur[i + 1].ch === p) continue;
+        out.push(cur[i]);
+        if (!before && cur[i].ch === p && cur[i + 1] && cur[i + 1].ch === " ") i++;
+      }
+      cur = out;
+    }
+  }
+  return { text: cur.map((x) => x.ch).join(""), conf: cur.map((x) => x.c) };
 }
 
 const cpLen = (s) => Array.from(s).length; // 파이썬 len()은 코드포인트를 센다
@@ -232,9 +293,9 @@ function lineBoxes(root) {
  * NDLOCR-Lite로 쪽 한 장을 읽는다.
  * 입력:
  *   img: RGB 이미지
- *   run: { detect(img) → detections, read(modelKey, crop) → 글자 }  modelKey ∈ "p30"|"p50"|"p100"
+ *   run: { detect(img) → detections, read(modelKey, crop) → { text, conf } (글만 돌려줘도 된다) }  modelKey ∈ "p30"|"p50"|"p100"
  *   onProgress(done, total): 행 인식 진행
- * 출력: [{ text, bbox:[x1,y1,x2,y2] }] — 읽는 차례(문서 순서)
+ * 출력: [{ text, conf(글자별 확신도|null), bbox:[x1,y1,x2,y2] }] — 읽는 차례(문서 순서)
  */
 export async function ndlocrPage(img, run, onProgress) {
   const dets = await run.detect(img);
@@ -268,7 +329,18 @@ export async function ndlocrPage(img, run, onProgress) {
   }
   const crops = lines.map((l) => cropPy(img, l.x, l.y, l.x + l.w, l.y + l.h));
   const texts = await cascadeRecognize(lines, crops, run.read, onProgress);
-  return lines.map((l, i) => ({ text: texts[i], bbox: [l.x, l.y, l.x + l.w, l.y + l.h] }));
+  return lines.map((l, i) => ({ text: texts[i].text, conf: texts[i].conf, bbox: [l.x, l.y, l.x + l.w, l.y + l.h] }));
+}
+
+/** 인식기 답을 { text, conf }로 맞춘다 — 가짜 실행기(시험)는 글만 돌려줄 수 있다. 글만 오면 확신도는 비운다(null). */
+function asRead(r) {
+  if (r && typeof r === "object") return { text: r.text || "", conf: r.conf || null };
+  return { text: r || "", conf: null };
+}
+
+/** 두 답을 잇는다(가로로 긴 행을 반으로 나눠 읽은 때). 한쪽이라도 확신도가 없으면 null. */
+function joinReads(a, b) {
+  return { text: a.text + b.text, conf: a.conf && b.conf ? a.conf.concat(b.conf) : null };
 }
 
 /**
@@ -278,36 +350,37 @@ export async function ndlocrPage(img, run, onProgress) {
  *   그 외  → 100자 모델. 98자 이상이고 가로 행이면 반으로 잘라 따로 읽어 잇는다.
  */
 async function cascadeRecognize(lines, crops, read, onProgress) {
-  const out = new Array(lines.length).fill("");
+  const out = new Array(lines.length).fill(null);
   let done = 0;
   const total = lines.length;
   const tick = () => onProgress && onProgress(++done, total);
   const safeRead = async (key, crop) => {
-    if (crop.width === 0 || crop.height === 0) return "";
-    return stripSpacesAroundJaPunct((await read(key, crop)) || "");
+    if (crop.width === 0 || crop.height === 0) return { text: "", conf: [] };
+    const r = asRead(await read(key, crop));
+    return r.conf ? stripSpacesConf(r) : { text: stripSpacesAroundJaPunct(r.text), conf: null };
   };
   for (let i = 0; i < lines.length; i++) {
     const crop = crops[i];
     let level = lines[i].pcc === 3 ? 30 : lines[i].pcc === 2 ? 50 : 100;
-    let text = "";
+    let r = { text: "", conf: [] };
     if (level === 30) {
-      text = await safeRead("p30", crop);
-      if (cpLen(text) >= 25) level = 50;
+      r = await safeRead("p30", crop);
+      if (cpLen(r.text) >= 25) level = 50;
     }
     if (level === 50) {
-      text = await safeRead("p50", crop);
-      if (cpLen(text) >= 45) level = 100;
+      r = await safeRead("p50", crop);
+      if (cpLen(r.text) >= 45) level = 100;
     }
     if (level === 100) {
-      text = await safeRead("p100", crop);
-      if (cpLen(text) >= 98 && crop.height < crop.width) {
+      r = await safeRead("p100", crop);
+      if (cpLen(r.text) >= 98 && crop.height < crop.width) {
         const mid = Math.floor(crop.width / 2);
         const left = cropPy(crop, 0, 0, mid, crop.height);
         const right = cropPy(crop, mid, 0, crop.width, crop.height);
-        text = (await safeRead("p100", left)) + (await safeRead("p100", right));
+        r = joinReads(await safeRead("p100", left), await safeRead("p100", right));
       }
     }
-    out[i] = text;
+    out[i] = r;
     tick();
   }
   return out;
@@ -341,14 +414,14 @@ export async function kotenPage(img, run, onProgress) {
       onProgress && onProgress(++done, lines.length);
       continue;
     }
-    const text = (await run.read(crop)) || "";
+    const { text, conf } = asRead(await run.read(crop));
     const ord = l.el.attrs.ORDER;
-    res.push({ text, bbox: [l.x, l.y, l.x + l.w, l.y + l.h], order: ord === undefined ? idx : parseInt(ord, 10) });
+    res.push({ text, conf, bbox: [l.x, l.y, l.x + l.w, l.y + l.h], order: ord === undefined ? idx : parseInt(ord, 10) });
     onProgress && onProgress(++done, lines.length);
   }
   // 안정 정렬(파이썬 list.sort와 같다)
   return res
     .map((r, i) => [r, i])
     .sort((a, b) => a[0].order - b[0].order || a[1] - b[1])
-    .map(([r]) => ({ text: r.text, bbox: r.bbox }));
+    .map(([r]) => ({ text: r.text, conf: r.conf, bbox: r.bbox }));
 }

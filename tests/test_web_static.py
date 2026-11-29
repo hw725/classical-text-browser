@@ -578,14 +578,17 @@ console.log(JSON.stringify(res));
 
 
 def _run_node_js(tmp_path: Path, body: str) -> object:
-    """web/js의 모듈을 B(batch)·L(llm)·Pd(paddle)로 불러 body를 돌리고 마지막 줄 JSON을 읽는다."""
+    """web/js의 모듈을 B(batch)·L(llm)·Pd(paddle)·Pr(proof)·Pl(pipeline)로 불러 body를 돌리고
+    마지막 줄 JSON을 읽는다."""
     node = _node_or_skip()
     js = (WEB / "js").as_uri()
     driver = tmp_path / "drive_js.mjs"
     driver.write_text(
         f'import * as B from "{js}/batch.js";\n'
         f'import * as L from "{js}/llm.js";\n'
-        f'import * as Pd from "{js}/engine/paddle.js";\n{body}\n',
+        f'import * as Pd from "{js}/engine/paddle.js";\n'
+        f'import * as Pr from "{js}/proof.js";\n'
+        f'import * as Pl from "{js}/engine/pipeline.js";\n{body}\n',
         encoding="utf-8",
     )
     r = subprocess.run(
@@ -1136,3 +1139,196 @@ console.log(JSON.stringify({
     assert out["widths"] == [480, 960]
     assert out["len0"] == 6 * 3 * 48 * 480
     assert out["lit"] == pytest.approx(1.0) and out["pad"] == 0 and out["padEnd"] == 0
+
+
+# ── 줄별 교정(proof.js)·글자별 확신도(pipeline·paddle) ──
+
+
+def test_confidence_decoders_keep_text_identical(tmp_path):
+    """확신도를 덧붙인 풀이가 글자를 한 글자도 바꾸지 않는다 — 무작위 로짓·확률, 공백 지우기."""
+    out = _run_node_js(
+        tmp_path,
+        """
+let seed = 7;
+const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+const chars = ["天", "地", " ", "、", "。", "𠀀", "a"];
+let sameText = 0, lenOk = 0, inRange = 0;
+const N = 200;
+for (let k = 0; k < N; k++) {
+  const T = 12, C = chars.length + 1;
+  const lg = new Float32Array(T * C).map(() => rnd() * 10 - 5);
+  const a = Pl.decodeArgmax(lg, T, C, chars);
+  const b = Pl.decodeArgmaxConf(lg, T, C, chars);
+  if (a === b.text) sameText++;
+  if (Array.from(b.text).length === b.conf.length) lenOk++;
+  if (b.conf.every((p) => p > 0 && p <= 1)) inRange++;
+}
+// 로짓 → softmax: [0, 2, 0] 의 1번 확률 = e^2 / (e^2 + 2)
+const soft = Pl.decodeArgmaxConf(new Float32Array([0, 2, 0, 9, 0, 0]), 2, 3, ["가", "나"]);
+// 이미 확률이면 그대로
+const prob = Pl.decodeArgmaxConf(new Float32Array([0.1, 0.7, 0.2, 1, 0, 0]), 2, 3, ["가", "나"]);
+// 공백 지우기: 글은 원본 함수와 같고, 남은 글자의 확신도는 제자리를 지킨다
+let stripSame = 0;
+for (let k = 0; k < N; k++) {
+  const s = Array.from({ length: 10 }, () => chars[Math.floor(rnd() * chars.length)]).join("");
+  const conf = Array.from(s).map((_, i) => i / 100);
+  const r = Pl.stripSpacesConf({ text: s, conf });
+  const ok = r.text === Pl.stripSpacesAroundJaPunct(s)
+    && Array.from(r.text).length === r.conf.length;
+  if (ok) stripSame++;
+}
+const kept = Pl.stripSpacesConf({ text: "一 、二", conf: [0.1, 0.2, 0.3, 0.4] });
+// CTC: 글자마다 하나, 평균이 score
+const probs = new Float32Array([0.1, 0.9, 0, 0.1, 0.9, 0, 0.8, 0.1, 0.1, 0.3, 0, 0.7]);
+const ctc = Pd.ctcDecode(probs, 4, 3, ["가", "나"]);
+console.log(JSON.stringify({ sameText, lenOk, inRange, N, soft, prob, stripSame, kept, ctc }));
+""",
+    )
+    n = out["N"]
+    assert out["sameText"] == n and out["lenOk"] == n and out["inRange"] == n
+    import math
+
+    assert out["soft"]["text"] == "가"
+    assert out["soft"]["conf"][0] == pytest.approx(math.exp(2) / (math.exp(2) + 2), abs=1e-6)
+    assert out["prob"]["text"] == "가" and out["prob"]["conf"] == [pytest.approx(0.7)]
+    assert out["stripSame"] == n
+    assert out["kept"] == {"text": "一、二", "conf": [0.1, 0.3, 0.4]}
+    # 가(0.9) 가(이어짐 — 한 글자) 빈칸 나(0.7)
+    assert out["ctc"]["text"] == "가나"
+    assert out["ctc"]["conf"] == [pytest.approx(0.9), pytest.approx(0.7)]
+    assert out["ctc"]["score"] == pytest.approx(0.8)
+
+
+def test_koten_page_carries_confidence(tmp_path):
+    """古典籍 쪽 읽기가 인식기의 확신도를 줄에 싣는다. 가짜 인식기가 글만 주면 확신도는 null."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const img = { width: 300, height: 400, data: new Uint8Array(300 * 400 * 3).fill(255) };
+const detect = async () => [{ classIndex: 0, confidence: 0.9, box: [100, 20, 140, 380] }];
+const read = async () => ({ text: "天地", conf: [0.99, 0.41] });
+const withConf = await Pl.kotenPage(img, { detect, read });
+const plain = await Pl.kotenPage(img, { detect, read: async () => "天地" });
+console.log(JSON.stringify({ withConf, plain }));
+""",
+    )
+    assert [x["text"] for x in out["withConf"]] == ["天地"]
+    assert out["withConf"][0]["conf"] == [0.99, 0.41]
+    assert out["plain"][0]["text"] == "天地" and out["plain"][0]["conf"] is None
+
+
+def test_proof_rows_edits_and_low_confidence(tmp_path):
+    """줄별 교정의 셈: 줄 나누기·고친 줄·확신 낮은 글자(고치지 않은 줄만)·줄 바꾸기·
+    세로쓰기 판정."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const it = {
+  text: "天地玄黃\\n宇宙洪荒改\\n日月",
+  lines: [
+    { text: "天地玄黃", bbox: [100, 10, 130, 300], conf: [0.99, 0.5, 0.99, 0.97] },
+    { text: "宇宙洪荒", bbox: [60, 10, 90, 300], conf: [0.2, 0.99, 0.99, 0.99] },
+    { text: "日月", bbox: [20, 10, 50, 120], conf: null },
+  ],
+};
+const sp = { text: "가 나", lines: [{ text: "가 나", bbox: null, conf: [0.99, 0.1, 0.5] }] };
+const spaced = Pr.proofRows(sp)[0].low;
+const rows = Pr.proofRows(it);
+const set = Pr.setRow(it.text, 1, "宇宙\\n洪荒");
+const vert = Pr.isVerticalPage(it.lines);
+const horiz = Pr.isVerticalPage(
+  [{ bbox: [0, 0, 500, 30] }, { bbox: [0, 40, 480, 70] }, { bbox: [0, 0, 20, 90] }],
+);
+const none = Pr.isVerticalPage([{ text: "x", bbox: null }]);
+const edited = Pr.editedCount(it);
+// 글자 단위(코드포인트) 조각 — 확장 한자가 끼어도 자리가 밀리지 않는다
+const segs = Pr.segments("𠀀天地", [1]);
+const thr = Pr.LOW_CONF;
+console.log(JSON.stringify({ rows, set, vert, horiz, none, edited, segs, spaced, thr }));
+""",
+    )
+    rows = out["rows"]
+    assert [r["text"] for r in rows] == ["天地玄黃", "宇宙洪荒改", "日月"]
+    assert [r["edited"] for r in rows] == [False, True, False]
+    assert rows[0]["low"] == [1]  # 0.5 < 0.95
+    assert rows[1]["low"] == []  # 고친 줄은 확신도 자리가 맞지 않으므로 긋지 않는다
+    assert rows[2]["low"] == []  # 확신도가 없는 줄(LLM·옛 결과)
+    assert rows[0]["bbox"] == [100, 10, 130, 300]
+    assert out["set"] == "天地玄黃\n宇宙洪荒\n日月"  # 줄 안의 줄바꿈은 지운다(줄 수가 바뀌지 않게)
+    assert out["vert"] is True and out["horiz"] is False and out["none"] is False
+    assert out["edited"] == 1
+    assert out["segs"] == [
+        {"t": "𠀀", "low": False},
+        {"t": "天", "low": True},
+        {"t": "地", "low": False},
+    ]
+    assert out["thr"] == 0.95
+    assert out["spaced"] == [2]  # 띄어쓰기 자리에는 긋지 않는다(빈칸의 확신도는 뜻이 없다)
+
+
+def test_proof_keys_next_page_and_crop_size(tmp_path):
+    """줄 옮기기 키(가로·세로), 다음 교정할 쪽, 이미지 조각 크기."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const base = { shift: false, composing: false, atStart: false, atEnd: false };
+const k = (o) => Pr.proofKey({ ...base, ...o });
+const keys = {
+  enter: k({ key: "Enter", vertical: false }),
+  shiftEnter: k({ key: "Enter", shift: true, vertical: false }),
+  imeEnter: k({ key: "Enter", composing: true, vertical: false }),
+  hDown: k({ key: "ArrowDown", vertical: false }),
+  hUp: k({ key: "ArrowUp", vertical: false }),
+  esc: k({ key: "Escape", vertical: false }),
+  // 세로쓰기: ↑↓는 줄 안에서 글자를 옮기고, 줄 끝·처음에서만 다음·앞 줄로.
+  // ←는 다음 줄(왼쪽), →는 앞 줄
+  vDownMid: k({ key: "ArrowDown", vertical: true }),
+  vDownEnd: k({ key: "ArrowDown", vertical: true, atEnd: true }),
+  vUpStart: k({ key: "ArrowUp", vertical: true, atStart: true }),
+  vLeft: k({ key: "ArrowLeft", vertical: true }),
+  vRight: k({ key: "ArrowRight", vertical: true }),
+  hLeft: k({ key: "ArrowLeft", vertical: false }),
+  other: k({ key: "a", vertical: false }),
+};
+const q = [
+  { id: "a", status: "done", proofed: true },
+  { id: "b", status: "failed" },
+  { id: "c", status: "done" },
+  { id: "d", status: "done", proofed: true },
+];
+const next = [Pr.nextToProof(q, "a"), Pr.nextToProof(q, "c"), Pr.nextToProof(q.slice(0, 2), "a")];
+const cv = Pr.cropSize([100, 10, 140, 410], true, { thick: 36, maxLen: 600 });
+const cvLong = Pr.cropSize([100, 10, 140, 2010], true, { thick: 36, maxLen: 600 });
+const ch = Pr.cropSize([10, 10, 410, 50], false, { thick: 36, maxLen: 300 });
+console.log(JSON.stringify({ keys, next, cv, cvLong, ch }));
+""",
+    )
+    keys = out["keys"]
+    assert keys["enter"] == "next" and keys["shiftEnter"] == "prev" and keys["imeEnter"] is None
+    assert keys["hDown"] == "next" and keys["hUp"] == "prev" and keys["esc"] == "revert"
+    assert keys["vDownMid"] is None and keys["vDownEnd"] == "next" and keys["vUpStart"] == "prev"
+    assert keys["vLeft"] == "next" and keys["vRight"] == "prev"
+    assert keys["hLeft"] is None and keys["other"] is None
+    # c 다음에 교정할 쪽은 없다(a·d는 교정 끝, b는 실패) → 앞으로 돌아가도 없다
+    assert out["next"] == ["c", None, None]
+    assert out["cv"] == {"cssW": 36, "cssH": 360}
+    assert out["cvLong"] == {"cssW": 12, "cssH": 600}  # 너무 길면 줄여 넣는다(비율 유지)
+    assert out["ch"] == {"cssW": 300, "cssH": 30}
+
+
+def test_results_store_keeps_proof_state(tmp_path):
+    """저장하는 쪽 기록에 《교정 끝》·고친 글·인식기 글(확신도 포함)이 따로 남는다."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const S = await import({json.dumps((WEB / "js" / "results-store.js").as_uri())});
+const line = {{ text: "天地", bbox: [0, 0, 10, 40], conf: [0.9, 0.2] }};
+const row = S.persistable({{ id: "p1", order: 0, name: "a.png", page: null, status: "running",
+  proofed: true, text: "天地改", lines: [line], file: {{}}, thumb: "data:" }});
+console.log(JSON.stringify(row));
+""",
+    )
+    assert out["proofed"] is True and out["status"] == "pending"
+    assert out["text"] == "天地改"
+    assert out["lines"][0] == {"text": "天地", "bbox": [0, 0, 10, 40], "conf": [0.9, 0.2]}
+    assert "file" not in out and "thumb" not in out

@@ -35,8 +35,8 @@ async function tx(mode, fn) {
   }
 }
 
-/** 쪽 기록에서 저장할 것만 고른다(File·이미지·썸네일은 빼고). */
-function persistable(it) {
+/** 쪽 기록에서 저장할 것만 고른다(File·이미지·썸네일은 빼고). 줄(lines)에는 글자별 확신도(conf)도 들어 있다. */
+export function persistable(it) {
   return {
     id: it.id,
     order: it.order,
@@ -46,8 +46,10 @@ function persistable(it) {
     // 같은 파일을 다시 올렸는지 가리는 데 쓴다(이름·크기·쪽 수) — 「이어 읽기」
     size: it.size || null,
     status: it.status === "running" ? "pending" : it.status,
+    // text는 사람이 고친 글(읽은 글·줄별 교정), lines[i].text는 인식기가 읽은 그대로 — 둘을 따로 둔다
     text: it.text || "",
     lines: it.lines || [],
+    proofed: !!it.proofed, // 「이 쪽 교정 끝」
     source: it.source || "",
     meta: it.meta || "",
     error: it.error || "",

@@ -48,6 +48,7 @@ import {
   txtNames,
 } from "./batch.js";
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
+import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
 // ── 종류(첫 질문) — 자료별 안내는 한 줄씩만 ──────────────────────────
 
@@ -145,7 +146,10 @@ const state = {
   pasteNo: 1,
   llm: { providers: null, prompt: null, trPrompt: null, providerId: "", direction: "horizontal_ltr", language: "mixed" },
   llmPending: null, // 설정을 마치면 할 일: { mode: "read" | "translate", items }
-  textTab: "read", // 글 칸: "read"(읽은 글) | "tr"(번역)
+  textTab: "read", // 글 칸: "read"(읽은 글) | "proof"(줄별 교정) | "tr"(번역)
+  pageImageId: null, // pageImage가 어느 쪽의 것인가(줄별 교정의 이미지 조각이 다른 쪽 그림을 자르지 않게)
+  proofCur: -1, // 줄별 교정에서 지금 줄
+  proofFor: null, // 줄별 교정을 그린 때의 { id, text, img } — 같으면 다시 그리지 않는다(쓰는 중에 칸이 바뀌지 않게)
 };
 
 let nextId = 1;
@@ -253,9 +257,12 @@ function renderLlmLine() {
 
 function ensureEngine() {
   if (state.ready && state.worker) return Promise.resolve(true);
-  if (state.loading) return state.loading;
+  // 다른 종류의 모델을 받거나 여는 중이면 그것을 기다리지 않는다 — 그쪽은 engineId가 바뀐 것을 보고 스스로 그만둔다.
+  // (전에는 이 자리에서 그 Promise를 돌려주어, 古典籍을 여는 중에 순한글로 바꾸면 순한글 모델이 영영 열리지 않았다)
+  if (state.loading && state.loadingFor === state.engineId) return state.loading;
   const engineId = state.engineId;
-  state.loading = (async () => {
+  state.loadingFor = engineId;
+  const job = (async () => {
     const engine = ENGINES[engineId];
     let missing;
     try {
@@ -294,9 +301,13 @@ function ensureEngine() {
     if (state.engineId !== engineId) return false;
     return startEngine();
   })().finally(() => {
-    state.loading = null;
+    if (state.loading === job) {
+      state.loading = null;
+      state.loadingFor = null;
+    }
   });
-  return state.loading;
+  state.loading = job;
+  return job;
 }
 
 function stopWorker() {
@@ -304,6 +315,12 @@ function stopWorker() {
   state.worker = null;
   state.ready = false;
   state.readyInfo = null;
+  // 여는 중이던 Worker를 끊었으면 그 기다림도 끝낸다 — 끊긴 Worker는 답하지 않으므로 그대로 두면 영영 기다린다
+  if (state.startResolve) {
+    const r = state.startResolve;
+    state.startResolve = null;
+    r(false);
+  }
 }
 
 function epLabel(info) {
@@ -326,7 +343,12 @@ function startEngine() {
   const worker = new Worker(new URL("./ocr-worker.js", import.meta.url), { type: "module" });
   state.worker = worker;
   const engine = ENGINES[state.engineId];
-  return new Promise((resolve) => {
+  return new Promise((done) => {
+    const resolve = (v) => {
+      if (state.startResolve === resolve) state.startResolve = null;
+      done(v);
+    };
+    state.startResolve = resolve;
     const onMsg = (ev) => {
       const m = ev.data;
       if (m.type === "ready") {
@@ -1126,11 +1148,13 @@ async function readItem(it, reader, onProgress) {
 
 function applyResult(it, r) {
   it.status = "done";
-  it.lines = r.lines;
+  // 글자별 확신도는 소수 셋째 자리까지만 둔다(IndexedDB에 쪽마다 수천 개가 쌓인다 — 밑줄 문턱 0.95를 가리는 데 충분하다)
+  it.lines = r.lines.map((l) => (Array.isArray(l.conf) ? { ...l, conf: l.conf.map((p) => Math.round(p * 1000) / 1000) } : l));
   it.text = r.lines.map((l) => l.text).join("\n");
   it.source = r.source;
   it.meta = `${r.meta} · ${r.lines.length}줄${r.note ? ` · ${r.note}` : ""}`;
   it.error = "";
+  it.proofed = false; // 새로 읽었으면 교정도 새로 한다
 }
 
 /**
@@ -1251,7 +1275,13 @@ function selectedItem() {
 const listEls = new Map();
 
 function listItemKey(it) {
-  return [it.status, it.id === state.sel, state.picked.has(it.id), !!it.thumb, state.running, !!it.file].join("|");
+  return [it.status, it.id === state.sel, state.picked.has(it.id), !!it.thumb, state.running, !!it.file, !!it.proofed].join("|");
+}
+
+/** 쪽 목록의 상태 글: 다 읽고 「이 쪽 교정 끝」을 누른 쪽은 《교정 끝》. */
+function statusOf(it) {
+  if (it.status === "done" && it.proofed) return { text: "교정 끝", cls: "st-proofed" };
+  return { text: STATUS_TEXT[it.status] || it.status, cls: `st-${it.status}` };
 }
 
 function buildListItem(it) {
@@ -1282,7 +1312,7 @@ function buildListItem(it) {
     },
     it.thumb ? h("img", { src: it.thumb, alt: "", class: "thumb" }) : h("span", { class: "thumb thumb-empty", "aria-hidden": "true" }),
     h("span", { class: "page-label", text: label, title: label }),
-    h("span", { class: `page-status st-${it.status}`, text: STATUS_TEXT[it.status] || it.status }),
+    h("span", { class: `page-status ${statusOf(it).cls}`, text: statusOf(it).text }),
   );
   const li = h("li", { class: `page-item${it.id === state.sel ? " sel" : ""}` }, cb, pick);
   if (it.status === "failed") {
@@ -1329,8 +1359,12 @@ function renderList() {
 
   const counts = { done: 0, failed: 0, pending: 0, running: 0 };
   for (const q of state.queue) counts[q.status] = (counts[q.status] || 0) + 1;
+  const proofed = state.queue.filter((q) => q.status === "done" && q.proofed).length;
   $("list-summary").textContent =
-    `${state.queue.length}쪽 · 완료 ${counts.done}` + (counts.failed ? ` · 실패 ${counts.failed}` : "") + (counts.pending ? ` · 대기 ${counts.pending}` : "");
+    `${state.queue.length}쪽 · 완료 ${counts.done}` +
+    (proofed ? `(교정 끝 ${proofed})` : "") +
+    (counts.failed ? ` · 실패 ${counts.failed}` : "") +
+    (counts.pending ? ` · 대기 ${counts.pending}` : "");
   const all = $("pick-all");
   all.checked = state.queue.length > 0 && state.picked.size === state.queue.length;
   all.indeterminate = state.picked.size > 0 && state.picked.size < state.queue.length;
@@ -1392,6 +1426,7 @@ async function selectItem(id, scrollIntoView) {
   state.sel = id;
   state.lines = it.lines || [];
   state.hot = -1;
+  if (changed) state.proofCur = -1;
   if (changed) {
     renderList();
     if (scrollIntoView) listEls.get(id)?.li.scrollIntoView({ block: "nearest" });
@@ -1404,13 +1439,17 @@ async function selectItem(id, scrollIntoView) {
   ta.disabled = it.status !== "done";
   showTranslation(it);
   syncTextHint(it);
-  if (!changed && state.pageImage) {
+  syncProofFoot(it);
+  if (!changed && state.pageImage && state.pageImageId === id) {
     drawPage();
+    if (state.textTab === "proof") renderProof();
     return;
   }
   // 앞 쪽의 큰 이미지는 버리고 이 쪽을 새로 그린다
   if (state.pageImage) releaseCanvas(state.pageImage.canvas);
   state.pageImage = null;
+  state.pageImageId = null;
+  if (state.textTab === "proof") renderProof(); // 이미지 없이 먼저 글을 보인다(조각은 이미지가 오면 채운다)
   const note = $("image-note");
   if (!it.file) {
     clearCanvas();
@@ -1427,7 +1466,9 @@ async function selectItem(id, scrollIntoView) {
       return;
     }
     state.pageImage = { canvas, width: canvas.width, height: canvas.height };
+    state.pageImageId = id;
     drawPage();
+    if (state.textTab === "proof") renderProof();
   } catch (e) {
     clearCanvas();
     note.hidden = false;
@@ -1552,6 +1593,10 @@ function onCanvasClick(ev) {
     }
   });
   if (best < 0) return;
+  if (state.textTab === "proof") {
+    focusProofRow(best);
+    return;
+  }
   const ta = $("result-text");
   const rows = ta.value.split("\n");
   if (best < rows.length) {
@@ -1568,8 +1613,247 @@ function onEdit() {
   const it = selectedItem();
   if (!it || it.status !== "done") return;
   it.text = $("result-text").value;
+  syncProofCount(it);
   clearTimeout(editTimer);
   editTimer = setTimeout(() => persistOne(it), 400);
+}
+
+// ── 줄별 교정 ────────────────────────────────────────────────────
+//
+// 줄 i = it.text의 i번째 줄. 고친 글은 it.text에 바로 들어가 IndexedDB에 남고, 내보내기·번역이 그것을 쓴다.
+// 인식기가 읽은 글(it.lines[i].text)은 고치지 않는다 — 「고친 줄」 표시와 「원래대로」(Esc)가 그것과 견준다.
+
+/** 탭 이름 옆 《N줄 고침》 */
+function syncProofCount(it) {
+  const n = it && it.status === "done" ? editedCount(it) : 0;
+  $("proof-count").textContent = n ? `${n}줄 고침` : "";
+}
+
+/** 글 칸 아래: 줄별 교정 탭에서만 「이 쪽 교정 끝」(누르면 풀기로 바뀐다), 다른 탭에서는 「복사」 */
+function syncProofFoot(it) {
+  const proof = state.textTab === "proof";
+  const done = $("btn-proof-done");
+  done.hidden = !proof;
+  $("btn-copy").hidden = proof;
+  done.disabled = !it || it.status !== "done";
+  done.textContent = it && it.proofed ? "교정 끝 풀기" : "이 쪽 교정 끝 ✓";
+  done.setAttribute("aria-pressed", it && it.proofed ? "true" : "false");
+  syncProofCount(it);
+}
+
+/** 원본 이미지에서 줄 상자 하나를 잘라 화면 크기 canvas로. 이미지가 없으면 null. */
+function cropCanvas(bbox, vertical, maxLen) {
+  const img = state.pageImage;
+  if (!img || !bbox) return null;
+  const x1 = Math.max(0, Math.floor(bbox[0]));
+  const y1 = Math.max(0, Math.floor(bbox[1]));
+  const x2 = Math.min(img.width, Math.ceil(bbox[2]));
+  const y2 = Math.min(img.height, Math.ceil(bbox[3]));
+  if (x2 <= x1 || y2 <= y1) return null;
+  const { cssW, cssH } = cropSize([x1, y1, x2, y2], vertical, { thick: 40, maxLen });
+  const dpr = window.devicePixelRatio || 1;
+  const c = h("canvas", { "aria-hidden": "true" });
+  c.width = Math.max(1, Math.round(cssW * dpr));
+  c.height = Math.max(1, Math.round(cssH * dpr));
+  c.style.width = `${cssW}px`;
+  c.style.height = `${cssH}px`;
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img.canvas, x1, y1, x2 - x1, y2 - y1, 0, 0, c.width, c.height);
+  return c;
+}
+
+/** 거울(밑줄용)에 글을 그린다 — 확신 낮은 글자만 <span class="lo">. 글은 textContent로만 넣는다. */
+function fillMirror(mirror, text, low) {
+  mirror.replaceChildren();
+  let run = "";
+  for (const s of segments(text, low)) {
+    if (!s.low) {
+      run += s.t;
+      continue;
+    }
+    if (run) mirror.append(document.createTextNode(run));
+    run = "";
+    mirror.append(h("span", { class: "lo", text: s.t }));
+  }
+  if (run) mirror.append(document.createTextNode(run));
+}
+
+/** 글자 칸 크기를 글에 맞춘다(가로쓰기는 높이, 세로쓰기는 너비). */
+function fitField(ta, vertical) {
+  if (vertical) {
+    ta.style.width = "0px";
+    ta.style.width = `${ta.scrollWidth}px`;
+  } else {
+    ta.style.height = "0px";
+    ta.style.height = `${ta.scrollHeight}px`;
+  }
+}
+
+/** 줄별 교정 칸을 그린다. 같은 쪽·같은 글·같은 이미지면 다시 그리지 않는다(쓰는 중에 칸이 바뀌지 않게). */
+function renderProof(force = false) {
+  const it = selectedItem();
+  const box = $("proof");
+  const note = $("proof-note");
+  const key = it ? { id: it.id, text: it.text, img: state.pageImageId === it.id } : null;
+  if (!force && key && state.proofFor && state.proofFor.id === key.id && state.proofFor.text === key.text && state.proofFor.img === key.img) return;
+  state.proofFor = key;
+  // 이미지가 늦게 와서 다시 그릴 때 쓰던 줄·커서 자리를 잃지 않게 기억해 둔다
+  const act = document.activeElement;
+  const keep = act && box.contains(act) && act.tagName === "TEXTAREA" ? { i: Number(act.closest(".pl").dataset.i), s: act.selectionStart, e: act.selectionEnd } : null;
+  box.replaceChildren();
+  syncProofFoot(it);
+  if (!it || it.status !== "done") {
+    box.classList.remove("vertical");
+    note.hidden = false;
+    note.textContent = it && it.status === "failed" ? "읽지 못한 쪽입니다 — 목록에서 「다시」를 누르세요." : "다 읽은 쪽만 교정할 수 있습니다.";
+    return;
+  }
+  const rows = proofRows(it);
+  const vertical = isVerticalPage(it.lines);
+  box.classList.toggle("vertical", vertical);
+  const hasImg = state.pageImageId === it.id && !!state.pageImage;
+  const anyBox = (it.lines || []).some((l) => l && l.bbox);
+  const notes = [];
+  if (!anyBox) notes.push("LLM 판독은 줄 위치를 알려 주지 않아 이미지 조각이 없습니다. 「이미지」 칸의 쪽 그림과 견주어 고치세요.");
+  else if (!it.file) notes.push("이미지는 저장하지 않아 조각을 보일 수 없습니다 — 같은 파일을 다시 올리면(+ 쪽 더하기) 보입니다.");
+  else if (!hasImg) notes.push("쪽 이미지를 불러오는 중…");
+  if (it.lines && it.lines.length && rows.length !== it.lines.length) {
+    notes.push(`「읽은 글」에서 줄 수가 바뀌었습니다(인식 ${it.lines.length}줄 → 지금 ${rows.length}줄). 바뀐 자리 뒤의 줄은 이미지 조각과 어긋날 수 있습니다.`);
+  }
+  note.hidden = !notes.length;
+  note.textContent = notes.join(" ");
+  $("legend-low").hidden = !(it.lines || []).some((l) => Array.isArray(l.conf));
+  const paneW = box.clientWidth || 320;
+  const maxLen = vertical ? 640 : Math.max(120, paneW - 34);
+  const fields = [];
+  rows.forEach((r) => {
+    const crop = hasImg ? cropCanvas(r.bbox, vertical, maxLen) : null;
+    const mirror = h("div", { class: "pm", "aria-hidden": "true" });
+    fillMirror(mirror, r.text, r.low);
+    const ta = h("textarea", {
+      class: "pt",
+      rows: "1",
+      spellcheck: "false",
+      autocomplete: "off",
+      "aria-label": `${r.i + 1}째 줄${r.edited ? "(고침)" : ""}${r.low.length ? ` — 확신 낮은 글자 ${r.low.length}개` : ""}`,
+    });
+    ta.value = r.text;
+    const field = h("div", { class: "pf" }, mirror, ta);
+    if (vertical) field.style.height = `${Math.max(crop ? parseFloat(crop.style.height) : 0, 160)}px`;
+    const row = h("div", { class: `pl${r.edited ? " edited" : ""}${r.i === state.proofCur ? " cur" : ""}`, role: "listitem", "data-i": String(r.i) });
+    if (crop) row.append(crop);
+    row.append(field, h("span", { class: "no", text: String(r.i + 1) }));
+    ta.addEventListener("focus", () => {
+      ta.dataset.entry = ta.value; // Esc 첫 번째는 이 줄에 들어올 때의 글로 돌아간다
+      markProofRow(r.i);
+    });
+    ta.addEventListener("keydown", (e) => onProofKey(e, ta, r.i, vertical));
+    ta.addEventListener("input", () => onProofInput(ta, mirror, row, r.i, vertical));
+    box.append(row);
+    fields.push([ta, vertical]);
+  });
+  // 칸 크기는 문서에 붙은 뒤에야 잴 수 있다
+  for (const [ta, v] of fields) fitField(ta, v);
+  if (keep) {
+    const ta = box.querySelector(`.pl[data-i="${keep.i}"] textarea`);
+    if (ta) {
+      ta.focus({ preventScroll: true });
+      ta.setSelectionRange(keep.s, keep.e);
+    }
+  }
+}
+
+/** 지금 줄 표시를 옮기고 이미지 칸의 그 줄 상자를 밝힌다. */
+function markProofRow(i) {
+  state.proofCur = i;
+  for (const el of $("proof").children) el.classList.toggle("cur", el.dataset.i === String(i));
+  highlight(i, true);
+}
+
+/** 줄 i의 글자 칸으로 간다. caret: "start" | "end" */
+function focusProofRow(i, caret = "end") {
+  const row = $("proof").querySelector(`.pl[data-i="${i}"]`);
+  if (!row) return false;
+  const ta = row.querySelector("textarea");
+  ta.focus({ preventScroll: true });
+  const p = caret === "start" ? 0 : ta.value.length;
+  ta.setSelectionRange(p, p);
+  row.scrollIntoView({ block: "nearest", inline: "nearest" });
+  markProofRow(i);
+  return true;
+}
+
+function onProofKey(e, ta, i, vertical) {
+  const act = proofKey({
+    key: e.key,
+    shift: e.shiftKey,
+    composing: e.isComposing || e.keyCode === 229,
+    vertical,
+    atStart: ta.selectionStart === 0 && ta.selectionEnd === 0,
+    atEnd: ta.selectionStart === ta.value.length,
+  });
+  if (e.key === "Enter" && !e.isComposing) e.preventDefault(); // 줄 안에 줄바꿈을 넣지 않는다
+  if (!act) return;
+  e.preventDefault();
+  if (act === "revert") {
+    const it = selectedItem();
+    const orig = it && it.lines && it.lines[i] ? it.lines[i].text : null;
+    // 첫 Esc: 이 줄에 들어올 때의 글로. 이미 그 글이면 인식기가 읽은 글로.
+    const back = ta.value !== ta.dataset.entry ? ta.dataset.entry : orig;
+    if (back === null || back === undefined || back === ta.value) return;
+    ta.value = back;
+    ta.dispatchEvent(new Event("input"));
+    return;
+  }
+  const n = $("proof").children.length;
+  const j = act === "next" ? i + 1 : i - 1;
+  if (j < 0 || j >= n) return;
+  focusProofRow(j, act === "next" ? "start" : "end");
+}
+
+let proofTimer = 0;
+function onProofInput(ta, mirror, row, i, vertical) {
+  const it = selectedItem();
+  if (!it || it.status !== "done") return;
+  if (/[\r\n]/.test(ta.value)) ta.value = ta.value.replace(/[\r\n]+/g, ""); // 붙여 넣은 줄바꿈
+  it.text = setRow(it.text, i, ta.value);
+  state.proofFor = { ...state.proofFor, text: it.text };
+  const r = proofRows(it)[i];
+  fillMirror(mirror, r.text, r.low);
+  row.classList.toggle("edited", r.edited);
+  fitField(ta, vertical);
+  syncProofCount(it);
+  const rt = $("result-text");
+  if (document.activeElement !== rt) rt.value = it.text;
+  clearTimeout(proofTimer);
+  proofTimer = setTimeout(() => persistOne(it), 400);
+}
+
+/** 「이 쪽 교정 끝」 — 쪽 목록에 《교정 끝》을 달고, 교정할 다음 쪽으로 간다. 다시 누르면 풀린다. */
+function proofDoneButton() {
+  const it = selectedItem();
+  if (!it || it.status !== "done") return;
+  it.proofed = !it.proofed;
+  persistOne(it);
+  renderList();
+  syncProofFoot(it);
+  if (!it.proofed) {
+    setRunStatus(`${pageLabel(it)} — 교정 끝을 풀었습니다.`);
+    return;
+  }
+  const done = state.queue.filter((q) => q.status === "done");
+  const left = done.filter((q) => !q.proofed).length;
+  const nxt = nextToProof(state.queue, it.id);
+  if (!nxt) {
+    setRunStatus(`${pageLabel(it)} 교정 끝. 다 읽은 ${done.length}쪽을 모두 교정했습니다 — 「내보내기 ▾」로 저장하세요.`);
+    return;
+  }
+  setRunStatus(`${pageLabel(it)} 교정 끝. 남은 ${left}쪽 — 다음 쪽으로 넘어왔습니다.`);
+  state.proofCur = 0;
+  selectItem(nxt, true).then(() => {
+    if (!isNarrow()) focusProofRow(0, "start");
+  });
 }
 
 // ── 좁은 화면: 쪽 / 이미지 / 글 탭 ───────────────────────────────
@@ -1861,12 +2145,20 @@ function showTranslation(it) {
 /** 글 칸 아래 안내 한 줄 — 보고 있는 탭에 맞춘다. */
 function syncTextHint(it) {
   const hint = $("result-hint");
+  hint.title = "";
   if (state.textTab === "tr") {
     const stale = it.translation && it.trSource && it.trSource !== it.text;
     hint.textContent = stale
       ? "번역한 뒤 원문이 바뀌었습니다 — 번역이 지금 원문과 맞지 않을 수 있습니다. 다시 번역하려면 「번역」을 누르세요."
       : it.trMeta || "같은 LLM 연결로 한국어로 옮깁니다. 지시문은 로컬 앱의 번역 지시문과 같습니다. 고친 번역이 내보내기에 들어갑니다.";
     hint.classList.toggle("error", !!stale || /^번역하지 못함/.test(it.trMeta || ""));
+    return;
+  }
+  if (state.textTab === "proof") {
+    hint.classList.remove("error");
+    const vertical = isVerticalPage(it.lines);
+    hint.textContent = vertical ? "Enter·← 다음 줄 · →·Shift+Enter 앞 줄 · Esc 원래대로" : "Enter·↓ 다음 줄 · ↑·Shift+Enter 앞 줄 · Esc 원래대로";
+    hint.title = vertical ? "세로쓰기 줄에서 ↑↓는 줄 안에서 글자를 옮깁니다. 줄 끝에서 ↓, 처음에서 ↑를 누르면 다음·앞 줄로 갑니다." : "";
     return;
   }
   // 읽지 못했거나, LLM으로 다시 읽지 못해 앞 결과를 둔 쪽은 그 사정을 먼저 보인다(한 줄 meta는 잘리므로)
@@ -1888,6 +2180,7 @@ function setTextTab(tab) {
   state.textTab = tab;
   for (const [id, pane, on] of [
     ["tab-read", "pane-read", tab === "read"],
+    ["tab-proof", "pane-proof", tab === "proof"],
     ["tab-tr", "pane-tr", tab === "tr"],
   ]) {
     $(id).classList.toggle("on", on);
@@ -1896,6 +2189,9 @@ function setTextTab(tab) {
   }
   $("btn-copy").textContent = tab === "tr" ? "번역 복사" : "이 쪽 복사";
   const it = selectedItem();
+  syncProofFoot(it);
+  if (tab === "read" && it) $("result-text").value = it.text || ""; // 줄별 교정에서 고친 글을 이어 보인다
+  if (tab === "proof") renderProof(true);
   if (it) {
     if (tab === "tr") showTranslation(it);
     syncTextHint(it);
@@ -2084,6 +2380,8 @@ function wire() {
   $("btn-translate").addEventListener("click", translateButton);
   $("tab-read").addEventListener("click", () => setTextTab("read"));
   $("tab-tr").addEventListener("click", () => setTextTab("tr"));
+  $("tab-proof").addEventListener("click", () => setTextTab("proof"));
+  $("btn-proof-done").addEventListener("click", proofDoneButton);
   $("tr-text").addEventListener("input", onTrEdit);
   $("llm-body").addEventListener("change", (e) => {
     if (e.target.id === "llm-direction" || e.target.id === "llm-language") state.llmTouched = true;

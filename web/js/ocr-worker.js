@@ -6,7 +6,7 @@
  *   ← { type: "ready", ep: "webgpu+wasm"|"webgpu"|"wasm", threads, gpuNote(WebGPU를 못 쓴 까닭|null), loadMs }
  *   → { type: "run", id, image: { width, height, data(RGB ArrayBuffer) } }
  *   ← { type: "progress", id, stage: "detect"|"read", done, total }
- *   ← { type: "result", id, lines: [{text, bbox}], timings: { detectMs, readMs, totalMs } }
+ *   ← { type: "result", id, lines: [{text, conf(글자별 확신도), bbox}], timings: { detectMs, readMs, totalMs } }
  *   ← { type: "error", id?, message }
  *
  * 실행기: onnxruntime-web(같은 사이트의 vendor/에서 읽는다 — CDN을 부르지 않는다).
@@ -17,7 +17,7 @@ import * as ort from "../vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs";
 import { ENGINES } from "./models.js";
 import { getBytes } from "./model-store.js";
 import {
-  decodeArgmax,
+  decodeArgmaxConf,
   deimPostprocess,
   deimPreprocess,
   kotenPage,
@@ -185,7 +185,7 @@ function runners(id) {
         const t = parseqNdlPreprocess(crop, width, height);
         const out = await s.run({ [s.inputNames[0]]: new ort.Tensor("float32", t, [1, 3, height, width]) });
         const y = out[s.outputNames[0]];
-        return decodeArgmax(y.data, y.dims[1], y.dims[2], charlist);
+        return decodeArgmaxConf(y.data, y.dims[1], y.dims[2], charlist);
       },
     };
   }
@@ -204,7 +204,7 @@ function runners(id) {
       const t = parseqKotenPreprocess(crop, width, height);
       const out = await s.run({ [s.inputNames[0]]: new ort.Tensor("float32", t, [1, 3, height, width]) });
       const y = out[s.outputNames[0]];
-      return decodeArgmax(y.data, y.dims[1], y.dims[2], charlist);
+      return decodeArgmaxConf(y.data, y.dims[1], y.dims[2], charlist);
     },
   };
 }
@@ -236,7 +236,7 @@ async function runPage({ id, image }) {
       { ...state.engine.det },
     );
     // 줄 상자(축에 나란한 bbox)·글·확신도. 네 꼭짓점(box)도 둔다 — 기울어진 줄을 내보낼 때 쓴다.
-    lines = found.map((l) => ({ text: l.text, bbox: l.bbox, box: l.box, score: l.score }));
+    lines = found.map((l) => ({ text: l.text, conf: l.conf, bbox: l.bbox, box: l.box, score: l.score }));
   } else if (state.engine.id === "ndlocr") lines = await ndlocrPage(img, run, onProgress);
   else lines = await kotenPage(img, run, onProgress);
   const total = performance.now() - t0;

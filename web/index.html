@@ -123,11 +123,18 @@
       <section class="col text" aria-label="글">
         <div class="tabs" role="tablist" aria-label="글 보기">
           <button type="button" class="tab on" role="tab" id="tab-read" aria-selected="true" aria-controls="pane-read">읽은 글</button>
+          <button type="button" class="tab" role="tab" id="tab-proof" aria-selected="false" aria-controls="pane-proof">줄별 교정<span class="cnt" id="proof-count"></span></button>
           <button type="button" class="tab" role="tab" id="tab-tr" aria-selected="false" aria-controls="pane-tr">번역</button>
         </div>
         <div class="pane" id="pane-read" role="tabpanel" aria-labelledby="tab-read">
           <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
           <textarea id="result-text" spellcheck="false"></textarea>
+        </div>
+        <!-- 줄별 교정: 줄마다 원본 이미지 조각과 글자 칸. 세로쓰기 쪽은 줄을 오른쪽에서 왼쪽으로 세워 놓는다 -->
+        <div class="pane proof-pane" id="pane-proof" role="tabpanel" aria-labelledby="tab-proof" hidden>
+          <p class="proof-note hint" id="proof-note" hidden></p>
+          <div class="proof" id="proof" role="list" aria-label="줄별 교정"></div>
+          <div class="legend" aria-hidden="true"><span class="l1">지금 줄</span><span class="l2">고친 줄</span><span class="l3" id="legend-low">확신 낮은 글자</span></div>
         </div>
         <!-- 번역: 원문과 번역을 나란히. 원문은 「읽은 글」에서 고친다 -->
         <div class="pane pair" id="pane-tr" role="tabpanel" aria-labelledby="tab-tr" hidden>
@@ -144,6 +151,7 @@
           <span class="hint" id="result-hint"></span>
           <span class="grow"></span>
           <button type="button" class="ghost small" id="btn-copy">이 쪽 복사</button>
+          <button type="button" class="primary small" id="btn-proof-done" hidden>이 쪽 교정 끝 ✓</button>
         </div>
       </section>
     </div>

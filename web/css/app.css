@@ -223,6 +223,7 @@ a { color: var(--accent); }
   align-items: center;
   gap: 8px 10px;
   min-height: 52px;
+  flex: none; /* 좁은 화면에서 단추가 두세 줄로 접혀도 아래 탭을 덮지 않게(작업 칸이 줄어든다) */
   padding: 7px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
@@ -344,6 +345,54 @@ a { color: var(--accent); }
   line-height: 1.9;
 }
 .pane-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.tab .cnt { font-size: 0.74rem; color: var(--muted); margin-left: 4px; font-weight: 400; }
+.tab .cnt:empty { display: none; }
+
+/* ── 줄별 교정 ─────────────────────────────────────────────────
+ * 줄마다 원본 이미지 조각 + 글자 칸. 세로쓰기 쪽은 줄을 오른쪽에서 왼쪽으로 세워 놓는다(가로로 넘겨 본다).
+ * 확신 낮은 글자 밑줄: 글자 칸(textarea)은 글자마다 꾸밀 수 없으므로, 같은 글꼴·여백의 《거울》을 밑에 깔아
+ * 그 글자에만 밑줄을 긋고 글은 투명하게 둔다(app.js renderProof). 둘의 글꼴·크기·여백이 같아야 자리가 맞는다. */
+.proof-pane { flex-direction: column; gap: 8px; }
+.proof { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px 2px 6px; }
+.proof.vertical { flex-direction: row-reverse; align-items: flex-start; }
+.proof-note { margin: 0; }
+.pl { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.proof.vertical .pl { flex-direction: row-reverse; align-items: flex-start; }
+.pl.cur { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.pl.edited { box-shadow: inset 3px 0 0 var(--accent); }
+.pl.cur.edited { box-shadow: inset 3px 0 0 var(--accent), 0 0 0 2px var(--accent-soft); }
+.pl canvas { display: block; flex: none; border-radius: 3px; background: var(--surface); }
+.pl .no { font-size: 0.7rem; color: var(--muted); line-height: 1; }
+.proof.vertical .pl .no { align-self: flex-end; }
+.pf { position: relative; flex: none; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.pf:focus-within { border-color: var(--accent); }
+.pm, .pt {
+  font-family: var(--multi);
+  font-size: 1.05rem;
+  line-height: 1.7;
+  letter-spacing: 0;
+  padding: 4px 8px;
+  margin: 0;
+  border: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+.pm { position: absolute; inset: 0; color: transparent; pointer-events: none; overflow: hidden; }
+.pm .lo { text-decoration: underline wavy var(--warn); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.pt { display: block; width: 100%; resize: none; overflow: hidden; background: transparent; color: var(--ink); position: relative; }
+.pt:focus-visible { outline: none; }
+.proof.vertical .pf { width: auto; }
+.proof.vertical .pm, .proof.vertical .pt { writing-mode: vertical-rl; padding: 6px 4px; }
+.proof.vertical .pt { width: auto; height: 100%; }
+.proof.vertical .pm .lo { text-underline-position: left; }
+.proof:not(.vertical) .pf { width: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.8rem; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px; border-radius: 2px; }
+.legend .l1::before { border: 2px solid var(--accent); }
+.legend .l2::before { border-left: 3px solid var(--accent); background: var(--bg); }
+.legend .l3::before { border-bottom: 2px solid var(--warn); }
+.st-proofed { color: var(--accent); font-weight: 600; }
 
 /* ── 설정(톱니) — 오른쪽 위에 떠 있는 판 ─────────────────────── */
 

@@ -754,13 +754,16 @@ export function paddleRecPreprocess(crop, { height = 48, baseWidth = 320, maxWid
 
 /**
  * CTC 탐욕 풀이. 입력: probs [T, C], 글자표(사전, blank·공백 제외).
- * 글자 번호: 0 = blank, 1..N = 사전, N+1 = 공백(use_space_char). 출력: { text, score }
+ * 글자 번호: 0 = blank, 1..N = 사전, N+1 = 공백(use_space_char).
+ * 출력: { text, score, conf } — conf는 글자마다(코드포인트 하나에 하나) 그 자리의 가장 큰 확률.
+ *   score(PaddleX rec_score)는 그 평균이다. 줄별 교정에서 확신 낮은 글자에 밑줄을 긋는 데 쓴다.
  */
 export function ctcDecode(probs, T, C, dict) {
   let text = "";
   let sum = 0;
   let n = 0;
   let prev = -1;
+  const conf = [];
   for (let t = 0; t < T; t++) {
     let best = 0;
     let bv = probs[t * C];
@@ -772,13 +775,16 @@ export function ctcDecode(probs, T, C, dict) {
       }
     }
     if (best !== 0 && best !== prev) {
-      text += best <= dict.length ? dict[best - 1] : " ";
+      const ch = best <= dict.length ? dict[best - 1] : " ";
+      text += ch;
+      // 사전 항목 하나가 코드포인트 여럿일 수 있다(드물다) — 코드포인트마다 같은 값을 둔다
+      for (let k = Array.from(ch).length; k > 0; k--) conf.push(bv);
       sum += bv;
       n++;
     }
     prev = best;
   }
-  return { text, score: n ? sum / n : 0 };
+  return { text, score: n ? sum / n : 0, conf };
 }
 
 /** PaddleX OCR.yaml의 인식 묶음 크기 */
@@ -840,6 +846,7 @@ export async function paddlePage(img, run, dict, onProgress, cfg = PADDLE_DET_DE
     return {
       text: res[i].text,
       score: res[i].score,
+      conf: res[i].conf,
       box: b.box,
       bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
     };
