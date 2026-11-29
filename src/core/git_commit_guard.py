@@ -23,11 +23,45 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import os
+import threading
 from pathlib import Path
 
 import git
 
 logger = logging.getLogger(__name__)
+
+# ── 저장소별 커밋 잠금 ──────────────────────────────────────────────
+# 왜(2026-11-29, B-089): 인용 마크·주석·편성 저장은 커밋을 `asyncio.to_thread`·백그라운드 작업으로
+# 돌린다. 같은 저장소에 둘이 겹치면 git이 `.git/index.lock`·`.git/config.lock`을 서로 잡으려다
+# 한쪽이
+# 예외로 죽고, 그 커밋은 이력에서 빠졌다(호출처 다수가 예외를 버린다). 저장소 경로마다 잠금 하나를
+# 두어 같은 저장소의 《add → commit》이 차례로 돌게 한다. 다른 저장소끼리는 막지 않는다.
+# 왜 threading.RLock인가: 커밋은 스레드(to_thread)와 이벤트 루프 양쪽에서 불린다 — asyncio 잠금은
+# 스레드에서 못 쓴다. 다시 들어갈 수 있어야(Re-entrant) 잠근 함수 안에서 commit_index가 또 잠가도
+# 멈추지 않는다. 한계: 프로세스 하나 안에서만 지킨다(서버는 하나다 — 명령줄 도구가 같은 저장소에
+# 동시에 커밋하면 git 자체의 잠금 오류가 그대로 난다).
+_REPO_LOCKS: dict[str, threading.RLock] = {}
+_REPO_LOCKS_GUARD = threading.Lock()
+
+
+def _repo_key(repo_or_path) -> str:
+    """잠금 사전의 열쇠 — 같은 폴더면 표기(대소문자·끝 구분자·상대 경로)가 달라도 같은 값."""
+    if isinstance(repo_or_path, git.Repo):
+        p = repo_or_path.working_tree_dir or repo_or_path.git_dir
+    else:
+        p = repo_or_path
+    return os.path.normcase(os.path.abspath(os.fspath(p)))
+
+
+def repo_lock(repo_or_path) -> threading.RLock:
+    """그 저장소의 커밋 잠금(`with repo_lock(path):`). 입력: 경로 또는 git.Repo."""
+    key = _repo_key(repo_or_path)
+    with _REPO_LOCKS_GUARD:
+        lock = _REPO_LOCKS.get(key)
+        if lock is None:
+            lock = _REPO_LOCKS[key] = threading.RLock()
+        return lock
 
 # ── 막힌 커밋을 화면에 알리는 요청 단위 목록 ──────────────────────────
 # 왜: 해석 저장소 저장 호출처 다수가 `except Exception: pass`로 커밋 결과를 버린다. 라우트마다
@@ -99,18 +133,48 @@ def commit_index(repo: git.Repo, message: str) -> tuple[git.Commit | None, str |
           (None, 오류 문구) — 훅이 커밋을 막아 HEAD 가 그대로다.
     왜: 훅 실패를 예외 한 종류로만 받으므로, 커밋이 실제로 생겼는지는 HEAD 가 옮겼는가로
         판정한다. 막힌 경우 스테이징은 남아 있으므로 다음 저장 때 다시 커밋을 시도한다.
+        저장소 잠금(repo_lock) 안에서 돈다 — 모든 커밋이 이 함수를 지나므로 여기가 마지막 그물이다.
+        `add`부터 함께 묶어야 하는 호출처(git_commit_interpretation 등)는 바깥에서 같은 잠금을
+        잡는다.
     """
-    before = _head_sha(repo)
-    try:
-        return repo.index.commit(message), None
-    except git.HookExecutionError as e:
-        after = _head_sha(repo)
-        if after is not None and after != before:
-            logger.warning("git post-commit 훅 실패 — 커밋은 생성됨(%s): %s", after[:7], e)
-            return repo.head.commit, None
-        logger.warning("git 훅이 커밋을 막았습니다 — 커밋되지 않음: %s", e)
-        _record_blocked(message)
-        return None, str(e)
+    with repo_lock(repo):
+        before = _head_sha(repo)
+        try:
+            return repo.index.commit(message), None
+        except git.HookExecutionError as e:
+            after = _head_sha(repo)
+            if after is not None and after != before:
+                logger.warning("git post-commit 훅 실패 — 커밋은 생성됨(%s): %s", after[:7], e)
+                return repo.head.commit, None
+            logger.warning("git 훅이 커밋을 막았습니다 — 커밋되지 않음: %s", e)
+            _record_blocked(message)
+            return None, str(e)
+
+
+def record_uncommitted(message: str) -> None:
+    """훅이 아닌 까닭(git 없음·초기화 실패)으로 커밋하지 못한 것도 화면 머리에 싣는다.
+
+    입력: message — 하려던 커밋 메시지. 요청 밖이면 아무것도 하지 않는다.
+    왜: 머리 X-CTB-Commit-Blocked의 뜻은 《파일은 저장됐지만 버전 이력에 남지 않았다》이고, 그
+    까닭이
+        훅이든 git 부재든 연구자가 알아야 할 것은 같다(해석 폴더 가져오기, B-089).
+    """
+    _record_blocked(message)
+
+
+def failed_result(message: str, error: str) -> dict:
+    """git 자체가 실패했을 때(훅이 아니라) 돌려주는 결과 — blocked_result와 같은 모양."""
+    return {
+        "committed": False,
+        "reason": "git_error",
+        "message": message,
+        "error": error,
+        "detail": (
+            "git을 쓰지 못해 이번 변경은 버전 이력에 남지 않았습니다(파일 저장은 됐습니다). "
+            "→ 해결: git이 설치되어 있는지(명령 창에서 `git --version`) 확인한 뒤, "
+            "이 저장소에서 아무 내용이나 한 번 저장하면 다시 커밋을 시도합니다."
+        ),
+    }
 
 
 def blocked_result(message: str, error: str) -> dict:

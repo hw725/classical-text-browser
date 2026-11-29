@@ -18,9 +18,11 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from pathlib import Path
 
+import git
 import pytest
 from fastapi.testclient import TestClient
 
@@ -162,6 +164,20 @@ GET_ROUTES_THAT_WRITE = {
     "/api/interpretations/{interp_id}/dependency": "dependency.json을 다시 쓴다",
     "/api/interpretations/{interp_id}/entities/page/{page_num}": "옛 단위 이관을 쓰고 커밋한다",
     "/api/interpretations/{interp_id}/entities/{entity_type}": "옛 단위 이관을 쓰고 커밋한다",
+    # 아래 다섯은 2026-11-29 동적 검출(test_get_routes_that_write_match_table_dynamically)이 찾았다.
+    "/api/interpretations/{interp_id}/entities/{entity_type}/{entity_id}": (
+        "unit 하나를 읽을 때도 옛 단위 이관을 쓰고 커밋한다"
+    ),
+    # 아래 넷:(test_get_routes_that_write_match_table_dynamically)이 찾았다.
+    # 처음 쓰는 서고에 앱 기본 이체자 사전을 한 번 복사해 넣는다(D-104, alignment._get_resources_dir
+    # —
+    # 이미 있으면 쓰지 않는다). 읽기에서 없애려면 목록·활성 사전·캐시가 앱 폴더와 서고 폴더를 함께
+    # 봐야
+    # 해 D-104 구조가 바뀐다 — 이번에는 표에 둔다.
+    "/api/alignment/variant-dict": "처음 쓰는 서고에 기본 이체자 사전을 복사해 넣는다(D-104)",
+    "/api/variant-dicts": "처음 쓰는 서고에 기본 이체자 사전을 복사해 넣는다(D-104)",
+    "/api/variant-dicts/{name}": "처음 쓰는 서고에 기본 이체자 사전을 복사해 넣는다(D-104)",
+    "/api/variant-dicts/{name}/export": "처음 쓰는 서고에 기본 이체자 사전을 복사해 넣는다(D-104)",
 }
 
 
@@ -187,6 +203,206 @@ def test_get_routes_that_write_are_listed():
                 found.add(r.path)
     assert found <= set(GET_ROUTES_THAT_WRITE), (
         f"표에 없는 쓰기 GET: {sorted(found - set(GET_ROUTES_THAT_WRITE))}"
+    )
+
+
+# ── 쓰기 GET 자동 검출(동적, 2026-11-29 B-091) ─────────────────────────────
+# 위의 정적 검사는 라우트 함수 본문만 본다 — 도우미 속 쓰기(옛 자료 이관·수리)는 감사로 찾아 표에
+# 넣었다.
+# 이 시험은 **실제로 불러 본다**: 옛 자료가 남은 서고(해석 저장소 안의 경계 파일 — D-097 이관
+# 대상)를
+# 한 번 만들어 두고, 모든 GET `/api/` 라우트를 라우트마다
+# 그 서고의 새 사본에서 한 번씩 부른 뒤 서고·설정 폴더의 파일 트리(경로·크기·수정 시각·해시)가
+# 바뀌었거나
+# git 아닌 자식 프로세스를 띄우려 한 라우트를 모은다. 그 집합이 표와 정확히 같아야 한다.
+# 표에는 있지만 이 시험이 재지 못하는 것은 아래 사유와 함께 따로 적는다(파일을 쓰지 않는 바깥 호출).
+
+GET_WRITES_NOT_MEASURABLE_HERE = {
+    "/api/settings/decision-models": "파일을 쓰지 않는다 — ?check=true면 바깥(OpenRouter) 호출이고 "
+    "시험에서는 네트워크가 막혀 있다",
+    "/api/llm/accounts": "이 PC에 Ollama가 떠 있고 비전 모델이 없을 때만 받기를 띄운다 — "
+    "시험에서는 11434가 막혀 닿지 않는다",
+    "/api/library/git-health": "색인에 .git 내부 파일이 든 저장소에서만 수리한다 — 지금의 "
+    "git·GitPython은 그런 색인을 만들지 않아(둘 다 .git 경로를 거부한다) 시험 서고를 꾸밀 수 "
+    "없다. 본문의 repair_ 호출은 위 정적 검사가 잡는다",
+}
+
+# 경로 인자 기본값(tests/test_path_escape.py와 같은 이름) — part_id는 픽스처가 실제 값으로 바꾼다
+_SWEEP_DEFAULTS = {
+    "doc_id": "d1", "interp_id": "i1", "page_num": "1", "page_number": "1", "page": "1",
+    "block_id": "b1", "name": "variant_chars", "filename": "x.json", "layer": "L5_reading",
+    # entity_type은 unit — 옛 경계 이관(_ensure_boundaries)이 unit 목록에서만 돈다
+    "sub_type": "main_text", "entity_type": "unit", "entity_id": "e1", "tag_id": "t1",
+    "ann_id": "a1", "mark_id": "m1", "translation_id": "tr1", "unit_id": "u1",
+    "trash_type": "documents", "trash_name": "20260101T000000_d9", "repo_type": "documents",
+    "repo_id": "d1", "parser_id": "ndl", "type_id": "x", "commit_hash": "abc",
+    "file_path": "a.txt", "document_id": "d1", "interpretation_id": "i1",
+}
+# 라우트별로 더 줄 쿼리(쓰기 조건을 켜는 값)
+_SWEEP_EXTRA_QUERY = {"/api/settings/decision-models": {"check": "true"}}
+_SWEEP_PARAM_RE = re.compile(r"\{([a-z_]+)(?::path)?\}")
+
+
+def _file_tree(*roots: Path) -> dict:
+    """루트들 아래 모든 파일의 (크기, 수정 시각, sha256) — 생김·사라짐·바뀜을 비교한다."""
+    import hashlib
+    import os
+
+    out = {}
+    for root in roots:
+        for d, _dirs, files in os.walk(root):
+            for f in files:
+                p = Path(d) / f
+                try:
+                    st = p.stat()
+                    digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                except OSError:
+                    continue
+                rel = p.relative_to(root).as_posix()
+                # git 색인은 `git status`가 파일 시각 캐시를 고쳐 쓴다 — 상태가 아니라 캐시다
+                # (내용 항목은 그대로). 커밋·이관 같은 진짜 쓰기는 objects·refs·작업 파일로
+                # 드러난다.
+                if rel == ".git/index" or rel.endswith("/.git/index"):
+                    continue
+                out[f"{root.name}/{rel}"] = (
+                    st.st_size, st.st_mtime_ns, digest
+                )
+    return out
+
+
+def _sweep_query(route, part_id: str) -> dict:
+    """그럴듯한 쿼리 — 필수 쿼리 칸과 이름 칸(part_id 등)을 채운다."""
+    q = {}
+    for p in route.dependant.query_params:
+        name = p.name
+        if name in ("part_id",):
+            q[name] = part_id
+        elif name in _SWEEP_DEFAULTS:
+            q[name] = _SWEEP_DEFAULTS[name]
+        elif p.field_info.is_required():
+            ann = getattr(p.field_info, "annotation", None)
+            q[name] = {int: "1", bool: "false", float: "1"}.get(ann, "x")
+    q.update(_SWEEP_EXTRA_QUERY.get(route.path, {}))
+    return q
+
+
+@pytest.fixture(scope="module")
+def stale_library_template(tmp_path_factory):
+    """옛 자료가 남은 서고 하나(문헌 d1·해석 i1) — 라우트마다 이것을 복사해 쓴다.
+
+    출력: (템플릿 폴더 — lib/·config/를 담는다, 권 id).
+    """
+    import fitz
+
+    from app._state import get_library_path, set_library_path
+    from core.boundaries import boundaries_dir
+    from core.library import init_library
+
+    base = tmp_path_factory.mktemp("get-write-sweep")
+    lib = base / "lib"
+    (base / "config").mkdir()
+    init_library(lib)
+    saved = get_library_path()
+    set_library_path(lib.resolve())
+    try:
+        with TestClient(app) as c:
+            pdf = base / "t.pdf"
+            d = fitz.open()
+            d.new_page(width=400, height=600)
+            d.save(str(pdf))
+            d.close()
+            r = c.post(
+                "/api/documents/create-from-files",
+                data={"doc_id": "d1", "title": "담초"},
+                files=[("files", ("t.pdf", pdf.read_bytes(), "application/pdf"))],
+            )
+            assert r.status_code == 200, r.text
+            part_id = r.json()["parts"][0]["part_id"]
+            r = c.post(
+                "/api/interpretations",
+                json={"interp_id": "i1", "source_document_id": "d1", "interpreter_type": "human",
+                      "interpreter_name": "t", "title": "t"},
+            )
+            assert r.status_code == 200, r.text
+            pdf.unlink()
+    finally:
+        set_library_path(saved)
+    lib = lib.resolve()
+    # ① D-097 이전 서고 — 경계 파일이 해석 저장소 안에 남아 있다(읽을 때 원본 저장소로 옮긴다)
+    interp = lib / "interpretations" / "i1"
+    bdir = boundaries_dir(interp)
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / f"{part_id}.json").write_text(
+        json.dumps({"document_id": "d1", "part_id": part_id, "boundaries": []}), encoding="utf-8"
+    )
+    repo = git.Repo(interp)
+    repo.git.add("-A")
+    repo.index.commit("chore: 옛 경계 자리")
+    repo.close()
+    return base, part_id
+
+
+def test_get_routes_that_write_match_table_dynamically(
+    stale_library_template, tmp_path, monkeypatch
+):
+    """모든 GET /api/ 라우트를 불러 실제로 쓰는(또는 프로그램을 띄우는) 것이 표와 같은지 본다."""
+    import shutil
+    import subprocess
+
+    from app._state import set_library_path
+
+    template, part_id = stale_library_template
+    spawned: list = []
+    orig_init = subprocess.Popen.__init__
+
+    def guarded_init(self, args, *a, **kw):
+        argv0 = args[0] if isinstance(args, (list, tuple)) and args else str(args).split(" ")[0]
+        exe = Path(str(argv0)).name.lower()
+        if exe in ("git", "git.exe"):
+            return orig_init(self, args, *a, **kw)
+        # 꾸러미가 깔렸는지 보는 `python -c "import x"`(core.extras._probe)는 읽기다 — 띄우지는 않되
+        # 쓰기로 세지 않는다
+        is_probe = (
+            isinstance(args, (list, tuple)) and len(args) == 3 and args[1] == "-c"
+            and str(args[2]).startswith("import ") and exe.startswith("python")
+        )
+        if not is_probe:
+            spawned.append(exe)
+        raise FileNotFoundError(f"시험: 프로그램을 띄우지 않는다 — {exe}")
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", guarded_init)
+
+    gets = [
+        r for r in app.routes
+        if "GET" in getattr(r, "methods", set()) and r.path.startswith("/api/")
+        and getattr(r, "dependant", None) is not None
+    ]
+    assert len(gets) > 80, len(gets)
+    writers: dict[str, list] = {}
+    with TestClient(app) as c:
+        for i, route in enumerate(sorted(gets, key=lambda r: r.path)):
+            run = tmp_path / f"r{i:03d}"
+            shutil.copytree(template, run)
+            lib, cfg = run / "lib", run / "config"
+            monkeypatch.setenv("CTB_CONFIG_DIR", str(cfg))
+            set_library_path(lib)
+            before = _file_tree(lib, cfg)
+            spawned.clear()
+            path_vals = dict(_SWEEP_DEFAULTS, part_id=part_id)
+            url = _SWEEP_PARAM_RE.sub(lambda m: path_vals.get(m.group(1), "x"), route.path)
+            c.get(url, params=_sweep_query(route, part_id))
+            after = _file_tree(lib, cfg)
+            keys = before.keys() | after.keys()
+            changed = sorted(k for k in keys if before.get(k) != after.get(k))
+            if changed or spawned:
+                writers[route.path] = changed[:5] + [f"spawn:{s}" for s in spawned]
+    found = set(writers)
+    expected = set(GET_ROUTES_THAT_WRITE) - set(GET_WRITES_NOT_MEASURABLE_HERE)
+    assert set(GET_WRITES_NOT_MEASURABLE_HERE) <= set(GET_ROUTES_THAT_WRITE)
+    assert found == expected, (
+        f"표에 없는 쓰기 GET: {sorted(found - expected)}\n"
+        f"표에는 있는데 쓰지 않은 GET: {sorted(expected - found)}\n"
+        f"바뀐 파일: {json.dumps(writers, ensure_ascii=False, indent=1)}"
     )
 
 

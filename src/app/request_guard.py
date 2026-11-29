@@ -234,8 +234,9 @@ def max_body_bytes() -> int:
 
 
 def body_size_problem(headers: Mapping[str, str]) -> Optional[str]:
-    """Content-Length가 상한을 넘으면 413 사유. 길이 머리가 없는 요청(chunked)은 여기서 보지 않는다
-    — 브라우저의 파일 올리기는 언제나 길이를 붙인다."""
+    """Content-Length가 상한을 넘으면 413 사유(본문을 읽기 전에 끊는다). 길이 머리가 없는 요청
+    (chunked)은 여기서 보지 않는다 — 읽히는 대로 세는 BodySizeLimit(server.py 가장 바깥)이
+    맡는다."""
     try:
         n = int(headers.get("content-length") or "0")
     except ValueError:
@@ -247,6 +248,102 @@ def body_size_problem(headers: Mapping[str, str]) -> Optional[str]:
             "파일을 나눠 올리거나 환경변수 CTB_MAX_UPLOAD_MB로 상한을 올리세요."
         )
     return None
+
+
+def _too_large_message(limit: int) -> str:
+    return (
+        f"올린 내용이 너무 큽니다(상한 {limit // (1024 * 1024)}MB를 넘었습니다). "
+        "파일을 나눠 올리거나 환경변수 CTB_MAX_UPLOAD_MB로 상한을 올리세요."
+    )
+
+
+class _BodyTooLarge(Exception):
+    """본문이 상한을 넘었다 — BodySizeLimit이 receive에서 던지고 스스로 받는다."""
+
+
+class BodySizeLimit:
+    """요청 본문을 **읽히는 대로 세어** 상한을 넘으면 413으로 끊는 순수 ASGI 감싸개(2026-11-29,
+    B-091).
+
+    왜 있는가: body_size_problem은 Content-Length만 본다. `Transfer-Encoding: chunked`(길이 없음)
+    본문은 그 검사를 지나 끝없이 흘러 들어와 임시 폴더(디스크)를 채울 수 있었다.
+    왜 BaseHTTPMiddleware가 아니라 ASGI인가: 그 미들웨어는 본문 스트림을 감싸 넘길 길이 없다.
+        여기서는 앱에 넘기는 `receive`를 감싸 조각마다 바이트를 더한다.
+    넘었을 때: receive가 예외를 던져 앱의 읽기를 멈춘다. 앱이 그 예외를 다른 오류(FastAPI의 《본문
+        해석 실패》 400 등)로 바꿔 답하려 해도, 응답 시작을 가로채 413을 대신 보낸다 — 사용자에게는
+        언제나 같은 413과 같은 문구가 간다. 응답이 이미 나간 뒤면(앱이 본문을 다 읽기 전에 답을
+        시작한
+        드문 경우) 더 받지 않고 끊는다.
+    상한: max_body_bytes()를 요청마다 읽는다(시험이 환경변수로 바꾼다).
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = max_body_bytes()
+        state = {"seen": 0, "exceeded": False, "started": False, "replaced": False}
+
+        async def counted_receive():
+            if state["exceeded"]:
+                raise _BodyTooLarge()
+            message = await receive()
+            if message.get("type") == "http.request":
+                state["seen"] += len(message.get("body") or b"")
+                if state["seen"] > limit:
+                    state["exceeded"] = True
+                    raise _BodyTooLarge()
+            return message
+
+        async def send_413():
+            import json
+
+            body = json.dumps({"error": _too_large_message(limit)}, ensure_ascii=False).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 413,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                        (b"connection", b"close"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+
+        async def guarded_send(message):
+            if state["exceeded"] and not state["started"]:
+                # 앱이 다른 상태 번호로 답하려는 것을 413으로 바꿔 보낸다(한 번만)
+                if not state["replaced"]:
+                    state["replaced"] = True
+                    state["started"] = True
+                    await send_413()
+                return
+            if state["replaced"]:
+                return  # 앱의 나머지 응답 조각은 버린다
+            if message.get("type") == "http.response.start":
+                state["started"] = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except _BodyTooLarge:
+            if not state["started"]:
+                state["started"] = True
+                state["replaced"] = True
+                await send_413()
+        except Exception:
+            # 앱이 _BodyTooLarge를 다른 예외로 감싸 올렸다(예외 묶음 등) — 넘은 것이 원인이면 413
+            if state["exceeded"] and not state["started"]:
+                state["started"] = True
+                state["replaced"] = True
+                await send_413()
+                return
+            raise
 
 
 def query_id_problem(items: Iterable[tuple[str, str]]) -> Optional[str]:

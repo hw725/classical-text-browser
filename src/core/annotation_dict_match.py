@@ -143,18 +143,22 @@ def remove_reference_dict(interp_path: str | Path, filename: str) -> bool:
 
     출력: 삭제 성공 여부.
 
-    왜 이렇게 하는가:
-      참조 사전은 다른 문헌의 복사본이므로, 삭제해도 원본은 보존된다.
-      실제 파일 삭제가 아닌 경우 별도 _removed 마킹도 가능하나,
-      참조 사전은 원본 문헌에 항상 있으므로 직접 삭제해도 안전하다.
+    왜 휴지통으로 보내는가(2026-11-29, B-091):
+      예전에는 《참조 사전은 원본 문헌에 항상 있다》며 바로 지웠다. 그러나 등록한 사전은 다른 서고·
+      다른 PC에서 내보낸 파일일 수 있고, 그 원본이 이 서고에 있다는 보장이 없다. 이체자 사전
+      지우기와
+      같이 OS 휴지통으로 보내고, 휴지통이 없는 환경이면 이름만 바꿔 남긴다(core.recycle.discard —
+      목록은 `*.json`만 보므로 보이지 않게 된다).
     """
+    from core.recycle import discard
+
     interp_path = Path(interp_path).resolve()
     file_path = _ref_dict_file(interp_path, filename)
 
     if not file_path.exists():
         return False
 
-    file_path.unlink()
+    discard(file_path)
     return True
 
 

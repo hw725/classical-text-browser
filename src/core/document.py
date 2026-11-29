@@ -26,7 +26,7 @@ from pathlib import Path
 
 import git
 
-from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks
+from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks, repo_lock
 from core.repo_id import REPO_ID_PATTERN
 from core.safe_path import check_part_id as _safe_part
 from core.safe_path import check_repo_id as _safe_repo
@@ -1569,9 +1569,15 @@ def git_commit_document(
     왜 이렇게 하는가: 매 교정 저장마다 커밋하면, 모든 변경 이력이
                       git log에 남아 언제든 이전 상태로 돌아갈 수 있다.
                       변경사항이 없으면 빈 커밋을 만들지 않는다.
+    같은 저장소의 커밋은 저장소 잠금으로 차례로 돈다(git_commit_guard.repo_lock, B-089).
     """
     doc_path = Path(doc_path).resolve()
+    with repo_lock(doc_path):
+        return _commit_document_locked(doc_path, message, add_paths)
 
+
+def _commit_document_locked(doc_path: Path, message: str, add_paths: list[str] | None) -> dict:
+    """git_commit_document의 본체 — 저장소 잠금을 잡은 채로만 부른다."""
     try:
         repo = git.Repo(doc_path)
     except git.InvalidGitRepositoryError:
