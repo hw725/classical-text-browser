@@ -17,6 +17,18 @@ from .base import (
     thinking_options,
 )
 
+# 고정 사고 예산(budget_tokens)을 받는 앞 세대 모델의 이름 머리. 그 밖은 adaptive다.
+_BUDGET_THINKING_MODELS = (
+    "claude-3",
+    "claude-haiku-4-5",
+    "claude-sonnet-4-5",
+    "claude-opus-4-5",
+    "claude-opus-4-1",
+    "claude-opus-4-0",
+    "claude-sonnet-4-0",
+    "claude-opus-4-2025",
+    "claude-sonnet-4-2025",
+)
 
 class AnthropicProvider(BaseLlmProvider):
     """Anthropic Claude API 직접 호출."""
@@ -135,7 +147,8 @@ class AnthropicProvider(BaseLlmProvider):
         )
         elapsed = time.monotonic() - t0
 
-        text = response.content[0].text if response.content else ""
+        # 현행 모델은 사고가 기본으로 켜져 있어 첫 블록이 thinking일 수 있다 — text 블록만 고른다.
+        text = self._text_from_content(response.content)
         tokens_in = response.usage.input_tokens
         tokens_out = response.usage.output_tokens
 
@@ -243,14 +256,30 @@ class AnthropicProvider(BaseLlmProvider):
         return "".join(parts)
 
     @staticmethod
+    def _uses_thinking_budget(model: str) -> bool:
+        """이 모델이 옛 사고 형식(budget_tokens)을 쓰는가.
+
+        Claude 4.6 이후 모델은 `thinking: {"type": "adaptive"}`만 받는다 — Sonnet 5·5.5,
+        Opus 4.7 이후, Fable·Haiku 5.5는 budget_tokens를 400으로 거부한다. 고정 예산을
+        받는 것은 그 앞 세대뿐이라 그쪽을 이름으로 가린다(모르는 새 모델은 adaptive).
+        """
+        m = (model or "").lower()
+        return m.startswith(_BUDGET_THINKING_MODELS)
+
+    @staticmethod
     def _vision_create_kwargs(
         model: str, messages: list, system, max_tokens: int, think, thinking_budget: int
     ) -> dict:
         """비전 호출 인자를 조립한다. 순수 함수라 테스트로 고정한다.
 
-        think가 켜져 있으면 thinking={"type":"enabled","budget_tokens":N}을 넣고
-        max_tokens를 N만큼 늘린다. Anthropic의 budget_tokens 최소치는 1024다.
-        think=False/None이면 사고 설정을 보내지 않는다(모델 기본은 사고 없음).
+        think가 켜져 있으면 max_tokens를 사고 예산 N만큼 늘리고(사고도 max_tokens에서 나간다),
+        모델에 맞는 사고 설정을 넣는다:
+          - 현행 모델(4.6 이후): thinking={"type":"adaptive"} — 깊이는 모델이 정한다.
+            budget_tokens를 보내면 400이다.
+          - 앞 세대(Haiku 4.5 등): thinking={"type":"enabled","budget_tokens":N}, 최소 1024.
+        think=False/None이면 사고 설정을 보내지 않는다. 현행 모델은 그때도 스스로 사고할 수
+        있다(기본이 adaptive) — 끄는 방법이 모델마다 달라(disabled가 400인 모델이 있다)
+        여기서는 건드리지 않는다.
         """
         # 실제로 보내는 예산(최소 1024)을 상한에도 더한다. 원값을 더하면 예산이
         # 1024 미만일 때 max_tokens ≤ budget_tokens가 되어 400이 난다.
@@ -262,5 +291,8 @@ class AnthropicProvider(BaseLlmProvider):
             "messages": messages,
         }
         if think:
-            kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            if AnthropicProvider._uses_thinking_budget(model):
+                kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            else:
+                kwargs["thinking"] = {"type": "adaptive"}
         return kwargs

@@ -248,16 +248,31 @@ class TestAnthropicVision:
         assert AnthropicProvider._text_from_content(content) == ""
 
     def test_kwargs_with_thinking(self):
-        kw = AnthropicProvider._vision_create_kwargs("claude", [], "sys", 1000, True, 3000)
+        kw = AnthropicProvider._vision_create_kwargs(
+            "claude-haiku-4-5", [], "sys", 1000, True, 3000
+        )
         assert kw["max_tokens"] == 4000 and kw["thinking"] == {
             "type": "enabled",
             "budget_tokens": 3000,
         }
 
     def test_kwargs_min_budget_1024(self):
-        kw = AnthropicProvider._vision_create_kwargs("claude", [], None, 400, True, 100)
+        kw = AnthropicProvider._vision_create_kwargs("claude-haiku-4-5", [], None, 400, True, 100)
         assert kw["thinking"]["budget_tokens"] == 1024
         assert kw["max_tokens"] > kw["thinking"]["budget_tokens"]  # API 불변식
+
+    @pytest.mark.parametrize(
+        "model",
+        ["claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude"],
+    )
+    def test_current_models_get_adaptive_not_budget(self, model):
+        """현행 모델(4.6 이후)은 budget_tokens를 400으로 거부한다 — adaptive를 보낸다.
+
+        예산은 max_tokens 여유로만 남긴다(사고도 max_tokens에서 나간다). 모르는 새 모델도 adaptive.
+        """
+        kw = AnthropicProvider._vision_create_kwargs(model, [], None, 1000, True, 3000)
+        assert kw["thinking"] == {"type": "adaptive"}
+        assert kw["max_tokens"] == 4000
 
     def test_kwargs_without_thinking(self):
         kw = AnthropicProvider._vision_create_kwargs("claude", [], None, 1000, False, 0)

@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-54b5844b",
-    "ts": "2026-11-29T09:18:53",
+    "request": "A-82034d11",
+    "ts": "2026-11-29T10:03:49",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "82b380ae3fc84c494d248d52b297081a6beec58e3a4c62db5de7be04076b0e45",
@@ -652,7 +652,7 @@
       "tests/test_llm_integration.py": "0505b1248e0e323ccbe6c9c4dc868d41738183afdbbe3dfdc60d0c2665fba9e4",
       "tests/test_llm_json_items.py": "8ccd3ba5f0f21caa5c403ab0bbba57e619d1e419ecebcacec085f29003a0756d",
       "tests/test_llm_ocr_page_image.py": "9bd7318278335c36fa77ef3e112446d0d0fd39e8278e912b0cfbe37754d73c0e",
-      "tests/test_llm_vision_reasoning.py": "7c5376d52c84cd2ab47802eb1f74684439d33aa93866a8baa59a64eafed0717e",
+      "tests/test_llm_vision_reasoning.py": "172622037afea1afda60f2d4ad89567449af49088bae44c540c806db44c587e2",
       "tests/test_model_choice_memory_20261018.py": "0e602bac9dc9ad91f28d97f73f831baf7334077b60a01a2072fe86e8cef300f1",
       "tests/test_multivolume_source.py": "3ef8b01b2ce54c4af921a9955c3176a9bf174ae84d3975e0c013d76f2858c94e",
       "tests/test_no_key_notices.py": "ff3eef3c41a3ddd21fb9d2dd91fd803d02ae05a08a4d079554984502ae1155b4",
