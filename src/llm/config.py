@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from . import provider_catalog
+
 
 class LlmConfig:
     """LLM 설정 관리.
@@ -23,7 +25,8 @@ class LlmConfig:
     DEFAULTS = {
         # localhost가 아니라 127.0.0.1: Windows는 localhost를 IPv6(::1)부터 시도해 Ollama(IPv4)에
         # 닿기까지 2초를 버린다(2026-09-05 실측 2.11s vs 0.04s). 호출마다 그랬다.
-        "ollama_url": "http://127.0.0.1:11434",
+        # 값은 연결 정의(src/llm/providers.json의 ollama url_default) 한 곳에서 읽는다(D-157).
+        "ollama_url": provider_catalog.entry("ollama")["url_default"],
         "monthly_budget_usd": 10.0,
     }
 

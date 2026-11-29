@@ -529,7 +529,9 @@ function _woOpenKeySettings() {
   const overlay = document.getElementById("work-order-overlay");
   if (overlay) overlay.style.display = "none";
   document.querySelector('.activity-btn[data-panel="settings"]')?.click();
-  setTimeout(() => document.getElementById("settings-decision-models")?.scrollIntoView({ block: "center" }), 300);
+  // 판정 칸은 OpenRouter를 고르면 ③ 안에 보인다(2026-11-29 재구성) — 먼저 고른 뒤 그 자리로
+  if (typeof lcSelectConnection === "function") lcSelectConnection("openrouter");
+  setTimeout(() => document.getElementById("lc-step-key")?.scrollIntoView({ block: "start" }), 300);
 }
 
 function _woScanUrl(t) {

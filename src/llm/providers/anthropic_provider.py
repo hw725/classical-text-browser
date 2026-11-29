@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Optional
 
-from .. import credentials
+from .. import credentials, provider_catalog
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -34,18 +34,15 @@ _BUDGET_THINKING_MODELS = (
 class AnthropicProvider(BaseLlmProvider):
     """Anthropic Claude API 직접 호출."""
 
+    # 이름·과금·설정 방법·키 칸·기본 모델 칸은 연결 정의(src/llm/providers.json)에서 온다
+    # (BaseLlmProvider.__init_subclass__). 키는 화면(설정 ▸ LLM 연결)에서 넣는다(D-102·D-153).
     provider_id = "anthropic"
-    display_name = "Claude (Anthropic)"
     supports_image = True
-    billing_model = "metered"  # 쓴 만큼 과금된다
-    DEFAULT_MODEL = "claude-sonnet-5"
+    DEFAULT_MODEL = provider_catalog.builtin_model("anthropic")
 
-    # 키는 화면(설정 ▸ LLM 연결)에서 넣는다 — 서고 .env에 저장된다(D-102).
-    setup_kind = "env_key"
-    setup_steps = (
-        "https://console.anthropic.com/settings/keys 에서 키 발급",
-        "설정 ▸ LLM 연결의 입력 칸에 붙여 넣고 「저장」",
-    )
+    def default_model(self) -> str:
+        """모델을 지정하지 않은 호출(「자동」)이 쓸 모델. .env ANTHROPIC_MODEL이 있으면 그것."""
+        return (self.config.get("anthropic_model") or "").strip() or self.DEFAULT_MODEL
 
     # 목록은 API(/v1/models)에서 받는다 — 손으로 적은 목록은 반년이면 낡는다(2026-09-05:
     # 목록이 sonnet-4 하나였다). 아래는 API를 못 부를 때의 폴백이자 층(cost) 힌트다.
@@ -138,7 +135,7 @@ class AnthropicProvider(BaseLlmProvider):
             raise LlmProviderError("ANTHROPIC_API_KEY가 설정되지 않았습니다.")
 
         client = anthropic.AsyncAnthropic(api_key=api_key)
-        selected_model = model or self.DEFAULT_MODEL
+        selected_model = model or self.default_model()
 
         messages = [{"role": "user", "content": prompt}]
 
@@ -187,7 +184,7 @@ class AnthropicProvider(BaseLlmProvider):
             raise LlmProviderError("ANTHROPIC_API_KEY가 설정되지 않았습니다.")
 
         client = anthropic.AsyncAnthropic(api_key=api_key)
-        selected_model = model or self.DEFAULT_MODEL
+        selected_model = model or self.default_model()
 
         messages = [
             {

@@ -335,7 +335,7 @@ git rev-parse refs/tags/vX.Y.Z^{}      # HEAD와 같은가
   pytest를 실제로 돌려야 알 수 있어서, 게이트로 삼으면 거의 매번 빨개진다.
   자주 틀리는 게이트는 곧 무시된다. 지킬 수 없는 수치는 문서에 적지 않는다.
 - Pydantic 모델은 쓰는 라우터 파일 안에 정의.
-- JSON 파일은 `jsonschema`로 검증(스키마 20개).
+- JSON 파일은 `jsonschema`로 검증(스키마 21개).
 - 코드 주석은 한국어로, **왜 그렇게 했는지**를 담는다. 이 저장소의
   사용자는 비개발자 연구자이고, 주석이 유일한 설명이다.
 - 용어: `LayoutBlock`(L3 영역) / `OcrResult`(L2 인식 결과) / `unit`(단위 — 해석용, D-093).
@@ -361,7 +361,8 @@ src/
 schemas/
 ├── source_repo/  # 원본 저장소 스키마 (8개 — 작업 계획 포함, D-131)
 ├── interp/       # 해석 저장소 스키마 (5개)
-└── core/         # 코어 엔티티 스키마 (6개 — 경계 목록 포함, D-092) + schemas/exchange.schema.json 1개
+├── core/         # 코어 엔티티 스키마 (6개 — 경계 목록 포함, D-092) + schemas/exchange.schema.json 1개
+└── config/       # 설정 스키마 (1개 — LLM 연결 정의 src/llm/providers.json, D-157)
 ```
 
 ---

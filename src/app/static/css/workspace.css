@@ -4960,8 +4960,270 @@ details[open] > .punct-section-summary::before {
 
 .settings-llm-steps li {
   /* 그대로 타이핑할 명령이므로 고정폭으로 둔다. */
-  font-family: monospace;
+  font-family: var(--font-mono);
   font-size: 10px;
+}
+
+/* ─── LLM 연결 ①~④ (2026-11-29, llm-connections.js) ───────────────
+   사이드바(약 260px) 안에서 위에서 아래로 한 줄씩. 단계 번호를 크게, 나머지는 조용하게. */
+.lc-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.lc-step {
+  padding: 8px 9px;
+  border-radius: 4px;
+  background: var(--hover-bg);
+  min-width: 0;
+}
+
+.lc-step-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.lc-step-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.lc-note {
+  color: var(--text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.lc-note a {
+  color: var(--accent-hover);
+}
+
+.lc-note-info {
+  color: var(--text-primary);
+  margin-top: 3px;
+}
+
+.lc-note-warn {
+  color: var(--color-warning);
+  margin-top: 3px;
+}
+
+.lc-group + .lc-group {
+  margin-top: 8px;
+}
+
+.lc-group-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: 6px;
+}
+
+.lc-group-desc {
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin-bottom: 3px;
+}
+
+.lc-pick-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lc-pick-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lc-pick-item:hover {
+  background: var(--hover-bg-medium);
+}
+
+.lc-pick-item.is-selected {
+  border-color: var(--border-active);
+  background: var(--selected-bg);
+}
+
+.lc-pick-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.lc-pick-state {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.lc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.lc-dot-ready {
+  background: var(--color-success);
+}
+
+.lc-dot-warn {
+  background: var(--color-warning);
+}
+
+.lc-field + .lc-field,
+.lc-keyrow + .lc-field {
+  margin-top: 8px;
+}
+
+.lc-label {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+
+.lc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 3px 0;
+}
+
+.lc-row > input,
+.lc-row > select {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.lc-root select.bib-input,
+.lc-auto select.bib-input {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* 입력 칸은 한 줄 전체 — 단추는 아래 줄(.lc-btns). 좁은 사이드바에서 단추가 칸을 덮지 않게 */
+.lc-root input.lc-full,
+.lc-keyrow input.lc-full {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.lc-btns {
+  margin-top: 4px;
+}
+
+/* .text-btn의 margin-left:auto가 단추를 오른쪽 끝으로 밀어 줄마다 따로 떨어져 보였다 — 왼쪽부터 나란히 */
+.lc-btns > .text-btn {
+  margin-left: 0;
+}
+
+.lc-judge-slots .settings-decision-slot {
+  display: block;
+  margin-top: 6px;
+}
+
+.lc-link {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-hover);
+  font: inherit;
+  font-size: 10px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.lc-adv {
+  margin-top: 6px;
+}
+
+.lc-adv > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.lc-adv[open] > summary {
+  margin-bottom: 4px;
+}
+
+.lc-sub + .lc-sub {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.lc-sub-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+
+.lc-judge {
+  margin-top: 4px;
+}
+
+.lc-auto {
+  font-size: 11px;
+}
+
+.lc-auto-list {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.lc-auto-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.lc-auto-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+
+.lc-auto-btns {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .btn-backup {

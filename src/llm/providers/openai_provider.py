@@ -12,7 +12,7 @@ import re
 import time
 from typing import Optional
 
-from .. import credentials
+from .. import credentials, provider_catalog
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -25,18 +25,12 @@ from .base import (
 class OpenAiProvider(BaseLlmProvider):
     """OpenAI API 호출. 비전 포함."""
 
+    # 이름·과금·설정 방법·키 칸·기본 모델 칸은 연결 정의(src/llm/providers.json)에서 온다
+    # (BaseLlmProvider.__init_subclass__). 상속하는 OAuth는 자기 id의 정의로, 호환 셋은 인스턴스마다
+    # 자기 정의로 덮는다. 기본 모델은 서고 .env OPENAI_MODEL(③에서 고른다)이 이긴다.
     provider_id = "openai"
-    display_name = "OpenAI"
     supports_image = True
-    billing_model = "metered"  # 쓴 만큼 과금된다
-    DEFAULT_MODEL = "gpt-5.4-mini"  # 비용 효율적 기본 모델 (2026-09 기준 mini 최신)
-
-    # 키는 화면(설정 ▸ LLM 연결)에서 넣는다 — 서고 .env에 저장된다(D-102).
-    setup_kind = "env_key"
-    setup_steps = (
-        "https://platform.openai.com/api-keys 에서 키 발급",
-        "설정 ▸ LLM 연결의 입력 칸에 붙여 넣고 「저장」",
-    )
+    DEFAULT_MODEL = provider_catalog.builtin_model("openai")
 
     def _create_client(self):
         """AsyncOpenAI 클라이언트 생성.
@@ -96,8 +90,8 @@ class OpenAiProvider(BaseLlmProvider):
     # 기본 모델을 .env로 고르고, 프록시 목록에 없는 기본 모델은 부르지 않고, 추론 강도를 보낸다.
 
     def default_model(self) -> str:
-        """모델을 지정하지 않은 호출이 쓸 모델. 출력: 모델 이름."""
-        return self.DEFAULT_MODEL
+        """모델을 지정하지 않은 호출이 쓸 모델. 출력: 모델 이름. .env OPENAI_MODEL이 있으면 그것."""
+        return (self.config.get("openai_model") or "").strip() or self.DEFAULT_MODEL
 
     async def _check_default_model(self, model: str) -> None:
         """기본 모델로 부르기 전 확인. 쓸 수 없으면 LlmProviderError. 여기서는 아무것도 안 한다."""

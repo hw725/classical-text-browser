@@ -149,12 +149,89 @@ class BaseLlmProvider(ABC):
     def __init__(self, config):
         self.config = config
 
+    def __init_subclass__(cls, **kwargs):
+        """이 패키지의 공급자 클래스는 정적 값을 연결 정의(`src/llm/providers.json`)에서 받는다.
+
+        왜: 값을 클래스와 JSON 두 곳에 적으면 한쪽만 고쳐진다 — 웹 판은 JSON만 읽는다(D-157).
+        자기 provider_id를 직접 정한 클래스만 얹는다(OpenAI 호환은 인스턴스마다 다르므로
+        __init__에서 얹는다). 시험의 가짜 공급자(다른 모듈)는 건드리지 않는다.
+        """
+        super().__init_subclass__(**kwargs)
+        if "provider_id" in cls.__dict__ and cls.__module__.startswith("llm.providers."):
+            from .. import provider_catalog
+
+            provider_catalog.apply(cls, cls.provider_id)
+
+    # ── 설정 화면 「LLM 연결」이 그리는 칸 ──
+    #
+    # 값은 연결 정의(`src/llm/providers.json`)에서 온다 — 위 __init_subclass__가 얹는다. 화면
+    # (llm-connections.js)·웹 판이 같은 정의를 읽고, `/api/llm/accounts`가 `connection`으로 실어
+    # 보낸다(connection_info). 아래는 정의에 없는 시험용 가짜 공급자의 기본값일 뿐이다.
+    #
+    #   KEY_ID          — 키 이름. 브라우저 저장(localStorage `ctb.llmKeys`)·요청 머리
+    #                     (X-CTB-LLM-Credentials)·서고 .env 저장(POST /api/settings/llm-keys)이
+    #                     모두 같은 이름을 쓴다. None이면 키 칸이 없다(로그인·로컬).
+    #   KEY_REQUIRED    — 키가 없으면 못 쓰는가(False면 《키가 필요하면》 칸).
+    #   KEY_PLACEHOLDER — 키 칸에 흐리게 보일 안내 글. 「sk-…」 같은 키 앞머리를 넣지 않는다 —
+    #                     /api/llm/accounts가 키처럼 보이는 문자열을 내보내지 않는다는 시험
+    #                     (test_accounts_route_never_leaks_api_keys)이 그것을 새는 키로 본다.
+    #   HELP_URL        — 키를 받는 곳(새 창 링크).
+    #   URL_FIELD       — 주소를 저장할 칸 이름(/api/settings/llm-keys). None이면 주소 칸이 없다.
+    #   URL_DEFAULT     — 주소 칸이 비었을 때 쓰는 주소.
+    #   MODEL_FIELD     — 「자동」에서 쓸 기본 모델을 저장할 칸 이름. None이면 앱이 정한다.
+    #   MODEL_LIST      — 모델 목록을 받을 수 있는가. False면 화면은 직접 입력 칸을 보인다.
+    #   GROUP           — 화면 묶음. None이면 setup_kind로 가린다(group()).
+    #   OVERFLOW_ONLY   — 「자동」에 넣어도 OAuth가 넘칠 때만 쓴다(claude_cli).
+    KEY_ID: str | None = None
+    KEY_REQUIRED: bool = False
+    KEY_PLACEHOLDER: str = ""
+    HELP_URL: str | None = None
+    URL_FIELD: str | None = None
+    URL_DEFAULT: str | None = None
+    MODEL_FIELD: str | None = None
+    MODEL_LIST: bool = True
+    GROUP: str | None = None
+    OVERFLOW_ONLY: bool = False
+
+    def builtin_model(self) -> str | None:
+        """앱에 든 기본 모델(설정 화면 「앱 기본」). 없으면 None. Ollama는 재정의한다."""
+        return getattr(self, "DEFAULT_MODEL", "") or None
+
+    def connection_url(self) -> str | None:
+        """지금 쓰는 주소(화면에 보일 것). 주소 칸이 없는 공급자는 None."""
+        return None
+
+    def connection_info(self) -> dict:
+        """설정 화면 한 연결의 칸 정의 — 위 클래스 값을 dict로. `/api/llm/accounts`의 `connection`.
+
+        출력: {key_id, key_required, key_placeholder, help_url, url_field, url_value, url_default,
+               model_field, model_list, builtin_model, overflow_only}
+        url_value는 지금 쓰는 주소다. 키 값은 싣지 않는다(키는 KEY_ID 이름만).
+        """
+        return {
+            "key_id": self.KEY_ID,
+            "key_required": self.KEY_REQUIRED,
+            "key_placeholder": self.KEY_PLACEHOLDER,
+            "help_url": self.HELP_URL,
+            "url_field": self.URL_FIELD,
+            "url_value": self.connection_url(),
+            "url_default": self.URL_DEFAULT,
+            "model_field": self.MODEL_FIELD,
+            "model_list": self.MODEL_LIST,
+            "builtin_model": self.builtin_model(),
+            # 「자동」에 넣어도 OAuth가 넘칠 때만 쓰는 공급자(claude_cli) — 순서 칸에 그렇게 적는다
+            "overflow_only": bool(self.OVERFLOW_ONLY),
+        }
+
     def group(self) -> str:
         """화면 묶음 — vendor(회사 API 키)·relay(여러 회사 중계)·local(이 PC)·signin(구독 로그인).
 
-        기본은 setup_kind로 가린다: cli_signin → signin, local → local, 그 밖 → vendor.
-        중계·호환 주소(openai_compat_provider.py)는 재정의한다.
+        연결 정의의 group을 쓴다. 정의가 null이거나 없으면(가짜 공급자) setup_kind로 가린다:
+        cli_signin → signin, local → local, 그 밖 → vendor. 호환 주소(openai_compat_provider.py)는
+        null이라 주소로 가린다(재정의).
         """
+        if self.GROUP:
+            return self.GROUP
         return {"cli_signin": "signin", "local": "local"}.get(self.setup_kind, "vendor")
 
     def _deny_remote(self) -> None:

@@ -53,6 +53,12 @@ MANAGED_KEYS: dict[str, str] = {
     "openai_compat_model": "OPENAI_COMPAT_MODEL",
     # 「자동」 순서 — 쉼표로 나눈 프로바이더 id. 비우면 앱에 든 순서(llm/router.py)
     "llm_auto_order": "LLM_AUTO_ORDER",
+    # 자사 전용·Claude CLI의 기본 모델(2026-11-29) — 설정 「LLM 연결」 ③에서 고른다. 비우면 앱에 든
+    # 기본값(각 프로바이더의 DEFAULT_MODEL). 프로바이더의 default_model()이 읽는다.
+    "anthropic_model": "ANTHROPIC_MODEL",
+    "openai_model": "OPENAI_MODEL",
+    "gemini_model": "GEMINI_MODEL",
+    "claude_cli_model": "CLAUDE_CLI_MODEL",
 }
 
 # 값을 가리지 않고 돌려주는 키 — 모델 이름·추론 강도·주소·순서는 비밀이 아니고, 사람이 무엇을
@@ -62,12 +68,14 @@ PLAIN_KEYS = frozenset({
     "ollama_text_model", "openai_oauth_model", "openai_oauth_effort",
     "openrouter_model", "lmstudio_url", "lmstudio_model",
     "openai_compat_url", "openai_compat_model", "llm_auto_order",
+    "anthropic_model", "openai_model", "gemini_model", "claude_cli_model",
 })
 
 # 모델 이름 칸과 주소 칸 — write_values가 모양을 본다
 _MODEL_FIELDS = (
     "ollama_text_model", "openai_oauth_model",
     "openrouter_model", "lmstudio_model", "openai_compat_model",
+    "anthropic_model", "openai_model", "gemini_model", "claude_cli_model",
 )
 # ollama_url은 2026-11-29까지 이 목록에 없어 아무 값이나(`file://`·`user:pw@` 포함) 저장됐다(B-091).
 _URL_FIELDS = ("ollama_url", "lmstudio_url", "openai_compat_url")

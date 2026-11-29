@@ -156,8 +156,11 @@ def test_accounts_route_returns_every_provider(client):
         # 《no_model》은 Ollama는 떠 있는데 비전 모델이 없거나 답하지 않는 상태
         # (llm_ocr._account_status)
         # — 빠뜨리면 그런 PC에서 거짓 실패한다(2026-10-11 전수). 《unknown》은 billing 값이다.
+        # 《needs_url》·《needs_model》은 「OpenAI 호환 주소」(키가 선택)의 상태
+        # (status_override, 2026-11-29)
         assert p["status"] in (
-            "ready", "needs_signin", "needs_key", "offline", "checking", "no_model"
+            "ready", "needs_signin", "needs_key", "offline", "checking", "no_model",
+            "needs_url", "needs_model",
         )
         assert p["billing_model"] in ("metered", "subscription", "free", "unknown")
 

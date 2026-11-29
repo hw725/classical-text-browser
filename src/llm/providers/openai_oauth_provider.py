@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from .. import oauth_quota
+from .. import oauth_quota, provider_catalog
 from .base import (
     DEFAULT_THINKING_BUDGET,
     TRUNCATED_MARK,
@@ -193,19 +193,15 @@ class OpenAiOAuthProvider(OpenAiProvider):
     # 기본 모델(D-143, 2026-10-18). v1.4.3까지는 4월에 넣은 gpt-5.4-mini였는데, 지금 프록시
     # 목록(/v1/models)에 없어 자동 모드의 2순위가 늘 500으로 실패했다. .env `OPENAI_OAUTH_MODEL`
     # (설정 화면에서도 고른다)이 이긴다 — default_model().
-    DEFAULT_MODEL = "gpt-6.1-sol"
+    DEFAULT_MODEL = provider_catalog.builtin_model("openai_oauth")
     # 호출자가 사고를 정하지 않았을 때 보낼 추론 강도(사용자 결정 2026-10-18).
     # .env `OPENAI_OAUTH_EFFORT`
     DEFAULT_EFFORT = "medium"
     EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 
-    # API 키가 아니라 ChatGPT 계정으로 로그인한다. 프록시가 브라우저를 열어
-    # 인증을 받으므로 앱이 대신할 수 없다.
-    setup_kind = "cli_signin"
-    setup_steps = (
-        "npx -y openai-oauth   (Windows에서는 start_server.bat가 자동 기동)",
-        "브라우저가 열리면 ChatGPT 계정으로 로그인",
-    )
+    # API 키가 아니라 ChatGPT 계정으로 로그인한다(cli_signin) — 프록시가 브라우저를 열어 인증을
+    # 받으므로 앱이 대신할 수 없다. 설정 방법·키 칸 없음·기본 모델 칸은 연결 정의
+    # (src/llm/providers.json의 openai_oauth)에서 온다 — 부모(OpenAI 키)의 값을 덮는다.
 
     # is_available()에서 발견한 프록시 URL을 캐싱.
     # 매 호출마다 포트 스캔을 반복하지 않기 위함.
