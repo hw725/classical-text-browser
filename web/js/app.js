@@ -1,5 +1,8 @@
 /**
- * 화면 — ①고르기 → ②모델 받기(또는 LLM 연결) → ③파일 올리기(여러 개) → ④결과(쪽 목록), 한 흐름.
+ * 화면 — 두 상태.
+ *   (가) 시작: 「무엇을 읽습니까」(고르면 모델을 저절로 받는다) → 「쪽을 넣으세요」(파일·폴더·끌어 놓기·붙여넣기).
+ *   (나) 작업: 위 도구 띠(진행·멈추기·LLM으로 다시 읽기·내보내기 ▾) + 쪽 목록 / 이미지 / 글 세 칸.
+ *   설정(LLM 연결·받은 모델)은 톱니 하나로, 흐름 밖에 둔다. 처음 LLM 단추를 누르면 그 자리에서 열린다.
  *
  * 지키는 것:
  *   - 화면에 넣는 글(파일 이름·인식 결과·오류문)은 모두 textContent로 넣는다. innerHTML을 쓰지 않는다.
@@ -26,55 +29,51 @@ import {
   setModel,
   webProviders,
 } from "./llm.js";
-import { etaText, joinAll, makeZip, naturalCompare, pageLabel, parseRange, runQueue, txtNames } from "./batch.js";
-import { clearAll, loadAll, saveAll, savePage } from "./results-store.js";
+import {
+  bulkNote,
+  etaText,
+  findPrior,
+  isTextTarget,
+  joinAll,
+  makeZip,
+  naturalCompare,
+  pageLabel,
+  parseRange,
+  pastedImages,
+  priorSummary,
+  resumePlan,
+  runQueue,
+  txtNames,
+} from "./batch.js";
+import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
 
-// ── 종류(첫 질문) ────────────────────────────────────────────────
+// ── 종류(첫 질문) — 자료별 안내는 한 줄씩만 ──────────────────────────
 
 const KINDS = [
-  {
-    id: "print",
-    title: "한문·일본어 활자본",
-    desc: "활자로 찍은 근현대 책·신문의 한문과 일본어",
-    engine: "ndlocr",
-  },
-  {
-    id: "koten",
-    title: "고전적(목판·필사)",
-    desc: "목판본·필사본·고활자본의 한문과 옛 일본어",
-    engine: "koten",
-  },
+  { id: "print", title: "한문·일본어 활자본", note: "활자로 찍은 근현대 책·신문", engine: "ndlocr" },
+  { id: "koten", title: "고전적(목판·필사)", note: "목판본·필사본·고활자본", engine: "koten" },
   {
     id: "hangul",
     title: "순한글 문헌",
-    desc: "한글로 된 책·문서",
-    badge: "준비 중",
-    info: [
-      "순한글 문헌을 읽는 엔진(PaddleOCR 한국어)은 곧 붙입니다.",
-      "지금 이 판의 두 엔진(NDL)은 글자표에 한글이 없어 한글을 읽지 못합니다. 그동안은 「한자가 섞인 논문·그 밖에 문자가 섞인 글」(LLM 판독)로 읽을 수 있습니다.",
-    ],
+    note: "한글로 된 책·문서 · 준비 중(그동안은 맨 아래 LLM 판독)",
+    info: "순한글 엔진(PaddleOCR 한국어)은 곧 붙입니다. 지금의 두 엔진(NDL)은 글자표에 한글이 없어 한글을 읽지 못합니다.",
   },
   {
     id: "magazine",
     title: "국한문 잡지",
-    desc: "한글과 한자를 섞어 쓴 근대 잡지",
-    badge: "다른 사이트 안내",
-    info: [
-      "국한문 혼용 근대 잡지는 근대 잡지용 OCR인 KMMOCR에서 읽어 보세요.",
-      "다른 사이트이므로 올린 이미지를 어떻게 다루는지는 그 사이트의 안내를 확인하세요.",
-    ],
+    note: "근대 국한문 → KMMOCR(다른 사이트)가 더 맞습니다",
+    info: "국한문 혼용 근대 잡지는 근대 잡지용 OCR인 KMMOCR에서 읽어 보세요. 올린 이미지를 어떻게 다루는지는 그 사이트의 안내를 확인하세요.",
     link: { href: "https://modernmag.kr/ocr/", text: "KMMOCR 열기 (modernmag.kr)" },
   },
   {
     id: "mixed",
-    title: "한자가 섞인 논문·그 밖에 문자가 섞인 글",
-    desc: "한글·한자·가나·로마자가 섞인 현대 글",
-    badge: "LLM 판독 · 내 API 키",
+    title: "한자가 섞인 논문·그 밖",
+    note: "여러 문자가 섞인 글 → LLM 판독(내 API 키)",
     llm: { direction: "horizontal_ltr", language: "mixed" },
   },
 ];
 
-/** 엔진 결과에서 「LLM으로 다시 읽기」를 누를 때 종류마다 처음 고를 서사 방향·언어. 화면에서 바꿀 수 있다. */
+/** 엔진 결과를 「LLM으로 다시 읽기」할 때 종류마다 처음 고를 서사 방향·언어. 설정에서 바꿀 수 있다. */
 const LLM_DEFAULTS = {
   print: { direction: "vertical_rtl", language: "classical_chinese" },
   koten: { direction: "vertical_rtl", language: "classical_chinese" },
@@ -101,6 +100,22 @@ function h(tag, props = {}, ...children) {
   return e;
 }
 
+function prefGet(k) {
+  try {
+    return localStorage.getItem(k) || "";
+  } catch {
+    return "";
+  }
+}
+
+function prefSet(k, v) {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    /* 기억 못 해도 쓰는 데는 문제없다 */
+  }
+}
+
 const params = new URLSearchParams(location.search);
 
 const state = {
@@ -109,34 +124,66 @@ const state = {
   worker: null,
   ready: false,
   readyInfo: null,
+  loading: null, // 모델 받기·열기 중인 Promise
   // 여러 쪽
-  staged: [], // 올렸지만 아직 줄에 넣지 않은 파일: { file, kind, name, pageCount, pdf }
-  queue: [], // 쪽: { id, order, file, fileKey, name, page, pageCount, status, text, lines, source, meta, error, thumb }
+  staged: [], // 올렸지만 아직 줄에 넣지 않은 파일: { file, kind, name, size, pageCount, key, range, prior, resume }
+  queue: [], // 쪽: { id, order, file, fileKey, name, size, page, pageCount, status, text, lines, source, meta, error, thumb }
   pdfs: new Map(), // fileKey → 열린 PDF(파일을 들고 있는 동안만)
   running: false,
   stopReq: false,
   durations: [],
-  sel: null, // 고른 쪽 id
-  // 고른 쪽 보기
-  pageImage: null, // { canvas(원본 크기), width, height } — 고른 쪽 하나만
+  autoRun: false, // 모델이 준비되면 곧바로 읽기 시작
+  sel: null, // 보고 있는 쪽 id
+  picked: new Set(), // 목록에서 고른(체크한) 쪽 id — 도구 띠의 단추가 걸리는 범위
+  view: "start", // "start" | "work"
+  // 보고 있는 쪽
+  pageImage: null, // { canvas(원본 크기), width, height }
   lines: [],
   hot: -1,
+  zoom: 1, // 맞춤 배율에 곱하는 값(1 = 맞춤)
+  fit: true,
   runId: 0,
-  // "engine": 받아 둔 모델로 이 브라우저에서 읽는다. "llm": 사용자 키로 그 회사에 보내 읽는다.
-  mode: "engine",
-  llm: {
-    providers: null,
-    prompt: null,
-    providerId: "",
-    direction: "horizontal_ltr",
-    language: "mixed",
-  },
+  pasteNo: 1,
+  llm: { providers: null, prompt: null, providerId: "", direction: "horizontal_ltr", language: "mixed" },
+  llmPending: null, // 설정을 마치면 읽을 쪽들
 };
 
 let nextId = 1;
 let nextFileKey = 1;
 
-// ── ① 종류 ───────────────────────────────────────────────────────
+const KIND_PREF = "ctb-web.kind";
+const PROVIDER_PREF = "ctb-web.llm-provider";
+const SPEED_PREF = "ctb-web.ms-per-page.";
+
+// ── 두 상태 ──────────────────────────────────────────────────────
+
+function setView(v) {
+  state.view = v;
+  $("start").hidden = v !== "start";
+  $("work").hidden = v !== "work";
+  $("btn-to-work").hidden = !(v === "start" && state.queue.length);
+  $("work-title").hidden = v !== "work";
+  // 작업 화면에서는 소개 문구 대신 묶음 이름을 보인다(위 띠가 붐비지 않게)
+  document.querySelector(".lede").hidden = v === "work";
+  if (v === "work") {
+    updateWorkTitle();
+    requestAnimationFrame(drawPage);
+  }
+}
+
+function updateWorkTitle() {
+  const names = new Set(state.queue.map((q) => q.name));
+  $("work-title").textContent = state.queue.length ? `${bundleTitle(names)} · ${state.queue.length}쪽` : "";
+}
+
+function bundleTitle(names) {
+  const first = state.queue[0];
+  if (!first) return "";
+  const base = first.name.split(/[\\/]/).pop();
+  return names.size > 1 ? `${base} 외 ${names.size - 1}` : base;
+}
+
+// ── (가) 무엇을 읽습니까 ──────────────────────────────────────────
 
 function renderKinds() {
   const box = $("kinds");
@@ -148,158 +195,108 @@ function renderKinds() {
         "label",
         { class: "kind" },
         input,
+        h("span", { class: "radio", "aria-hidden": "true" }),
         h("span", { class: "kind-title", text: k.title }),
-        h("span", { class: "kind-desc", text: k.desc }),
-        eng ? h("span", { class: "kind-sub", text: eng.engineName }) : null,
-        k.badge ? h("span", { class: "kind-badge", text: k.badge }) : null,
+        h("span", { class: "kind-note", text: eng ? `${k.note} · ${eng.engineName}` : k.note }),
       ),
     );
   }
 }
 
-function showSteps({ model, file }) {
-  $("step-model").hidden = !model;
-  $("step-file").hidden = !file;
-  $("step-result").hidden = state.queue.length === 0;
-}
-
-/**
- * 새로 열린 단계가 화면 아래에 숨어 있으면 그리로 옮겨 준다.
- * 휴대폰처럼 좁은 화면에서는 ①의 카드 다섯이 화면을 다 차지해, 고른 뒤 아래에 무엇이 생겼는지 보이지 않는다.
- */
-function reveal(id) {
-  const el = $(id);
-  if (!el || el.hidden) return;
-  const r = el.getBoundingClientRect();
-  if (r.top >= 0 && r.top < window.innerHeight * 0.7) return;
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+/** 고른 종류 아래 한 줄(모델 받는 중·준비됨·안내·오류). */
+function modelLine(parts, isError = false) {
+  const el = $("model-line");
+  el.replaceChildren(...parts.filter(Boolean).map((p) => (p instanceof Node ? p : document.createTextNode(p))));
+  el.classList.toggle("error", isError);
+  el.hidden = !parts.length;
 }
 
 async function selectKind(k) {
   state.kind = k;
-  const body = $("model-body");
-  body.replaceChildren();
+  prefSet(KIND_PREF, k.id);
+  const radio = document.querySelector(`input[name="kind"][value="${k.id}"]`);
+  if (radio && !radio.checked) radio.checked = true;
   if (k.llm) {
     stopWorker();
     state.engineId = null;
-    await enterLlm(k.llm);
+    state.llm.direction = k.llm.direction;
+    state.llm.language = k.llm.language;
+    await loadLlmData().catch(() => null);
+    renderLlmLine();
+    updateStartLabel();
     return;
   }
-  state.mode = "engine";
-  syncLlmRun();
   if (!k.engine) {
     stopWorker();
-    $("h-model-text").textContent = "안내";
-    const card = h("div", { class: "info-card" }, ...k.info.map((t) => h("p", { text: t })));
-    if (k.link) {
-      card.append(h("p", {}, h("a", { href: k.link.href, target: "_blank", rel: "noopener noreferrer", text: k.link.text })));
-    }
-    body.append(card);
-    showSteps({ model: true, file: false });
-    reveal("step-model");
+    state.engineId = null;
+    modelLine([k.info, " ", k.link ? h("a", { href: k.link.href, target: "_blank", rel: "noopener noreferrer", text: k.link.text }) : null]);
+    updateStartLabel();
     return;
   }
-  $("h-model-text").textContent = "모델 받기";
   if (state.engineId !== k.engine) {
     stopWorker();
     state.engineId = k.engine;
   }
-  showSteps({ model: true, file: state.ready });
-  reveal("step-model");
-  await renderModelStep();
+  updateStartLabel();
+  await ensureEngine();
 }
 
-// ── ② 모델 ───────────────────────────────────────────────────────
-
-async function renderModelStep() {
-  const engine = ENGINES[state.engineId];
-  const body = $("model-body");
-  body.replaceChildren();
-  let missing;
-  try {
-    missing = await missingFiles(engine);
-  } catch (e) {
-    body.append(
-      h("p", {
-        class: "error",
-        text: "이 브라우저의 저장소(IndexedDB)를 열지 못했습니다. 사생활 보호 모드라면 일반 창에서 열어 주세요.",
-      }),
-    );
-    return;
-  }
-  const status = h("p", { class: "status", role: "status", "aria-live": "polite" });
-  if (missing.length === 0) {
-    body.append(h("p", { class: "model-line", text: `${engine.engineName} 모델을 이 브라우저에 받아 두었습니다.` }), status);
-    await startEngine(status);
-    return;
-  }
-  const need = missing.reduce((s, f) => s + f.size, 0);
-  const files = h(
-    "ul",
-    { class: "model-files" },
-    ...engine.files.map((f) =>
-      h(
-        "li",
-        { class: missing.includes(f) ? "" : "ok", "data-file": f.name },
-        h("span", { text: f.name }),
-        h("span", { text: missing.includes(f) ? formatSize(f.size) : "받음" }),
-      ),
-    ),
-  );
-  const bar = h("progress", { max: String(need), value: "0", hidden: true });
-  const btn = h("button", { type: "button", class: "primary", text: "받기" });
-  btn.addEventListener("click", () => downloadModels(engine, missing, need, { btn, bar, status, files }));
-  body.append(
-    h("p", {
-      class: "model-line",
-      text: `약 ${formatSize(need)}를 한 번 받습니다. 받은 모델은 이 브라우저에 저장되어 다음부터는 다시 받지 않습니다.`,
-    }),
-    files,
-    btn,
-    bar,
-    status,
-  );
+/** LLM 판독을 고른 때의 한 줄: 지금 연결과 「연결 정하기」. */
+function renderLlmLine() {
+  const p = currentProvider();
+  const key = p ? getKey(p.id) : "";
+  const btn = h("button", { type: "button", class: "ghost small", text: key ? "연결 바꾸기" : "연결 정하기", onclick: () => openSettings() });
+  modelLine([p && key ? `LLM 판독 · ${p.display_name} · 키 ${maskKey(key)} · 쪽마다 그 회사 요금이 듭니다 ` : "LLM 판독 — 회사와 내 API 키를 먼저 정하세요 ", btn]);
 }
 
-async function downloadModels(engine, missing, need, ui) {
-  ui.btn.disabled = true;
-  ui.bar.hidden = false;
-  ui.status.classList.remove("error");
-  let doneBytes = 0;
-  try {
-    // 「다시 받기」일 때는 앞서 받아 둔 파일을 건너뛴다(저장된 것을 다시 센다).
-    const todo = await missingFiles(engine);
-    doneBytes = need - todo.reduce((s, f) => s + f.size, 0);
-    for (const f of todo) {
-      const li = ui.files.querySelector(`li[data-file="${CSS.escape(f.name)}"]`);
-      ui.status.textContent = `받는 중: ${f.name}`;
-      await downloadFile(modelUrl(engine, f), engine, f, (got) => {
-        ui.bar.value = doneBytes + got;
-        ui.status.textContent = `받는 중: ${f.name} — ${formatSize(doneBytes + got)} / ${formatSize(need)}`;
-      });
-      doneBytes += f.size;
-      if (li) {
-        li.className = "ok";
-        li.lastChild.textContent = "받음 · 지문 확인";
+// ── 모델: 고르면 저절로 받고 연다 ────────────────────────────────
+
+function ensureEngine() {
+  if (state.ready && state.worker) return Promise.resolve(true);
+  if (state.loading) return state.loading;
+  const engineId = state.engineId;
+  state.loading = (async () => {
+    const engine = ENGINES[engineId];
+    let missing;
+    try {
+      missing = await missingFiles(engine);
+    } catch {
+      modelLine(["이 브라우저의 저장소(IndexedDB)를 열지 못했습니다. 사생활 보호 모드라면 일반 창에서 열어 주세요."], true);
+      return false;
+    }
+    if (missing.length) {
+      const need = missing.reduce((s, f) => s + f.size, 0);
+      const bar = h("progress", { max: String(need), value: "0" });
+      const label = h("span", { text: `모델 받는 중 0 / ${formatSize(need)} (처음 한 번만)` });
+      modelLine([label, bar]);
+      let doneBytes = 0;
+      try {
+        for (const f of missing) {
+          await downloadFile(modelUrl(engine, f), engine, f, (got) => {
+            bar.value = doneBytes + got;
+            label.textContent = `모델 받는 중 ${formatSize(doneBytes + got)} / ${formatSize(need)} (처음 한 번만)`;
+          });
+          doneBytes += f.size;
+        }
+        try {
+          await navigator.storage?.persist?.();
+        } catch {
+          /* 영구 저장 요청이 거절돼도 쓰는 데는 문제없다 */
+        }
+        renderStored();
+      } catch (e) {
+        if (state.engineId !== engineId) return false;
+        const retry = h("button", { type: "button", class: "small", text: "다시 받기", onclick: () => ensureEngine() });
+        modelLine([`${e && e.message ? e.message : String(e)} `, retry], true);
+        return false;
       }
     }
-    try {
-      await navigator.storage?.persist?.();
-    } catch {
-      /* 영구 저장 요청이 거절돼도 쓰는 데는 문제없다 */
-    }
-    ui.bar.hidden = true;
-    ui.btn.hidden = true;
-    renderStored();
-    await startEngine(ui.status);
-  } catch (e) {
-    ui.status.textContent = e && e.message ? e.message : String(e);
-    ui.status.classList.add("error");
-    ui.bar.hidden = true;
-    ui.btn.disabled = false;
-    ui.btn.textContent = "다시 받기";
-  }
+    if (state.engineId !== engineId) return false;
+    return startEngine();
+  })().finally(() => {
+    state.loading = null;
+  });
+  return state.loading;
 }
 
 function stopWorker() {
@@ -323,12 +320,12 @@ function gpuNoteText(info) {
   return ` ${info.gpuNote} — CPU로 계산합니다. 결과는 같고 시간이 조금 더 걸립니다. 최신 Chrome·Edge에서 열면 빨라질 수 있습니다.`;
 }
 
-function startEngine(status) {
+function startEngine() {
   stopWorker();
-  status.classList.remove("error");
-  status.textContent = "모델을 여는 중…";
+  modelLine(["모델을 여는 중…"]);
   const worker = new Worker(new URL("./ocr-worker.js", import.meta.url), { type: "module" });
   state.worker = worker;
+  const engine = ENGINES[state.engineId];
   return new Promise((resolve) => {
     const onMsg = (ev) => {
       const m = ev.data;
@@ -336,22 +333,22 @@ function startEngine(status) {
         worker.removeEventListener("message", onMsg);
         state.ready = true;
         state.readyInfo = m;
-        status.textContent =
-          `준비됨 · ${epLabel(m)} · 모델 여는 데 ${(m.loadMs / 1000).toFixed(1)}초.` + gpuNoteText(m);
-        showSteps({ model: true, file: true });
-        reveal("step-file");
+        modelLine([`준비됨 · ${engine.engineName} · ${epLabel(m)}.` + gpuNoteText(m)]);
+        updateStartLabel();
         resolve(true);
+        if (state.autoRun) {
+          state.autoRun = false;
+          runPending();
+        }
       } else if (m.type === "error") {
         worker.removeEventListener("message", onMsg);
-        status.textContent = `모델을 열지 못했습니다: ${m.message}`;
-        status.classList.add("error");
+        modelLine([`모델을 열지 못했습니다: ${m.message}`], true);
         resolve(false);
       }
     };
     worker.addEventListener("message", onMsg);
     worker.addEventListener("error", () => {
-      status.textContent = "계산 모듈을 시작하지 못했습니다. 최신 Chrome·Edge·Firefox·Safari에서 열어 주세요.";
-      status.classList.add("error");
+      modelLine(["계산 모듈을 시작하지 못했습니다. 최신 Chrome·Edge·Firefox·Safari에서 열어 주세요."], true);
       resolve(false);
     });
     worker.postMessage({
@@ -363,25 +360,7 @@ function startEngine(status) {
   });
 }
 
-// ── ② LLM 연결(사용자 키) ───────────────────────────────────────
-
-const PROVIDER_PREF = "ctb-web.llm-provider";
-
-function prefGet(k) {
-  try {
-    return localStorage.getItem(k) || "";
-  } catch {
-    return "";
-  }
-}
-
-function prefSet(k, v) {
-  try {
-    localStorage.setItem(k, v);
-  } catch {
-    /* 기억 못 해도 쓰는 데는 문제없다 */
-  }
-}
+// ── 설정(톱니): LLM 연결 ─────────────────────────────────────────
 
 async function loadLlmData() {
   if (state.llm.providers && state.llm.prompt) return;
@@ -393,46 +372,81 @@ async function loadLlmData() {
   const [prov, prompt] = await Promise.all([get("../data/llm-providers.json"), get("../data/ocr-prompt.json")]);
   state.llm.providers = webProviders(prov);
   state.llm.prompt = prompt;
+  const usable = state.llm.providers.filter((p) => p.access.status !== "blocked");
+  const pref = prefGet(PROVIDER_PREF);
+  if (!usable.some((p) => p.id === state.llm.providerId)) {
+    state.llm.providerId = (usable.find((p) => p.id === pref) || usable.find((p) => getKey(p.id)) || usable[0] || {}).id || "";
+  }
 }
 
 function currentProvider() {
   return (state.llm.providers || []).find((p) => p.id === state.llm.providerId) || null;
 }
 
-/** LLM 판독으로 들어간다. defaults: 처음 고를 서사 방향·언어. 올린 파일·결과는 그대로 둔다. */
-async function enterLlm(defaults) {
-  state.mode = "llm";
-  state.llm.direction = defaults.direction;
-  state.llm.language = defaults.language;
-  $("h-model-text").textContent = "LLM 연결";
-  const body = $("model-body");
-  body.replaceChildren();
+function llmReady() {
+  const p = currentProvider();
+  return !!(p && getKey(p.id) && llmModel(p));
+}
+
+function llmModel(p) {
+  const el = $("llm-model");
+  return ((el ? el.value : "") || getModel(p.id) || p.builtin_model || "").trim();
+}
+
+/** 사용자가 서사 방향·언어를 손대지 않았으면 고른 종류에 맞춰 둔다(고전적·활자본이면 세로쓰기·고전 한문). */
+function applyKindDefaults() {
+  if (state.llmTouched || !state.kind) return;
+  const d = state.kind.llm || LLM_DEFAULTS[state.kind.id];
+  if (!d) return;
+  state.llm.direction = d.direction;
+  state.llm.language = d.language;
+}
+
+async function openSettings(pending = null) {
+  state.llmPending = pending;
+  applyKindDefaults();
+  const sheet = $("settings");
+  sheet.hidden = false;
+  $("btn-settings").setAttribute("aria-expanded", "true");
   try {
     await loadLlmData();
   } catch {
-    body.append(h("p", { class: "error", text: "연결 목록을 읽지 못했습니다. 페이지를 새로 고쳐 주세요." }));
-    showSteps({ model: true, file: false });
+    $("llm-body").replaceChildren(h("p", { class: "error", text: "연결 목록을 읽지 못했습니다. 페이지를 새로 고쳐 주세요." }));
     return;
   }
-  const usable = state.llm.providers.filter((p) => p.access.status !== "blocked");
-  const pref = prefGet(PROVIDER_PREF);
-  if (!usable.some((p) => p.id === state.llm.providerId)) {
-    state.llm.providerId = (usable.find((p) => p.id === pref) || usable.find((p) => getKey(p.id)) || usable[0] || {}).id || "";
-  }
   renderLlmStep();
-  syncLlmRun();
-  renderStaged();
-  showSteps({ model: true, file: true });
-  reveal("step-model");
+  renderStored();
+  syncSheetRun();
+  const first = sheet.querySelector("#key-input, input[name=provider]:checked, button");
+  if (first) first.focus();
+}
+
+function closeSettings() {
+  $("settings").hidden = true;
+  state.llmPending = null;
+  $("btn-settings").setAttribute("aria-expanded", "false");
+  if (state.kind && state.kind.llm) renderLlmLine();
+}
+
+/** 설정 판의 「고른 N쪽 읽기」 — 처음 LLM 단추를 눌러 판이 열렸을 때만. */
+function syncSheetRun() {
+  const box = $("sheet-acts");
+  const items = state.llmPending;
+  box.hidden = !(items && items.length);
+  if (!items) return;
+  const btn = $("sheet-run");
+  btn.textContent = items.length === 1 ? "이 쪽을 LLM으로 읽기" : `고른 ${items.length}쪽을 LLM으로 읽기`;
+  btn.disabled = !llmReady() || state.running;
+  btn.title = llmReady() ? "" : "위에서 키를 저장하면 누를 수 있습니다";
 }
 
 function renderLlmStep() {
-  const body = $("model-body");
+  const body = $("llm-body");
   body.replaceChildren();
   const { providers, prompt } = state.llm;
   body.append(
     h("p", {
-      class: "model-line",
+      class: "hint",
       text: "고른 회사의 API에 쪽 이미지를 이 브라우저에서 바로 보내 읽습니다. 요금은 그 회사가 내 키로 쪽마다 매깁니다.",
     }),
   );
@@ -450,17 +464,17 @@ function renderLlmStep() {
         state.llm.providerId = p.id;
         prefSet(PROVIDER_PREF, p.id);
         renderLlmStep();
-        syncLlmRun();
+        syncSheetRun();
       },
     });
     list.append(
       h(
         "label",
-        { class: `provider${blocked ? " blocked" : ""}` },
+        { class: `provider${blocked ? " blocked" : ""}`, title: p.access.note || null },
         input,
         h("span", { class: "provider-name", text: p.display_name }),
-        h("span", { class: "provider-state", text: blocked ? "쓸 수 없음" : saved ? `키 저장됨 ${maskKey(saved)}` : "키 없음" }),
-        h("span", { class: "provider-note", text: p.access.note }),
+        saved ? h("span", { class: "provider-state", text: maskKey(saved) }) : null,
+        blocked ? h("span", { class: "provider-state", text: "쓸 수 없음" }) : null,
       ),
     );
   }
@@ -468,8 +482,8 @@ function renderLlmStep() {
 
   const p = currentProvider();
   if (!p) return;
-  const box = h("div", { class: "provider-detail" });
-  box.append(h("p", { class: "key-note", text: "키는 이 브라우저에만 저장됩니다." }));
+  if (p.access.note) body.append(h("p", { class: "provider-note", text: p.access.note }));
+  body.append(h("p", { class: "key-note", text: "키는 이 브라우저에만 저장됩니다." }));
   const saved = getKey(p.id);
   const keyRow = h("div", { class: "key-row" });
   const keyStatus = h("p", { class: "status", role: "status", "aria-live": "polite" });
@@ -478,12 +492,13 @@ function renderLlmStep() {
       h("span", { class: "key-saved", text: `저장된 ${p.display_name} 키 ${maskKey(saved)}` }),
       h("button", {
         type: "button",
+        class: "small",
         id: "key-clear",
         text: "지우기",
         onclick: () => {
           clearKey(p.id);
           renderLlmStep();
-          syncLlmRun();
+          syncSheetRun();
           $("key-input")?.focus();
         },
       }),
@@ -511,17 +526,15 @@ function renderLlmStep() {
         return;
       }
       renderLlmStep();
-      syncLlmRun();
+      syncSheetRun();
     };
     keyInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") save();
     });
-    keyRow.append(keyInput, h("button", { type: "button", class: "primary", id: "key-save", text: "저장", onclick: save }));
-    if (p.help_url) {
-      keyRow.append(h("a", { href: p.help_url, target: "_blank", rel: "noopener noreferrer", text: "키 발급" }));
-    }
+    keyRow.append(keyInput, h("button", { type: "button", class: "primary small", id: "key-save", text: "저장", onclick: save }));
+    if (p.help_url) keyRow.append(h("a", { href: p.help_url, target: "_blank", rel: "noopener noreferrer", text: "키 발급" }));
   }
-  box.append(keyRow, keyStatus);
+  body.append(keyRow, keyStatus);
 
   // 모델 — 목록 API가 되면 고르게 하고, 언제나 직접 적을 수도 있다
   const modelInput = h("input", {
@@ -533,12 +546,15 @@ function renderLlmStep() {
     value: getModel(p.id) || p.builtin_model || "",
     placeholder: p.builtin_model || "모델 이름(예: vendor/model)",
   });
-  modelInput.addEventListener("change", () => setModel(p.id, modelInput.value.trim()));
+  modelInput.addEventListener("change", () => {
+    setModel(p.id, modelInput.value.trim());
+    syncSheetRun();
+  });
   const datalist = h("datalist", { id: "llm-model-list" });
   const modelStatus = h("span", { class: "hint", role: "status", "aria-live": "polite" });
   const modelRow = h("div", { class: "field-row" }, h("label", { for: "llm-model", text: "모델" }), modelInput, datalist);
   if (p.model_list && saved) {
-    const btn = h("button", { type: "button", id: "llm-models", text: "목록 불러오기" });
+    const btn = h("button", { type: "button", class: "small", id: "llm-models", text: "목록 불러오기" });
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       modelStatus.textContent = "불러오는 중…";
@@ -554,36 +570,21 @@ function renderLlmStep() {
     modelRow.append(btn);
   }
   modelRow.append(modelStatus);
-  box.append(modelRow);
+  body.append(modelRow);
 
   const sel = (id, label, table, value, onChange) => {
-    const s = h(
-      "select",
-      { id },
-      ...Object.entries(table).map(([k, v]) => h("option", { value: k, selected: k === value, text: v })),
-    );
+    const s = h("select", { id }, ...Object.entries(table).map(([k, v]) => h("option", { value: k, selected: k === value, text: v })));
     s.addEventListener("change", () => onChange(s.value));
     return h("div", { class: "field-row" }, h("label", { for: id, text: label }), s);
   };
-  box.append(
+  body.append(
     sel("llm-direction", "서사 방향", prompt.directions, state.llm.direction, (v) => (state.llm.direction = v)),
     sel("llm-language", "언어", prompt.languages, state.llm.language, (v) => (state.llm.language = v)),
-  );
-  box.append(
     h("p", {
       class: "hint",
       text: "공용 PC라면 다 쓴 뒤 「지우기」로 키를 지워 주세요. 판독 지시문은 로컬 앱(고전서지 통합 브라우저)의 이미지 판독 지시문과 같습니다.",
     }),
   );
-  body.append(box);
-}
-
-/** 「고른 쪽을 LLM으로 다시 읽기」 — LLM 모드이고, 고른 쪽의 원본 파일이 손에 있을 때만. */
-function syncLlmRun() {
-  const it = selectedItem();
-  const btn = $("llm-run");
-  btn.hidden = !(state.mode === "llm" && it && it.file && !state.running);
-  btn.disabled = false;
 }
 
 /** canvas → JPEG base64. 긴 변 2400px까지 줄인다(보내는 양을 줄이고 회사별 이미지 한도 안에 둔다). */
@@ -610,13 +611,13 @@ async function canvasToJpeg(canvas) {
 
 /** LLM으로 쪽 하나. 출력: { lines, meta, source, note } */
 async function llmRead(canvas) {
+  await loadLlmData();
   const p = currentProvider();
-  if (!p) throw new Error("② 단계에서 연결을 먼저 골라 주세요.");
+  if (!p) throw new Error("설정(⚙)에서 연결을 먼저 골라 주세요.");
   const key = getKey(p.id);
-  if (!key) throw new Error(`② 단계에서 ${p.display_name} 키를 먼저 저장해 주세요.`);
-  const modelEl = $("llm-model");
-  const model = (modelEl ? modelEl.value : "").trim() || p.builtin_model || "";
-  if (!model) throw new Error("② 단계에서 모델 이름을 적어 주세요.");
+  if (!key) throw new Error(`설정(⚙)에서 ${p.display_name} 키를 먼저 저장해 주세요.`);
+  const model = llmModel(p);
+  if (!model) throw new Error("설정(⚙)에서 모델 이름을 적어 주세요.");
   setModel(p.id, model);
   const image = await canvasToJpeg(canvas);
   const { prompt } = state.llm;
@@ -709,7 +710,13 @@ function releaseCanvas(c) {
   c.height = 0;
 }
 
-// ── ③ 파일 올리기(여러 개) ───────────────────────────────────────
+// ── (가) 쪽을 넣으세요 ───────────────────────────────────────────
+
+function setStartStatus(text, isError = false) {
+  const s = $("start-status");
+  s.textContent = text;
+  s.classList.toggle("error", isError);
+}
 
 function setRunStatus(text, isError = false) {
   const s = $("run-status");
@@ -740,13 +747,14 @@ async function filesFromDrop(dt) {
   return out;
 }
 
-/** 고른 파일들을 점검해 《올린 파일》 목록에 더한다(아직 읽지 않는다). */
-async function addFiles(list) {
+/** 고른 파일들을 점검해 《올린 파일》 목록에 더한다(아직 읽지 않는다). 출력: 더한 개수 */
+async function addFiles(list, { sort = true } = {}) {
   const picked = list.filter((x) => x && x.file);
-  if (!picked.length) return;
-  picked.sort((a, b) => naturalCompare(a.path, b.path));
+  if (!picked.length) return 0;
+  if (sort) picked.sort((a, b) => naturalCompare(a.path, b.path));
   const skipped = [];
-  setRunStatus("파일을 살펴보는 중…");
+  let added = 0;
+  setStartStatus("파일을 살펴보는 중…");
   for (const { file, path } of picked) {
     let kind = null;
     try {
@@ -758,7 +766,15 @@ async function addFiles(list) {
       skipped.push(path);
       continue;
     }
-    const entry = { file, name: path, kind: kind === "pdf" ? "pdf" : "image", key: nextFileKey++, pageCount: 1, range: "" };
+    const entry = {
+      file,
+      name: path,
+      size: file.size,
+      kind: kind === "pdf" ? "pdf" : "image",
+      key: nextFileKey++,
+      pageCount: 1,
+      range: "",
+    };
     if (kind === "pdf") {
       try {
         const pdf = await openPdf(await file.arrayBuffer());
@@ -775,18 +791,22 @@ async function addFiles(list) {
         continue;
       }
     }
+    // 새로 고친 뒤 같은 파일을 다시 올렸으면 지난 결과에서 잇는다(기본) — 「처음부터」로 바꿀 수 있다
+    const prior = findPrior(state.queue, { name: entry.name, size: entry.size, pageCount: entry.kind === "pdf" ? entry.pageCount : 1 });
+    if (prior.length) {
+      entry.prior = prior;
+      entry.resume = true;
+    }
     state.staged.push(entry);
+    added++;
   }
   renderStaged();
-  const n = state.staged.length;
-  if (skipped.length) {
-    setRunStatus(`${UNSUPPORTED_MESSAGE} 건너뛴 파일: ${skipped.join(", ")}`, true);
-  } else {
-    setRunStatus(n ? "쪽 범위를 확인하고 「읽기 시작」을 누르세요." : "");
-  }
+  if (skipped.length) setStartStatus(`${UNSUPPORTED_MESSAGE} 건너뛴 파일: ${skipped.join(", ")}`, true);
+  else setStartStatus("");
+  return added;
 }
 
-/** 올린 파일 목록 — PDF는 쪽 범위 칸을 둔다. */
+/** 올린 파일 목록 — PDF는 쪽 범위 칸, 지난 결과가 있으면 「이어 읽기·처음부터」. */
 function renderStaged() {
   const box = $("staged");
   box.replaceChildren();
@@ -805,7 +825,7 @@ function renderStaged() {
         id,
         class: "range",
         inputmode: "numeric",
-        placeholder: `전체 ${s.pageCount}쪽`,
+        placeholder: "전체",
         value: s.range,
         "aria-label": `${s.name} 쪽 범위`,
       });
@@ -813,9 +833,9 @@ function renderStaged() {
         s.range = input.value;
         updateStartLabel();
       });
-      li.append(h("label", { class: "range-label", for: id, text: `PDF ${s.pageCount}쪽 · 쪽 범위` }), input);
+      li.append(h("span", { class: "staged-kind", text: `PDF ${s.pageCount}쪽` }), h("label", { class: "staged-kind", for: id, text: "범위" }), input);
     } else {
-      li.append(h("span", { class: "hint", text: "이미지 1쪽" }));
+      li.append(h("span", { class: "staged-kind", text: s.name.startsWith("붙여넣기-") ? "붙여 넣음" : "이미지" }));
     }
     li.append(
       h("button", {
@@ -834,22 +854,53 @@ function renderStaged() {
       }),
     );
     ul.append(li);
+    if (s.prior) {
+      const sum = priorSummary(s.prior);
+      const what = s.kind === "pdf" ? `지난번 ${sum.upTo}쪽까지 읽었습니다` : "지난번에 읽었습니다";
+      const mk = (resume, text) =>
+        h("button", {
+          type: "button",
+          class: resume === s.resume ? "small primary" : "ghost small",
+          "aria-pressed": resume === s.resume ? "true" : "false",
+          text,
+          onclick: () => {
+            s.resume = resume;
+            renderStaged();
+          },
+        });
+      ul.append(
+        h(
+          "li",
+          { class: "resume" },
+          h("span", { class: "staged-name", text: `${s.name} — ${what}(같은 이름·크기·쪽 수). 다 읽은 쪽 ${sum.done}개.` }),
+          mk(true, "이어 읽기"),
+          mk(false, "처음부터"),
+        ),
+      );
+    }
   });
   const start = h("button", { type: "button", class: "primary", id: "btn-start", onclick: startStaged });
-  box.append(ul, h("div", { class: "actions" }, start, h("span", { class: "hint", id: "start-note" })));
+  box.append(ul, h("div", { class: "go" }, start, h("span", { class: "hint", id: "start-note" })));
   updateStartLabel();
+}
+
+/** 이 파일에서 이번에 읽을 쪽 번호들. 이어 읽기면 이미 있는 쪽은 빼고 센다. */
+function stagedPagesOf(s) {
+  const pages = s.kind === "pdf" ? parseRange(s.range, s.pageCount) : [null];
+  if (s.prior && s.resume) {
+    const plan = resumePlan(s.prior, pages);
+    const redo = s.prior.filter((q) => q.status !== "done").length;
+    return { pages, count: plan.add.length + redo };
+  }
+  return { pages, count: pages.length };
 }
 
 /** 쪽 범위를 풀어 읽을 쪽 수를 센다. 출력: { pages, error } */
 function stagedPages() {
   let pages = 0;
   for (const s of state.staged) {
-    if (s.kind !== "pdf") {
-      pages += 1;
-      continue;
-    }
     try {
-      pages += parseRange(s.range, s.pageCount).length;
+      pages += stagedPagesOf(s).count;
     } catch (e) {
       return { pages, error: `${s.name}: ${e.message}` };
     }
@@ -857,59 +908,97 @@ function stagedPages() {
   return { pages, error: "" };
 }
 
+function readerOk() {
+  const k = state.kind;
+  if (!k) return "먼저 「무엇을 읽습니까」에서 하나를 고르세요.";
+  if (!k.engine && !k.llm) return "이 자료는 여기서 읽지 않습니다 — 고른 칸 아래 안내를 보세요.";
+  return "";
+}
+
 function updateStartLabel() {
   const btn = $("btn-start");
   if (!btn) return;
   const { pages, error } = stagedPages();
+  const why = readerOk();
   btn.textContent = `읽기 시작 (${pages}쪽)`;
-  btn.disabled = !!error || pages === 0 || state.running;
+  btn.disabled = !!error || !!why || (pages === 0 && !state.staged.some((s) => s.prior && s.resume)) || state.running;
   const note = $("start-note");
-  if (error) {
-    note.textContent = error;
-    note.classList.add("error");
-  } else {
-    note.classList.remove("error");
-    note.textContent =
-      state.mode === "llm" ? `${pages}쪽을 LLM 회사에 차례로 보냅니다 — 쪽마다 요금이 듭니다.` : "쪽마다 차례로 읽습니다. 도중에 멈출 수 있습니다.";
+  note.classList.toggle("error", !!error || !!why);
+  if (error || why) {
+    note.textContent = error || why;
+    return;
   }
+  const parts = [];
+  if (state.kind.llm) parts.push(`${pages}쪽을 LLM 회사에 차례로 보냅니다 — 쪽마다 요금이 듭니다.`);
+  else if (!state.ready) parts.push("모델을 다 받으면 바로 시작합니다.");
+  parts.push("도중에 멈출 수 있습니다.");
+  const bulk = state.kind.engine ? bulkNote(pages, Number(prefGet(SPEED_PREF + state.kind.engine)) || 0) : "";
+  note.textContent = [parts.join(" "), bulk].filter(Boolean).join(" ");
+}
+
+function defaultReader() {
+  return state.kind && state.kind.llm ? "llm" : "engine";
 }
 
 /** 올린 파일을 쪽으로 풀어 줄에 넣고 읽기 시작. */
 async function startStaged() {
   const { error } = stagedPages();
-  if (error) return;
-  if (state.mode === "engine" && (!state.ready || !state.worker)) {
-    setRunStatus("엔진이 아직 준비되지 않았습니다. ② 단계를 먼저 마쳐 주세요.", true);
-    return;
-  }
+  if (error || readerOk()) return;
   let order = state.queue.length ? Math.max(...state.queue.map((q) => q.order)) + 1 : 0;
+  const drop = [];
+  const mk = (s, page, ord) => ({
+    id: `p${Date.now().toString(36)}-${nextId++}`,
+    order: ord,
+    file: s.file,
+    fileKey: s.key,
+    kind: s.kind,
+    name: s.name,
+    size: s.size,
+    page,
+    pageCount: s.kind === "pdf" ? s.pageCount : null,
+    status: "pending",
+    text: "",
+    lines: [],
+    source: "",
+    meta: "",
+    error: "",
+    thumb: "",
+  });
   for (const s of state.staged) {
-    const pages = s.kind === "pdf" ? parseRange(s.range, s.pageCount) : [null];
-    for (const page of pages) {
-      state.queue.push({
-        id: `p${Date.now().toString(36)}-${nextId++}`,
-        order: order++,
-        file: s.file,
-        fileKey: s.key,
-        kind: s.kind,
-        name: s.name,
-        page,
-        pageCount: s.kind === "pdf" ? s.pageCount : null,
-        status: "pending",
-        text: "",
-        lines: [],
-        source: "",
-        meta: "",
-        error: "",
-        thumb: "",
-      });
+    const { pages } = stagedPagesOf(s);
+    if (s.prior && s.resume) {
+      // 지난 쪽에 원본 파일을 다시 쥐여 주고, 못 읽었던 쪽은 다시 읽는다. 없던 쪽은 지난 쪽들 사이 제자리에 넣는다.
+      for (const q of s.prior) {
+        q.file = s.file;
+        q.fileKey = s.key;
+        q.kind = s.kind;
+        if (q.status !== "done") {
+          q.status = "pending";
+          q.error = "";
+        }
+      }
+      // 이 파일의 쪽은 모두 첫 쪽 자리(base)에서 쪽 번호 차례로 다시 매긴다 — 지난 쪽 사이에 빠졌던 쪽이 제자리에 들어간다.
+      // 차례 값은 파일마다 1씩 떨어져 있으므로 base + 쪽/1e6은 다음 파일 앞에 머문다.
+      const base = Math.min(...s.prior.map((q) => q.order));
+      for (const q of s.prior) q.order = base + (q.page || 0) / 1e6;
+      for (const p of resumePlan(s.prior, pages).add) state.queue.push(mk(s, p, base + (p || 0) / 1e6));
+      continue;
     }
+    if (s.prior) {
+      drop.push(...s.prior.map((q) => q.id));
+      state.queue = state.queue.filter((q) => !s.prior.includes(q));
+    }
+    for (const page of pages) state.queue.push(mk(s, page, order++));
   }
+  state.queue.sort((a, b) => a.order - b.order);
   state.staged = [];
   renderStaged();
+  if (drop.length) await removePages(drop).catch(() => null);
   await persistAll();
+  if (!state.sel && state.queue.length) state.sel = state.queue[0].id;
   renderList();
-  showSteps({ model: !$("step-model").hidden, file: true });
+  setView("work");
+  selectItem(state.sel, false);
   await runPending();
 }
 
@@ -931,7 +1020,7 @@ async function persistOne(it) {
 
 /** 쪽 하나를 원본 크기 canvas로 그린다. 다 쓰면 releaseCanvas로 돌려준다. */
 async function pageCanvas(it) {
-  if (!it.file) throw new Error("원본 파일이 이 창에 없습니다(새로 고친 뒤에는 파일을 다시 올려야 다시 읽을 수 있습니다).");
+  if (!it.file) throw new Error("원본 파일이 이 창에 없습니다(새로 고친 뒤에는 같은 파일을 다시 올리면 이어서 읽습니다).");
   if (it.kind === "pdf") {
     let pdf = state.pdfs.get(it.fileKey);
     if (!pdf) {
@@ -973,7 +1062,7 @@ function makeThumb(canvas) {
 
 /** 받아 둔 엔진으로 canvas 하나. 출력: { lines, meta, source } */
 function engineRead(canvas, onProgress) {
-  if (!state.ready || !state.worker) return Promise.reject(new Error("엔진이 준비되지 않았습니다. ② 단계를 먼저 마쳐 주세요."));
+  if (!state.ready || !state.worker) return Promise.reject(new Error("엔진이 준비되지 않았습니다. 모델을 받는 중이면 조금 기다려 주세요."));
   const { width, height } = canvas;
   let rgba;
   let rgb;
@@ -1018,11 +1107,11 @@ function engineRead(canvas, onProgress) {
 }
 
 /** 쪽 하나 읽기(차례 실행이 부른다). 비트맵은 여기서 만들고 여기서 버린다. */
-async function readItem(it, onProgress) {
+async function readItem(it, reader, onProgress) {
   const canvas = await pageCanvas(it);
   try {
     if (!it.thumb) it.thumb = makeThumb(canvas);
-    return state.mode === "llm" ? await llmRead(canvas) : await engineRead(canvas, onProgress);
+    return reader === "llm" ? await llmRead(canvas) : await engineRead(canvas, onProgress);
   } finally {
     releaseCanvas(canvas);
   }
@@ -1037,66 +1126,86 @@ function applyResult(it, r) {
   it.error = "";
 }
 
-/** 줄에 남은 쪽(대기)을 차례로 읽는다. */
-async function runPending(only = null) {
+/**
+ * 줄에 남은 쪽을 차례로 읽는다. only: 이 쪽들만(없으면 대기 쪽 전부). reader: "engine" | "llm"(없으면 고른 종류).
+ */
+async function runPending(only = null, reader = null) {
   if (state.running) return;
-  const todo = only ? [only] : state.queue.filter((q) => q.status === "pending");
+  reader = reader || defaultReader();
+  const todo = (only || state.queue.filter((q) => q.status === "pending")).filter((q) => q.file);
   if (!todo.length) return;
+  if (reader === "engine" && (!state.ready || !state.worker)) {
+    // 모델을 받는 중이면 끝나는 대로 시작한다
+    state.autoRun = true;
+    setRunStatus("모델을 받는 중입니다 — 받는 대로 읽기 시작합니다.");
+    renderList();
+    if (state.engineId) ensureEngine();
+    return;
+  }
   state.running = true;
   state.stopReq = false;
   state.durations = [];
   const total = todo.length;
   let n = 0;
   const bar = $("run-progress");
-  bar.hidden = false;
   bar.max = total;
   bar.value = 0;
-  $("btn-stop").hidden = false;
+  $("prog").hidden = false;
   $("btn-stop").disabled = false;
   updateStartLabel();
-  syncLlmRun();
+  syncToolbar();
   const progressText = (extra = "") => {
-    const eta = etaText(state.durations, total - n);
+    // 남은 시간은 처음 3쪽을 잰 뒤부터 보인다(한 쪽만으로는 흔들림이 크다)
+    const eta = state.durations.length >= 3 ? etaText(state.durations, total - n) : total - n > 3 ? "처음 3쪽을 재는 중" : "";
     return `${n} / ${total}쪽 읽음${eta ? ` · 남은 시간 ${eta}` : ""}${extra ? ` · ${extra}` : ""}`;
   };
   setRunStatus(progressText());
-  const res = await runQueue(todo, (it) => readItem(it, (m) => {
-    if (m.stage === "read") setRunStatus(progressText(`${pageLabel(it)} — 글자 ${m.done}/${m.total}줄`));
-  }), {
-    shouldStop: () => state.stopReq,
-    onStart: (it) => {
-      if (it.status === "failed") it.error = "";
-      it.status = "running";
-      renderList();
-      setRunStatus(progressText(`${pageLabel(it)} 읽는 중`));
+  const res = await runQueue(
+    todo,
+    (it) =>
+      readItem(it, reader, (m) => {
+        if (m.stage === "read") setRunStatus(progressText(`${pageLabel(it)} — 글자 ${m.done}/${m.total}줄`));
+      }),
+    {
+      shouldStop: () => state.stopReq,
+      onStart: (it) => {
+        if (it.status === "failed") it.error = "";
+        it.status = "running";
+        renderList();
+        setRunStatus(progressText(`${pageLabel(it)} 읽는 중`));
+      },
+      onDone: (it, r, ms) => {
+        applyResult(it, r);
+        state.durations.push(ms);
+        n++;
+        bar.value = n;
+        persistOne(it);
+        renderList();
+        if (!state.sel || state.sel === it.id) selectItem(it.id, false);
+        setRunStatus(progressText());
+      },
+      onFail: (it, e) => {
+        it.status = "failed";
+        it.error = e && e.message ? e.message : String(e);
+        n++;
+        bar.value = n;
+        persistOne(it);
+        renderList();
+        if (state.sel === it.id) selectItem(it.id, false);
+      },
     },
-    onDone: (it, r, ms) => {
-      applyResult(it, r);
-      state.durations.push(ms);
-      n++;
-      bar.value = n;
-      persistOne(it);
-      renderList();
-      if (!state.sel || state.sel === it.id) selectItem(it.id, false);
-      setRunStatus(progressText());
-    },
-    onFail: (it, e) => {
-      it.status = "failed";
-      it.error = e && e.message ? e.message : String(e);
-      n++;
-      bar.value = n;
-      persistOne(it);
-      renderList();
-      if (state.sel === it.id) selectItem(it.id, false);
-    },
-  });
+  );
   state.running = false;
-  bar.hidden = true;
-  $("btn-stop").hidden = true;
+  $("prog").hidden = true;
   for (const q of state.queue) if (q.status === "running") q.status = "pending";
+  // 이 PC의 쪽당 시간을 기억해 다음 대량 작업의 예상 시간에 쓴다(엔진만 — LLM은 회사마다 달라서 재지 않는다)
+  if (reader === "engine" && state.durations.length >= 3) {
+    const recent = state.durations.slice(-20);
+    prefSet(SPEED_PREF + state.engineId, String(Math.round(recent.reduce((s, x) => s + x, 0) / recent.length)));
+  }
   renderList();
   updateStartLabel();
-  syncLlmRun();
+  syncToolbar();
   const failed = state.queue.filter((q) => q.status === "failed").length;
   const left = state.queue.filter((q) => q.status === "pending").length;
   const parts = [`${res.done}쪽을 읽었습니다.`];
@@ -1105,7 +1214,7 @@ async function runPending(only = null) {
   setRunStatus(parts.join(" "), failed > 0 && res.done === 0);
 }
 
-// ── ④ 결과(쪽 목록) ─────────────────────────────────────────────
+// ── (나) 쪽 목록 ─────────────────────────────────────────────────
 
 const STATUS_TEXT = { pending: "대기", running: "읽는 중", done: "완료", failed: "실패" };
 
@@ -1114,41 +1223,57 @@ function selectedItem() {
 }
 
 // 쪽 목록 칸: id → { key, li }. 쪽마다 바뀐 칸만 새로 만든다.
-// 왜: 쪽 하나 끝날 때마다 목록 전체(수백 개 + 작은 그림)를 다시 만들면 쪽이 늘수록 한 쪽에 드는 시간이
-// 늘어난다(200쪽 실측에서 쪽당 2.4초 → 7초대). 칸의 모양을 정하는 값(key)이 같으면 그대로 둔다.
+// 왜: 쪽 하나 끝날 때마다 목록 전체(수백 개 + 작은 그림)를 다시 만들면 쪽이 늘수록 한 쪽에 드는 시간이 늘어난다.
 const listEls = new Map();
 
 function listItemKey(it) {
-  return [it.status, it.id === state.sel, !!it.thumb, state.running, !!it.file].join("|");
+  return [it.status, it.id === state.sel, state.picked.has(it.id), !!it.thumb, state.running, !!it.file].join("|");
 }
 
 function buildListItem(it) {
+  const label = pageLabel(it);
+  const cb = h("input", {
+    type: "checkbox",
+    checked: state.picked.has(it.id),
+    "aria-label": `${label} 고르기`,
+    onchange: () => {
+      if (cb.checked) state.picked.add(it.id);
+      else state.picked.delete(it.id);
+      $("pick-range").value = "";
+      $("pick-note").textContent = "";
+      renderList();
+      syncToolbar();
+    },
+  });
   const pick = h(
     "button",
     {
       type: "button",
       class: "page-pick",
       "aria-current": it.id === state.sel ? "true" : null,
-      onclick: () => selectItem(it.id, true),
+      onclick: () => {
+        selectItem(it.id, true);
+        if (isNarrow()) setPane("text");
+      },
     },
     it.thumb ? h("img", { src: it.thumb, alt: "", class: "thumb" }) : h("span", { class: "thumb thumb-empty", "aria-hidden": "true" }),
-    h("span", { class: "page-label", text: pageLabel(it) }),
+    h("span", { class: "page-label", text: label, title: label }),
     h("span", { class: `page-status st-${it.status}`, text: STATUS_TEXT[it.status] || it.status }),
   );
-  const li = h("li", { class: `page-item${it.id === state.sel ? " sel" : ""}` }, pick);
+  const li = h("li", { class: `page-item${it.id === state.sel ? " sel" : ""}` }, cb, pick);
   if (it.status === "failed") {
     li.append(
       h("button", {
         type: "button",
         class: "ghost small retry",
         text: "다시",
-        "aria-label": `${pageLabel(it)} 다시 읽기`,
+        "aria-label": `${label} 다시 읽기`,
         disabled: state.running || !it.file,
         title: it.file ? null : "원본 파일을 다시 올려야 합니다",
         onclick: () => {
           it.status = "pending";
           it.error = "";
-          runPending(it);
+          runPending([it], it.source === "llm" ? "llm" : null);
         },
       }),
     );
@@ -1160,6 +1285,7 @@ function renderList() {
   const ol = $("page-list");
   const ids = new Set(state.queue.map((q) => q.id));
   for (const id of [...listEls.keys()]) if (!ids.has(id)) listEls.delete(id);
+  for (const id of [...state.picked]) if (!ids.has(id)) state.picked.delete(id);
   const wanted = [];
   for (const it of state.queue) {
     const key = listItemKey(it);
@@ -1176,19 +1302,60 @@ function renderList() {
   const kids = ol.children;
   const same = kids.length === wanted.length && wanted.every((li, i) => kids[i] === li);
   if (!same) ol.replaceChildren(...wanted);
+
   const counts = { done: 0, failed: 0, pending: 0, running: 0 };
   for (const q of state.queue) counts[q.status] = (counts[q.status] || 0) + 1;
   $("list-summary").textContent =
-    `${state.queue.length}쪽 · 완료 ${counts.done}` +
-    (counts.failed ? ` · 실패 ${counts.failed}` : "") +
-    (counts.pending ? ` · 대기 ${counts.pending}` : "");
-  const resume = $("btn-resume");
-  resume.hidden = !(counts.pending && !state.running && state.queue.some((q) => q.status === "pending" && q.file));
-  const anyDone = counts.done > 0;
-  for (const id of ["btn-copy-all", "btn-save-all", "btn-zip"]) $(id).disabled = !anyDone;
+    `${state.queue.length}쪽 · 완료 ${counts.done}` + (counts.failed ? ` · 실패 ${counts.failed}` : "") + (counts.pending ? ` · 대기 ${counts.pending}` : "");
+  const all = $("pick-all");
+  all.checked = state.queue.length > 0 && state.picked.size === state.queue.length;
+  all.indeterminate = state.picked.size > 0 && state.picked.size < state.queue.length;
+  $("mtab-list").textContent = `쪽 ${state.queue.length}`;
+  $("btn-resume").hidden = !(counts.pending && !state.running && state.queue.some((q) => q.status === "pending" && q.file));
   $("btn-reset").disabled = state.running;
-  $("step-result").hidden = state.queue.length === 0;
+  if (state.view === "work") updateWorkTitle();
+  $("btn-to-work").hidden = !(state.view === "start" && state.queue.length);
+  syncExportMenu();
 }
+
+/** 도구 띠의 단추가 걸리는 쪽: 고른(체크한) 쪽, 없으면 보고 있는 쪽. */
+function scopeItems() {
+  if (state.picked.size) return state.queue.filter((q) => state.picked.has(q.id));
+  const it = selectedItem();
+  return it ? [it] : [];
+}
+
+function syncToolbar() {
+  const n = state.picked.size;
+  $("scope-label").textContent = n ? `고른 ${n}쪽에:` : "이 쪽에:";
+  const targets = scopeItems().filter((q) => q.file);
+  $("btn-llm").disabled = state.running || !targets.length;
+  $("btn-llm").title = targets.length ? "" : "원본 파일이 있는 쪽만 다시 읽을 수 있습니다(새로 고친 뒤에는 같은 파일을 다시 올리세요)";
+  syncSheetRun();
+}
+
+function applyPickRange() {
+  const input = $("pick-range");
+  const note = $("pick-note");
+  const v = input.value.trim();
+  note.classList.remove("error");
+  if (!v) {
+    note.textContent = "";
+    return;
+  }
+  try {
+    const nums = parseRange(v, state.queue.length);
+    state.picked = new Set(nums.map((i) => state.queue[i - 1].id));
+    note.textContent = `${nums.length}쪽을 골랐습니다(목록의 차례 번호).`;
+  } catch (e) {
+    note.textContent = e.message.replace("이 PDF는", "목록은");
+    note.classList.add("error");
+  }
+  renderList();
+  syncToolbar();
+}
+
+// ── (나) 고른 쪽 보기 ────────────────────────────────────────────
 
 /** 쪽 하나를 고른다 — 글과 줄 상자를 보이고, 원본 파일이 있으면 그 쪽 이미지를 다시 그린다. */
 async function selectItem(id, scrollIntoView) {
@@ -1198,8 +1365,13 @@ async function selectItem(id, scrollIntoView) {
   state.sel = id;
   state.lines = it.lines || [];
   state.hot = -1;
-  if (changed) renderList();
+  if (changed) {
+    renderList();
+    if (scrollIntoView) listEls.get(id)?.li.scrollIntoView({ block: "nearest" });
+  }
+  syncToolbar();
   $("result-meta").textContent = `${pageLabel(it)} · ${it.status === "done" ? it.meta : it.status === "failed" ? `읽지 못함: ${it.error}` : STATUS_TEXT[it.status]}`;
+  $("result-meta").title = $("result-meta").textContent;
   const ta = $("result-text");
   if (document.activeElement !== ta || changed) ta.value = it.text || "";
   ta.disabled = it.status !== "done";
@@ -1207,10 +1379,8 @@ async function selectItem(id, scrollIntoView) {
     it.source === "llm"
       ? "LLM 판독은 줄 위치를 알려 주지 않아 상자가 없습니다. [?]는 모델이 확신하지 못한 글자, □는 읽지 못한 자리입니다."
       : it.file
-        ? "줄을 누르면 왼쪽에 그 줄의 상자가 보입니다. 글은 고칠 수 있고, 고친 것이 저장에 들어갑니다."
-        : "글은 고칠 수 있고, 고친 것이 저장에 들어갑니다.";
-  $("btn-llm").hidden = !(it.status === "done" && it.source === "engine");
-  syncLlmRun();
+        ? "줄을 누르면 가운데 그 줄의 상자가 보입니다. 고친 글이 내보내기에 들어갑니다."
+        : "고친 글이 내보내기에 들어갑니다.";
   if (!changed && state.pageImage) {
     drawPage();
     return;
@@ -1222,29 +1392,28 @@ async function selectItem(id, scrollIntoView) {
   if (!it.file) {
     clearCanvas();
     note.hidden = false;
-    note.textContent = "이미지는 저장하지 않습니다 — 새로 고친 뒤에는 글만 남습니다. 파일을 다시 올리면 이미지와 함께 볼 수 있습니다.";
-  } else {
-    note.hidden = true;
-    const my = ++selectToken;
-    try {
-      const canvas = await pageCanvas(it);
-      if (my !== selectToken) {
-        releaseCanvas(canvas);
-        return;
-      }
-      state.pageImage = { canvas, width: canvas.width, height: canvas.height };
-      drawPage();
-    } catch (e) {
-      clearCanvas();
-      note.hidden = false;
-      note.textContent = e && e.message ? e.message : String(e);
-    }
+    note.textContent = "이미지는 저장하지 않습니다 — 새로 고친 뒤에는 글만 남습니다. 같은 파일을 다시 올리면 이미지와 함께 보고 이어 읽을 수 있습니다.";
+    return;
   }
-  if (scrollIntoView) reveal("step-result");
+  note.hidden = true;
+  const my = ++selectToken;
+  try {
+    const canvas = await pageCanvas(it);
+    if (my !== selectToken) {
+      releaseCanvas(canvas);
+      return;
+    }
+    state.pageImage = { canvas, width: canvas.width, height: canvas.height };
+    drawPage();
+  } catch (e) {
+    clearCanvas();
+    note.hidden = false;
+    note.textContent = e && e.message ? e.message : String(e);
+  }
 }
 let selectToken = 0;
 
-/** 이미지가 없을 때 — canvas를 감춘다(1×1 canvas가 폭 100%로 늘어나 빈 정사각형이 되지 않게). */
+/** 이미지가 없을 때 — canvas를 감춘다. */
 function clearCanvas() {
   const c = $("page-canvas");
   c.width = 1;
@@ -1256,20 +1425,40 @@ function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/**
+ * 이미지 칸에 맞춘 화면 크기(CSS px). 「맞춤」이면 칸의 너비·높이 안에 꼭 들어가는 가장 큰 크기 —
+ * 가로로 긴 두루마리는 너비에, 세로로 긴 쪽은 높이에 닿는다. 확대·축소는 그 위에 곱한다.
+ */
+function displaySize(img) {
+  const stage = $("stage");
+  const cs = getComputedStyle(stage);
+  const w = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const hh = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  if (w <= 0 || hh <= 0) return null;
+  const fit = Math.min(w / img.width, hh / img.height);
+  const s = fit * (state.fit ? 1 : state.zoom);
+  return { w: Math.max(1, Math.round(img.width * s)), h: Math.max(1, Math.round(img.height * s)) };
+}
+
 function drawPage() {
   const img = state.pageImage;
-  if (!img) return;
+  if (!img || state.view !== "work") return;
+  const size = displaySize(img);
+  if (!size) return; // 칸이 보이지 않을 때(좁은 화면의 다른 탭) — 보일 때 다시 그린다
   const c = $("page-canvas");
   c.hidden = false;
-  // 화면용은 긴 변 2400px까지만(원본이 아주 커도 화면 메모리를 아낀다)
-  const s = Math.min(1, 2400 / Math.max(img.width, img.height));
-  c.width = Math.round(img.width * s);
-  c.height = Math.round(img.height * s);
+  // 화소는 화면 크기 × 기기 배율만큼만(원본이 아주 커도 화면 메모리를 아낀다), 긴 변 4000px까지
+  const dpr = window.devicePixelRatio || 1;
+  const s = Math.min(1, (size.w * dpr) / img.width, 4000 / Math.max(img.width, img.height));
+  c.width = Math.max(1, Math.round(img.width * s));
+  c.height = Math.max(1, Math.round(img.height * s));
+  c.style.width = `${size.w}px`;
+  c.style.height = `${size.h}px`;
   state.viewScale = s;
   const ctx = c.getContext("2d");
   ctx.drawImage(img.canvas, 0, 0, c.width, c.height);
-  // 선 굵기는 《화면에 보이는 픽셀》로 맞춘다 — canvas는 CSS로 줄여 보이므로 그 비율로 나눈다.
-  const k = c.clientWidth ? c.clientWidth / c.width : 1;
+  // 선 굵기는 《화면에 보이는 픽셀》로 맞춘다
+  const k = size.w / c.width;
   ctx.strokeStyle = cssVar("--box");
   ctx.lineWidth = 1.5 / k;
   state.lines.forEach((l, i) => {
@@ -1287,6 +1476,19 @@ function drawPage() {
     ctx.lineWidth = 3 / k;
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
   }
+  $("zoom-fit").setAttribute("aria-pressed", state.fit ? "true" : "false");
+}
+
+function setZoom(mode) {
+  if (mode === "fit") {
+    state.fit = true;
+    state.zoom = 1;
+  } else {
+    const cur = state.fit ? 1 : state.zoom;
+    state.zoom = Math.min(8, Math.max(0.25, mode === "in" ? cur * 1.25 : cur / 1.25));
+    state.fit = false;
+  }
+  drawPage();
 }
 
 function highlight(i, scroll) {
@@ -1294,11 +1496,11 @@ function highlight(i, scroll) {
   state.hot = i;
   drawPage();
   if (scroll && i >= 0 && state.lines[i] && state.lines[i].bbox && state.pageImage) {
-    const pane = document.querySelector(".image-pane");
+    const stage = $("stage");
     const c = $("page-canvas");
     const k = c.clientWidth / c.width;
     const [x1, y1] = state.lines[i].bbox.map((v) => v * state.viewScale * k);
-    pane.scrollTo({ top: Math.max(0, y1 - 40), left: Math.max(0, x1 - 40), behavior: "smooth" });
+    stage.scrollTo({ top: Math.max(0, c.offsetTop + y1 - 40), left: Math.max(0, c.offsetLeft + x1 - 40), behavior: "smooth" });
   }
 }
 
@@ -1332,7 +1534,7 @@ function onCanvasClick(ev) {
   if (best < rows.length) {
     let start = 0;
     for (let k = 0; k < best; k++) start += rows[k].length + 1;
-    ta.focus();
+    if (!isNarrow()) ta.focus();
     ta.setSelectionRange(start, start + rows[best].length);
   }
   highlight(best, false);
@@ -1345,6 +1547,60 @@ function onEdit() {
   it.text = $("result-text").value;
   clearTimeout(editTimer);
   editTimer = setTimeout(() => persistOne(it), 400);
+}
+
+// ── 좁은 화면: 쪽 / 이미지 / 글 탭 ───────────────────────────────
+
+function isNarrow() {
+  return window.matchMedia("(max-width: 760px)").matches;
+}
+
+function setPane(p) {
+  $("work-grid").dataset.pane = p;
+  for (const b of document.querySelectorAll(".mtab")) {
+    const on = b.dataset.pane === p;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  if (p === "view") requestAnimationFrame(drawPage);
+}
+
+// ── 내보내기 ▾ (저장 자리는 여기 하나) ───────────────────────────
+
+let exportScope = "all";
+
+function exportItems() {
+  return exportScope === "picked" && state.picked.size ? state.queue.filter((q) => state.picked.has(q.id)) : state.queue;
+}
+
+function syncExportMenu() {
+  const done = state.queue.some((q) => q.status === "done");
+  $("btn-export").disabled = !done;
+  const box = $("ex-scope");
+  box.replaceChildren();
+  if (!state.picked.size) {
+    exportScope = "all";
+    box.append(document.createTextNode(`범위: 전체 ${state.queue.length}쪽 (목록에서 골라 좁힐 수 있습니다)`));
+    return;
+  }
+  const radio = (v, text) => {
+    const r = h("input", { type: "radio", name: "ex-scope", value: v, checked: exportScope === v, onchange: () => (exportScope = v) });
+    return h("label", { class: "ex-opt" }, r, ` ${text} `);
+  };
+  box.append(document.createTextNode("범위: "), radio("picked", `고른 ${state.picked.size}쪽`), radio("all", `전체 ${state.queue.length}쪽`));
+}
+
+function toggleMenu(open) {
+  const menu = $("export-menu");
+  const btn = $("btn-export");
+  const want = open ?? menu.hidden;
+  menu.hidden = !want;
+  btn.setAttribute("aria-expanded", want ? "true" : "false");
+  if (want) {
+    if (state.picked.size && exportScope === "all" && !menu.dataset.touched) exportScope = "picked";
+    syncExportMenu();
+    menu.querySelector(".mi")?.focus();
+  }
 }
 
 async function copyToClipboard(text, btn, label) {
@@ -1366,38 +1622,34 @@ function download(name, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-function bundleBase() {
+function bundleBase(items) {
   // 이름은 다 읽은 첫 쪽의 파일에서 딴다(실패한 파일 이름이 묶음 이름이 되지 않게)
-  const first = state.queue.find((q) => q.status === "done") || state.queue[0];
+  const first = items.find((q) => q.status === "done") || items[0];
   if (!first) return "result";
-  const names = new Set(state.queue.map((q) => q.name));
+  const names = new Set(items.map((q) => q.name));
   const stem = first.name.split(/[\\/]/).pop().replace(/\.[^.]+$/, "") || "result";
   return names.size === 1 ? stem : `${stem}_외${names.size - 1}`;
 }
 
 function saveAllText() {
-  download(`${bundleBase()}.txt`, new Blob([joinAll(state.queue)], { type: "text/plain;charset=utf-8" }));
+  const items = exportItems();
+  download(`${bundleBase(items)}.txt`, new Blob([joinAll(items)], { type: "text/plain;charset=utf-8" }));
 }
 
 function saveZip() {
-  const done = state.queue.filter((q) => q.status === "done");
+  const items = exportItems();
+  const done = items.filter((q) => q.status === "done");
   const names = txtNames(done);
   const zip = makeZip(done.map((q, i) => ({ name: names[i], text: q.text })));
-  download(`${bundleBase()}.zip`, new Blob([zip], { type: "application/zip" }));
-}
-
-function saveOne() {
-  const it = selectedItem();
-  if (!it) return;
-  const [name] = txtNames([it]);
-  download(name, new Blob([$("result-text").value], { type: "text/plain;charset=utf-8" }));
+  download(`${bundleBase(items)}.zip`, new Blob([zip], { type: "application/zip" }));
 }
 
 async function resetAll() {
   if (state.running) return;
-  if (!window.confirm(`읽은 ${state.queue.length}쪽의 결과를 모두 지울까요? 저장하지 않은 결과는 되살릴 수 없습니다.`)) return;
+  if (!window.confirm(`읽은 ${state.queue.length}쪽의 결과를 모두 지울까요? 내보내지 않은 결과는 되살릴 수 없습니다.`)) return;
   state.queue = [];
   state.sel = null;
+  state.picked.clear();
   state.lines = [];
   if (state.pageImage) releaseCanvas(state.pageImage.canvas);
   state.pageImage = null;
@@ -1412,6 +1664,7 @@ async function resetAll() {
   }
   renderList();
   setRunStatus("");
+  setView("start");
 }
 
 /** 새로 고친 뒤: 저장해 둔 결과를 목록으로 되살린다(이미지·원본 파일은 없다). */
@@ -1425,11 +1678,65 @@ async function restore() {
   if (!rows.length) return;
   state.queue = rows.map((r) => ({ ...r, file: null, fileKey: null, kind: r.page ? "pdf" : "image", thumb: "" }));
   renderList();
+  setView("work");
   selectItem(state.queue[0].id, false);
-  setRunStatus(`앞서 읽은 ${rows.length}쪽을 불러왔습니다. 새로 읽으려면 「다시 시작」을 누르세요.`);
+  setRunStatus(`앞서 읽은 ${rows.length}쪽을 불러왔습니다. 같은 파일을 다시 올리면(+ 쪽 더하기) 이미지와 함께 이어 읽습니다.`);
 }
 
-// ── 받은 모델 목록 ───────────────────────────────────────────────
+// ── LLM으로 다시 읽기 ────────────────────────────────────────────
+
+async function llmButton() {
+  const targets = scopeItems().filter((q) => q.file);
+  if (!targets.length || state.running) return;
+  try {
+    await loadLlmData();
+  } catch {
+    setRunStatus("연결 목록을 읽지 못했습니다. 페이지를 새로 고쳐 주세요.", true);
+    return;
+  }
+  applyKindDefaults();
+  if (!llmReady()) {
+    // 처음에는 그 자리에서 설정을 연다 — 키를 넣고 「고른 N쪽 읽기」
+    openSettings(targets);
+    return;
+  }
+  const p = currentProvider();
+  const what = targets.length === 1 ? "이 쪽을" : `고른 ${targets.length}쪽을`;
+  if (!window.confirm(`${what} ${p.display_name}(${llmModel(p)})로 다시 읽습니다. 쪽마다 그 회사 요금이 듭니다. 지금 글은 새 결과로 바뀝니다.`)) return;
+  runLlm(targets);
+}
+
+function runLlm(targets) {
+  for (const q of targets) {
+    q.status = "pending";
+    q.error = "";
+  }
+  renderList();
+  runPending(targets, "llm");
+}
+
+// ── 붙여넣기 ─────────────────────────────────────────────────────
+
+async function onPaste(e) {
+  if (isTextTarget(e.target) || isTextTarget(document.activeElement)) return; // 글 칸에서는 글 붙여넣기를 그대로 둔다
+  const { files, next } = pastedImages(e.clipboardData ? [...e.clipboardData.items] : []);
+  if (!files.length) return;
+  e.preventDefault();
+  // 이름 번호는 이 창에서 이어 붙인다
+  const renamed = files.map((f, i) => ({ file: new File([f.file], f.name.replace(/-\d+\./, `-${state.pasteNo + i}.`), { type: f.file.type }), path: "" }));
+  for (const r of renamed) r.path = r.file.name;
+  state.pasteNo += next - 1;
+  const n = await addFiles(renamed, { sort: false });
+  if (!n) return;
+  if (state.view === "work" && !readerOk()) {
+    // 작업 화면에서는 붙여 넣은 쪽을 곧바로 줄에 넣어 읽는다
+    await startStaged();
+  } else {
+    setStartStatus(`붙여 넣은 이미지 ${n}장을 더했습니다.`);
+  }
+}
+
+// ── 받은 모델 목록(설정 안) ──────────────────────────────────────
 
 async function renderStored() {
   const box = $("stored-list");
@@ -1450,24 +1757,18 @@ async function renderStored() {
     if (!mine.length) continue;
     const size = mine.reduce((s, m) => s + m.size, 0);
     const complete = mine.length === engine.files.length;
-    const btn = h("button", { type: "button", text: "지우기" });
+    const btn = h("button", { type: "button", class: "small", text: "지우기" });
     btn.addEventListener("click", async () => {
       if (!window.confirm(`${engine.engineName} 모델(${formatSize(size)})을 지울까요? 다음에 쓸 때 다시 받아야 합니다.`)) return;
       await removeEngine(engine.id);
-      if (state.engineId === engine.id) {
-        stopWorker();
-        if (state.kind && state.kind.engine === engine.id) await selectKind(state.kind);
-      }
+      if (state.engineId === engine.id) stopWorker();
       renderStored();
     });
     box.append(
       h(
         "div",
         { class: "stored-row" },
-        h("span", {
-          class: "name",
-          text: `${engine.engineName} — 파일 ${mine.length}/${engine.files.length}개 · ${formatSize(size)}${complete ? "" : " (덜 받음)"}`,
-        }),
+        h("span", { class: "name", text: `${engine.engineName} — 파일 ${mine.length}/${engine.files.length}개 · ${formatSize(size)}${complete ? "" : " (덜 받음)"}` }),
         h("span", { text: `받은 날 ${mine[0].savedAt.slice(0, 10)}` }),
         btn,
       ),
@@ -1478,9 +1779,23 @@ async function renderStored() {
 
 // ── 시작 ─────────────────────────────────────────────────────────
 
+async function restoreKind() {
+  const id = prefGet(KIND_PREF);
+  const k = KINDS.find((x) => x.id === id);
+  if (!k) return;
+  // 모델을 이미 받아 둔 종류(또는 LLM·안내)만 저절로 다시 고른다 — 고르지도 않았는데 큰 파일을 받지 않게
+  if (k.engine) {
+    try {
+      if ((await missingFiles(ENGINES[k.engine])).length) return;
+    } catch {
+      return;
+    }
+  }
+  selectKind(k);
+}
+
 function wire() {
   renderKinds();
-  renderStored();
   const input = $("file-input");
   input.addEventListener("change", () => {
     addFiles([...input.files].map((f) => ({ file: f, path: f.name })));
@@ -1503,12 +1818,73 @@ function wire() {
     drop.classList.remove("over");
     addFiles(await filesFromDrop(e.dataTransfer));
   });
+  document.addEventListener("paste", onPaste);
+
+  $("btn-to-work").addEventListener("click", () => setView("work"));
+  $("btn-add").addEventListener("click", () => setView("start"));
   $("btn-stop").addEventListener("click", () => {
     state.stopReq = true;
     $("btn-stop").disabled = true;
     setRunStatus("이 쪽까지 읽고 멈춥니다…");
   });
   $("btn-resume").addEventListener("click", () => runPending());
+  $("btn-llm").addEventListener("click", llmButton);
+  $("btn-reset").addEventListener("click", resetAll);
+
+  $("pick-all").addEventListener("change", (e) => {
+    state.picked = e.target.checked ? new Set(state.queue.map((q) => q.id)) : new Set();
+    $("pick-range").value = "";
+    $("pick-note").textContent = "";
+    renderList();
+    syncToolbar();
+  });
+  $("pick-range").addEventListener("change", applyPickRange);
+  $("pick-range").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applyPickRange();
+  });
+
+  $("btn-export").addEventListener("click", () => toggleMenu());
+  $("ex-scope").addEventListener("change", () => ($("export-menu").dataset.touched = "1"));
+  $("ex-text").addEventListener("click", () => {
+    toggleMenu(false);
+    saveAllText();
+  });
+  $("ex-zip").addEventListener("click", () => {
+    toggleMenu(false);
+    saveZip();
+  });
+  $("ex-copy").addEventListener("click", () => copyToClipboard(joinAll(exportItems()), $("ex-copy"), "전체 복사"));
+  document.addEventListener("click", (e) => {
+    if (!$("export-menu").hidden && !e.target.closest(".menu-wrap")) toggleMenu(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("export-menu").hidden) {
+      toggleMenu(false);
+      $("btn-export").focus();
+    } else if (!$("settings").hidden) {
+      closeSettings();
+      $("btn-settings").focus();
+    }
+  });
+
+  $("btn-settings").addEventListener("click", () => ($("settings").hidden ? openSettings() : closeSettings()));
+  $("settings-close").addEventListener("click", closeSettings);
+  $("sheet-run").addEventListener("click", () => {
+    const items = state.llmPending;
+    if (!items || !llmReady()) return;
+    closeSettings();
+    runLlm(items);
+  });
+  $("llm-body").addEventListener("change", (e) => {
+    if (e.target.id === "llm-direction" || e.target.id === "llm-language") state.llmTouched = true;
+  });
+
+  for (const b of document.querySelectorAll(".mtab")) b.addEventListener("click", () => setPane(b.dataset.pane));
+  $("zoom-fit").addEventListener("click", () => setZoom("fit"));
+  $("zoom-in").addEventListener("click", () => setZoom("in"));
+  $("zoom-out").addEventListener("click", () => setZoom("out"));
+
   const ta = $("result-text");
   const follow = () => highlight(caretLine(), true);
   ta.addEventListener("click", follow);
@@ -1516,30 +1892,17 @@ function wire() {
   ta.addEventListener("input", onEdit);
   $("page-canvas").addEventListener("click", onCanvasClick);
   $("btn-copy").addEventListener("click", () => copyToClipboard($("result-text").value, $("btn-copy"), "이 쪽 복사"));
-  $("btn-save").addEventListener("click", saveOne);
-  $("btn-copy-all").addEventListener("click", () => copyToClipboard(joinAll(state.queue), $("btn-copy-all"), "전체 복사"));
-  $("btn-save-all").addEventListener("click", saveAllText);
-  $("btn-zip").addEventListener("click", saveZip);
-  $("btn-reset").addEventListener("click", resetAll);
-  $("btn-llm").addEventListener("click", async () => {
-    const d = (state.kind && LLM_DEFAULTS[state.kind.id]) || { direction: "horizontal_ltr", language: "mixed" };
-    await enterLlm(d);
-    setRunStatus("② 단계에서 연결과 키를 정한 뒤 「고른 쪽을 LLM으로 다시 읽기」를 누르세요.");
-  });
-  $("llm-run").addEventListener("click", () => {
-    const it = selectedItem();
-    if (!it || !it.file) return;
-    it.status = "pending";
-    runPending(it);
-  });
+
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawPage);
-  // 상자 선 굵기는 화면 폭에 맞춰 정하므로 창 크기가 바뀌면 다시 그린다
+  // 이미지 칸 크기가 바뀌면(창 크기·탭 바꾸기) 맞춤 크기를 다시 셈한다
   let resizeTimer = 0;
-  window.addEventListener("resize", () => {
+  new ResizeObserver(() => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(drawPage, 150);
-  });
+    resizeTimer = setTimeout(drawPage, 80);
+  }).observe($("stage"));
+  syncToolbar();
   restore();
+  restoreKind();
 }
 
 wire();

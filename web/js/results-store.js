@@ -43,6 +43,8 @@ function persistable(it) {
     name: it.name,
     page: it.page,
     pageCount: it.pageCount || null,
+    // 같은 파일을 다시 올렸는지 가리는 데 쓴다(이름·크기·쪽 수) — 「이어 읽기」
+    size: it.size || null,
     status: it.status === "running" ? "pending" : it.status,
     text: it.text || "",
     lines: it.lines || [],
@@ -70,6 +72,13 @@ export async function loadAll() {
     r.onerror = () => rej(r.error);
   }));
   return (rows || []).sort((a, b) => a.order - b.order);
+}
+
+/** 쪽 몇 개만 지운다(「처음부터」로 지난 결과를 버릴 때). */
+export async function removePages(ids) {
+  await tx("readwrite", (s) => {
+    for (const id of ids) s.delete(id);
+  });
 }
 
 export async function clearAll() {

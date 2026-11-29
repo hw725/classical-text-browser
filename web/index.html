@@ -10,99 +10,144 @@
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
+  <!-- 위 띠: 두 상태(시작·작업) 공통 -->
   <header class="top">
-    <h1>고전서지 글자 읽기</h1>
-    <p class="lede">스캔한 쪽을 올리면 글자를 읽어 드립니다. 계산은 모두 이 브라우저 안에서 합니다.</p>
+    <h1 class="brand">고전서지 글자 읽기</h1>
+    <span class="lede hide-m">계산은 모두 이 브라우저 안에서 합니다</span>
+    <span class="work-title" id="work-title" hidden></span>
+    <span class="grow"></span>
+    <button type="button" class="ghost" id="btn-to-work" hidden>작업 화면으로</button>
+    <button type="button" class="ghost icon" id="btn-settings" aria-label="설정(LLM 연결·받은 모델)" aria-haspopup="dialog" aria-expanded="false">⚙</button>
   </header>
 
-  <main>
-    <!-- ① 고르기 -->
-    <section class="step" id="step-kind" aria-labelledby="h-kind">
-      <h2 id="h-kind"><span class="num">①</span> 무엇을 읽습니까</h2>
+  <!-- (가) 시작: 무엇을 읽나 → 쪽을 넣으세요 -->
+  <main class="start" id="start">
+    <section class="pick" aria-labelledby="h-kind">
+      <h2 id="h-kind">무엇을 읽습니까</h2>
       <div class="kinds" role="radiogroup" aria-labelledby="h-kind" id="kinds"></div>
+      <div class="model-line" id="model-line" role="status" aria-live="polite" hidden></div>
     </section>
 
-    <!-- ② 모델 받기 (또는 안내) -->
-    <section class="step" id="step-model" aria-labelledby="h-model" hidden>
-      <h2 id="h-model"><span class="num">②</span> <span id="h-model-text">모델 받기</span></h2>
-      <div id="model-body"></div>
-    </section>
-
-    <!-- ③ 파일 올리기 -->
-    <section class="step" id="step-file" aria-labelledby="h-file" hidden>
-      <h2 id="h-file"><span class="num">③</span> 파일 올리기</h2>
-      <label class="drop" id="drop">
-        <input type="file" id="file-input" multiple accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf">
-        <span class="drop-main">쪽 이미지(JPG·PNG)나 PDF를 고르거나 여기에 끌어 놓으세요</span>
-        <span class="drop-sub">여러 파일·폴더를 한꺼번에 놓을 수 있습니다. 파일 이름 차례(1, 2, 10)로 읽습니다.</span>
-      </label>
-      <div class="actions">
-        <button type="button" id="btn-dir">폴더 고르기</button>
-        <input type="file" id="dir-input" multiple webkitdirectory hidden>
-      </div>
-      <div id="staged" hidden></div>
-      <div class="run-row">
-        <p class="status" id="run-status" role="status" aria-live="polite"></p>
-        <button type="button" id="btn-stop" hidden>멈추기</button>
-      </div>
-      <progress id="run-progress" max="1" value="0" hidden></progress>
-    </section>
-
-    <!-- ④ 결과 -->
-    <section class="step" id="step-result" aria-labelledby="h-result" hidden>
-      <h2 id="h-result"><span class="num">④</span> 결과</h2>
-      <div class="actions bulk">
-        <button type="button" class="primary" id="btn-save-all">전체를 텍스트 하나로 저장</button>
-        <button type="button" id="btn-zip">쪽마다 .txt (zip)</button>
-        <button type="button" id="btn-copy-all">전체 복사</button>
-        <button type="button" id="btn-resume" hidden>이어 읽기</button>
-        <button type="button" class="ghost" id="btn-reset">다시 시작</button>
-      </div>
-      <div class="result-wrap">
-        <nav class="page-nav" aria-label="쪽 목록">
-          <p class="list-summary" id="list-summary"></p>
-          <ol class="page-list" id="page-list"></ol>
-        </nav>
-        <div class="page-view">
-          <p class="meta" id="result-meta"></p>
-          <div class="result">
-            <div class="pane image-pane">
-              <canvas id="page-canvas" aria-label="쪽 이미지와 줄 상자"></canvas>
-              <p class="image-note" id="image-note" hidden></p>
-            </div>
-            <div class="pane text-pane">
-              <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
-              <textarea id="result-text" spellcheck="false"></textarea>
-              <div class="actions">
-                <button type="button" id="btn-copy">이 쪽 복사</button>
-                <button type="button" id="btn-save">이 쪽 저장</button>
-                <button type="button" id="btn-llm" hidden>LLM으로 다시 읽기</button>
-                <button type="button" class="primary" id="llm-run" hidden>고른 쪽을 LLM으로 다시 읽기</button>
-              </div>
-              <p class="hint" id="result-hint"></p>
-            </div>
-          </div>
+    <section class="put" aria-labelledby="h-put">
+      <h2 id="h-put">쪽을 넣으세요</h2>
+      <div class="drop" id="drop">
+        <p class="drop-main">이미지·PDF·폴더를 여기에 끌어 놓으세요</p>
+        <p class="drop-sub">여러 개를 한꺼번에 넣으면 파일 이름 차례(1, 2, 10)로 읽습니다. Ctrl+V로 붙여 넣어도 됩니다.</p>
+        <div class="drop-btns">
+          <label class="btn" for="file-input">파일 고르기</label>
+          <input type="file" id="file-input" class="sr-only" multiple accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf">
+          <button type="button" id="btn-dir">폴더 고르기</button>
+          <input type="file" id="dir-input" multiple webkitdirectory hidden>
         </div>
       </div>
+      <div class="staged" id="staged" hidden></div>
+      <p class="status" id="start-status" role="status" aria-live="polite"></p>
     </section>
+
+    <footer class="foot">
+      <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다(LLM 판독을 고르면 그 쪽 이미지만 내 키로 고른 회사에 바로 보냅니다 — 이 사이트를 거치지 않습니다). 읽은 글은 이 브라우저에 남고(이미지는 남기지 않습니다) 「새로 시작」으로 지웁니다.</p>
+      <details>
+        <summary>출처·라이선스</summary>
+        <ul class="credits">
+          <li>NDLOCR-Lite 2.0.0 © 国立国会図書館(National Diet Library, Japan) — <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a> · <a href="https://github.com/ndl-lab/ndlocr-lite" rel="noopener noreferrer" target="_blank">원본 저장소</a>. 레이아웃 탐지 모델(DEIMv2)은 DINOv3를 증류한 백본을 써서 <a href="https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md" rel="noopener noreferrer" target="_blank">DINOv3 License</a>도 따릅니다.</li>
+          <li>NDL古典籍OCR-Lite 1.4.3 © 国立国会図書館 — <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a> · <a href="https://github.com/ndl-lab/ndlkotenocr-lite" rel="noopener noreferrer" target="_blank">원본 저장소</a></li>
+          <li>onnxruntime-web 1.31.1 © Microsoft — MIT License</li>
+          <li>PDF.js 3.11.174 © Mozilla — Apache License 2.0</li>
+          <li>글꼴: Pretendard GOV·Sarasa Fixed K·Spoqa Han Sans Neo — SIL Open Font License 1.1(fonts/ 폴더의 LICENSE.txt)</li>
+          <li>전처리·읽기 순서 코드는 위 NDL 원본(파이썬)의 셈을 이 사이트의 자바스크립트로 옮긴 것입니다. 모델 파일은 NDL 원본 저장소에서 바로 받습니다.</li>
+        </ul>
+      </details>
+    </footer>
   </main>
 
-  <footer class="foot">
-    <p class="privacy">이미지와 결과는 이 브라우저 밖으로 나가지 않습니다. 단, LLM 판독을 고르면 그때 읽는 쪽 이미지만 내 키로 고른 회사에 바로 보냅니다(이 사이트를 거치지 않습니다). 읽은 글은 다시 열어도 보이게 이 브라우저에 남겨 둡니다(이미지는 남기지 않습니다). 「다시 시작」을 누르면 지워집니다.</p>
-    <details id="stored-models">
+  <!-- (나) 작업: 위 도구 띠 + 쪽 목록 / 이미지 / 글 -->
+  <div class="work-wrap" id="work" hidden>
+    <div class="toolbar" role="toolbar" aria-label="작업">
+      <div class="prog" id="prog" hidden>
+        <progress id="run-progress" max="1" value="0"></progress>
+        <button type="button" class="ghost" id="btn-stop">멈추기</button>
+      </div>
+      <p class="status run-status" id="run-status" role="status" aria-live="polite"></p>
+      <button type="button" class="ghost" id="btn-resume" hidden>이어 읽기</button>
+      <span class="grow"></span>
+      <span class="scope hide-m" id="scope-label"></span>
+      <button type="button" id="btn-llm">LLM으로 다시 읽기</button>
+      <button type="button" class="ghost" id="btn-add" aria-label="쪽 더하기">+ 쪽<span class="hide-m"> 더하기</span></button>
+      <div class="menu-wrap">
+        <button type="button" class="primary" id="btn-export" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu">내보내기 ▾</button>
+        <div class="menu" id="export-menu" role="menu" hidden>
+          <button type="button" role="menuitem" class="mi" id="ex-text">텍스트 하나로<small>=== 파일 p.3 === 구분 줄을 넣은 한 파일</small></button>
+          <button type="button" role="menuitem" class="mi" id="ex-zip">쪽마다 .txt (zip)</button>
+          <button type="button" role="menuitem" class="mi" id="ex-copy">전체 복사</button>
+          <div class="menu-opt" id="ex-scope"></div>
+        </div>
+      </div>
+    </div>
+
+    <nav class="mtabs" aria-label="보기">
+      <button type="button" class="mtab" data-pane="list" id="mtab-list">쪽</button>
+      <button type="button" class="mtab" data-pane="view">이미지</button>
+      <button type="button" class="mtab on" data-pane="text">글</button>
+    </nav>
+
+    <div class="work" id="work-grid" data-pane="text">
+      <aside class="col list" aria-label="쪽 목록">
+        <div class="list-head">
+          <label class="r1"><input type="checkbox" id="pick-all"> <span id="list-summary"></span></label>
+          <input type="text" id="pick-range" class="range" inputmode="numeric" spellcheck="false" placeholder="고를 쪽 (예: 1-20)" aria-label="고를 쪽 범위(목록의 차례 번호)">
+          <span class="hint" id="pick-note"></span>
+        </div>
+        <ol class="page-list" id="page-list"></ol>
+        <div class="list-foot">
+          <button type="button" class="ghost small" id="btn-reset">새로 시작</button>
+        </div>
+      </aside>
+
+      <section class="col view" aria-label="쪽 이미지">
+        <div class="view-bar">
+          <span class="meta" id="result-meta"></span>
+          <span class="grow"></span>
+          <button type="button" class="ghost small" id="zoom-fit" aria-pressed="true">맞춤</button>
+          <button type="button" class="ghost small" id="zoom-in" aria-label="크게">＋</button>
+          <button type="button" class="ghost small" id="zoom-out" aria-label="작게">－</button>
+        </div>
+        <div class="stage" id="stage">
+          <canvas id="page-canvas" aria-label="쪽 이미지와 줄 상자" hidden></canvas>
+          <p class="image-note" id="image-note" hidden></p>
+        </div>
+      </section>
+
+      <section class="col text" aria-label="글">
+        <div class="tabs" role="tablist">
+          <span class="tab on" role="tab" aria-selected="true">읽은 글</span>
+        </div>
+        <div class="pane">
+          <label class="sr-only" for="result-text">인식한 글(고칠 수 있습니다)</label>
+          <textarea id="result-text" spellcheck="false"></textarea>
+        </div>
+        <div class="pane-foot">
+          <span class="hint" id="result-hint"></span>
+          <span class="grow"></span>
+          <button type="button" class="ghost small" id="btn-copy">이 쪽 복사</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 설정(톱니): LLM 연결·받은 모델 — 작업 흐름 밖. 처음 LLM 단추를 누르면 이 자리에서 열린다 -->
+  <div class="sheet" id="settings" role="dialog" aria-modal="false" aria-labelledby="h-settings" hidden>
+    <div class="sheet-head">
+      <h2 id="h-settings">LLM 연결</h2>
+      <button type="button" class="ghost icon" id="settings-close" aria-label="닫기">✕</button>
+    </div>
+    <div id="llm-body"></div>
+    <div class="sheet-acts" id="sheet-acts" hidden>
+      <button type="button" class="primary" id="sheet-run"></button>
+    </div>
+    <details class="stored" id="stored-models">
       <summary>받은 모델</summary>
       <div id="stored-list"></div>
     </details>
-    <details>
-      <summary>출처·라이선스</summary>
-      <ul class="credits">
-        <li>NDLOCR-Lite 2.0.0 © 国立国会図書館(National Diet Library, Japan) — <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a> · <a href="https://github.com/ndl-lab/ndlocr-lite" rel="noopener noreferrer" target="_blank">원본 저장소</a>. 레이아웃 탐지 모델(DEIMv2)은 DINOv3를 증류한 백본을 써서 <a href="https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md" rel="noopener noreferrer" target="_blank">DINOv3 License</a>도 따릅니다.</li>
-        <li>NDL古典籍OCR-Lite 1.4.3 © 国立国会図書館 — <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a> · <a href="https://github.com/ndl-lab/ndlkotenocr-lite" rel="noopener noreferrer" target="_blank">원본 저장소</a></li>
-        <li>onnxruntime-web 1.31.1 © Microsoft — MIT License</li>
-        <li>PDF.js 3.11.174 © Mozilla — Apache License 2.0</li>
-        <li>전처리·읽기 순서 코드는 위 NDL 원본(파이썬)의 셈을 이 사이트의 자바스크립트로 옮긴 것입니다. 모델 파일은 NDL 원본 저장소에서 바로 받습니다.</li>
-      </ul>
-    </details>
-  </footer>
+  </div>
 </body>
 </html>

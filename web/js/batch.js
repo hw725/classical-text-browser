@@ -196,6 +196,74 @@ export async function runQueue(items, readOne, hooks = {}) {
   return { done, failed, stopped: false };
 }
 
+// ── 이어 읽기·붙여넣기·대량 안내 ──────────────────────────────────
+
+/**
+ * 같은 파일을 다시 올렸는가 — 새로 고친 뒤(원본 파일이 없는) 지난 쪽 가운데 이름·크기·쪽 수가 같은 것.
+ * 입력: queue(쪽 목록), f { name, size, pageCount }. 출력: 그 파일의 지난 쪽들(차례대로).
+ * 왜 세 가지인가: 이름만 같으면 다른 판본일 수 있다. 크기·쪽 수까지 같으면 같은 파일로 본다(내용 해시는 큰 PDF에서 느리다).
+ */
+export function findPrior(queue, f) {
+  return queue.filter(
+    (q) => !q.file && q.name === f.name && (q.size || null) === (f.size || null) && (q.pageCount || 1) === (f.pageCount || 1),
+  );
+}
+
+/** 지난 쪽 가운데 다 읽은 것의 요약. 출력: { done, upTo(다 읽은 가장 뒤 쪽 번호, 이미지면 1), failed } */
+export function priorSummary(prior) {
+  const done = prior.filter((q) => q.status === "done");
+  return {
+    done: done.length,
+    upTo: done.reduce((m, q) => Math.max(m, q.page || 1), 0),
+    failed: prior.filter((q) => q.status === "failed").length,
+  };
+}
+
+/**
+ * 이어 읽기 계획. 입력: 지난 쪽들, 이번에 고른 쪽 번호(이미지면 [null]).
+ * 출력: { reuse: 그대로 쓸 지난 쪽, add: 새로 넣을 쪽 번호 } — 지난 쪽 가운데 이번 범위 밖의 것도 남긴다(지우지 않는다).
+ */
+export function resumePlan(prior, pages) {
+  const have = new Set(prior.map((q) => q.page ?? null));
+  return { reuse: prior, add: pages.filter((p) => !have.has(p ?? null)) };
+}
+
+const IMG_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/bmp": "bmp" };
+
+/**
+ * 붙여넣기에서 이미지만 꺼낸다. 입력: clipboardData.items 같은 목록({kind, type, getAsFile()}), 다음 번호.
+ * 출력: { files: [{ file, name }], next } — 이름은 「붙여넣기-1.png」처럼 이어 붙인다.
+ */
+export function pastedImages(items, start = 1) {
+  const files = [];
+  let n = start;
+  for (const it of items || []) {
+    if (!it || it.kind !== "file" || !/^image\//.test(it.type || "")) continue;
+    const f = it.getAsFile();
+    if (!f) continue;
+    files.push({ file: f, name: `붙여넣기-${n++}.${IMG_EXT[it.type] || "png"}` });
+  }
+  return { files, next: n };
+}
+
+/** 붙여넣기를 가로채지 말아야 할 자리인가 — 글 칸(입력·글 상자·편집 가능 영역)에 커서가 있을 때. */
+export function isTextTarget(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag !== "INPUT") return false;
+  const type = String(el.type || "text").toLowerCase();
+  return !["checkbox", "radio", "button", "submit", "reset", "file", "range", "color", "image"].includes(type);
+}
+
+/** 대량(100쪽 넘게)일 때 시작 전 안내. 입력: 쪽 수, 이 PC에서 앞서 잰 쪽당 ms(없으면 0). 출력: 글(작으면 "") */
+export function bulkNote(pages, msPerPage) {
+  if (pages <= 100) return "";
+  const eta = msPerPage > 0 ? `예상 약 ${etaText([msPerPage], pages).replace(/^약 /, "")}(이 PC에서 앞서 잰 속도 — 처음 3쪽을 읽으면 다시 잽니다). ` : "처음 3쪽을 읽으면 남은 시간을 알려 드립니다. ";
+  return `${eta}100쪽이 넘는 대량 작업은 로컬 앱(GPU)이 빠릅니다.`;
+}
+
 /** 남은 시간 어림. 입력: 지금까지 쪽마다 걸린 ms, 남은 쪽 수. 출력: "약 3분" 같은 글(어림할 수 없으면 "") */
 export function etaText(durations, remaining) {
   if (!durations.length || remaining <= 0) return "";

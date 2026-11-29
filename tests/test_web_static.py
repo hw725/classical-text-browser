@@ -628,3 +628,71 @@ console.log(JSON.stringify({ log, r1, r2, calls, eta }));
     assert out["r1"] == {"done": 3, "failed": 1, "stopped": False}
     assert out["r2"] == {"done": 2, "failed": 0, "stopped": True} and out["calls"] == 2
     assert out["eta"] == ["약 30초", "", "약 2시간 30분"]
+
+
+def test_batch_resume_same_file(tmp_path):
+    """새로 고친 뒤 같은 파일(이름·크기·쪽 수)을 다시 올리면 지난 쪽을 찾아 이어 읽는다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const q = [
+  { id: "a", file: null, name: "책.pdf", size: 900, pageCount: 120, page: 1, status: "done" },
+  { id: "b", file: null, name: "책.pdf", size: 900, pageCount: 120, page: 2, status: "done" },
+  { id: "c", file: null, name: "책.pdf", size: 900, pageCount: 120, page: 3, status: "failed" },
+  { id: "d", file: null, name: "책.pdf", size: 901, pageCount: 120, page: 1, status: "done" },
+  { id: "e", file: {}, name: "책.pdf", size: 900, pageCount: 120, page: 4, status: "done" },
+  { id: "f", file: null, name: "쪽.jpg", size: 50, pageCount: null, page: null, status: "done" },
+];
+const prior = B.findPrior(q, { name: "책.pdf", size: 900, pageCount: 120 });
+const img = B.findPrior(q, { name: "쪽.jpg", size: 50, pageCount: 1 });
+const other = B.findPrior(q, { name: "책.pdf", size: 900, pageCount: 121 });
+const plan = B.resumePlan(prior, [1, 2, 3, 4, 5]);
+const imgPlan = B.resumePlan(img, [null]);
+console.log(JSON.stringify({
+  prior: prior.map((x) => x.id), img: img.map((x) => x.id), other: other.length,
+  sum: B.priorSummary(prior), add: plan.add, imgAdd: imgPlan.add,
+}));
+""",
+    )
+    # 크기가 다르거나(d) 원본 파일이 이미 손에 있는(e) 쪽은 「지난 쪽」이 아니다
+    assert out["prior"] == ["a", "b", "c"]
+    assert out["img"] == ["f"] and out["other"] == 0
+    assert out["sum"] == {"done": 2, "upTo": 2, "failed": 1}
+    assert out["add"] == [4, 5] and out["imgAdd"] == []
+
+
+def test_batch_paste_images_and_text_targets(tmp_path):
+    """붙여넣기: 이미지 항목만 쪽이 되고 이름은 붙여넣기-N.
+    글 칸에 커서가 있으면 가로채지 않는다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const item = (kind, type, ok = true) => ({ kind, type, getAsFile: () => (ok ? { type } : null) });
+const r = B.pastedImages([item("string", "text/plain"), item("file", "image/png"),
+  item("file", "application/pdf"), item("file", "image/jpeg"),
+  item("file", "image/png", false)], 3);
+const t = (o) => B.isTextTarget(o);
+console.log(JSON.stringify({
+  names: r.files.map((f) => f.name), next: r.next,
+  targets: [t({ tagName: "TEXTAREA" }), t({ tagName: "INPUT", type: "text" }),
+            t({ tagName: "INPUT", type: "password" }),
+            t({ tagName: "DIV", isContentEditable: true }),
+            t({ tagName: "INPUT", type: "checkbox" }),
+            t({ tagName: "BUTTON" }), t({ tagName: "BODY" }), t(null)],
+}));
+""",
+    )
+    assert out["names"] == ["붙여넣기-3.png", "붙여넣기-4.jpg"] and out["next"] == 5
+    assert out["targets"] == [True, True, True, True, False, False, False, False]
+
+
+def test_batch_bulk_note(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+console.log(JSON.stringify([B.bulkNote(100, 3000), B.bulkNote(123, 3000), B.bulkNote(250, 0)]));
+""",
+    )
+    assert out[0] == ""
+    assert out[1].startswith("예상 약 6분(") and out[1].endswith("로컬 앱(GPU)이 빠릅니다.")
+    assert out[2].startswith("처음 3쪽을 읽으면") and "로컬 앱(GPU)" in out[2]
