@@ -99,8 +99,9 @@ def main():
             port=args.port,
             reload=False,
             # 전달 머리로 소켓 상대를 고쳐 쓰지 않는다(llm/credentials.py의 로컬 판정).
-            # uvicorn 0.40.0 소스(config.py): 기본 proxy_headers=True, forwarded_allow_ips는
-            # FORWARDED_ALLOW_IPS 환경변수 없으면 "127.0.0.1" — 그러면 같은 PC의 터널
+            # uvicorn 소스(config.py, 0.40.0과 0.55.0 둘 다 확인): 기본 proxy_headers=True,
+            # forwarded_allow_ips는 FORWARDED_ALLOW_IPS 환경변수 없으면 "127.0.0.1"
+            # (0.53.0부터 "127.0.0.1,::1" — IPv6 루프백도 믿는다) — 그러면 같은 PC의 터널
             # (cloudflared 등, 127.0.0.1로 붙는다)이 단 X-Forwarded-For 값으로 request.client가
             # 바뀐다. 끄면 request.client는 언제나 실제 소켓 상대이고, 전달 머리는 그대로 남아
             # 《원격》 판정의 근거가 된다.

@@ -29,8 +29,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.server import app
+from tests.route_list import api_routes
 
-SRC = Path(__file__).resolve().parent.parent / "src"
+SRC =Path(__file__).resolve().parent.parent / "src"
 
 # ── 나쁜 값 ─────────────────────────────────────────────────────────────
 
@@ -88,10 +89,12 @@ def _api_routes():
     from app.request_guard import ID_KEYS
 
     out = []
-    for r in app.routes:
-        path = getattr(r, "path", "")
+    # app.routes를 직접 훑지 않는다 — FastAPI 0.137+에서는 포함한 라우터가 한 칸으로 접혀
+    # /api/ 라우트가 0개로 보이고 이 시험 전체가 0건으로 초록이 된다(tests/route_list.py).
+    for r in api_routes(app):
+        path = r.path
         dep = getattr(r, "dependant", None)
-        if not path.startswith("/api/") or dep is None:
+        if dep is None:
             continue
         q = [p.name for p in dep.query_params if p.name in _ID_QUERY]
         body = []
