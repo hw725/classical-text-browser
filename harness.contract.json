@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-3b669f7b",
-    "ts": "2026-11-29T16:34:21",
+    "request": "A-eea8da11",
+    "ts": "2026-11-29T19:06:27",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -680,6 +680,7 @@
       "tests/test_openrouter_decider.py": "761c2985a0dc4cb6c03c56dce2bc954c8a9f7c1d75d719ee5c131bdee7f16c79",
       "tests/test_origin_guard.py": "a5fbe6428378ca75466bf6d0268a031a4f62590665337caef924ffeb2d574736",
       "tests/test_ort_device.py": "79a2f812034f90fd3978325dbbdb717c1015363705fbc7dcc912e9a557215437",
+      "tests/test_paddle_bgr_20261129.py": "ecb1b01a396dbd124881e6e42cd2be2324bbe822bc589cdcf11b5201f7f74a15",
       "tests/test_paddle_worker.py": "fb4860868f0a24e62df250ca87af19a6c99e6053058a3be99d63b2eeddc09b33",
       "tests/test_paddleocr_result_parsing.py": "a3719bd128f31404d5872b73c58b564176364822e542c1dc5cfdb94eb4d8c45b",
       "tests/test_page_backup.py": "ebd023290bdf74368aaf60bdc74e537f7c49c48cdcc2300bcbe7f140b0db8bdd",
