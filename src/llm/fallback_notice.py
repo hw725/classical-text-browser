@@ -41,7 +41,10 @@ def record(text: str) -> None:
     """폴백 한 건을 적는다. 요청 밖(스크립트·백그라운드)이면 아무것도 하지 않는다."""
     bucket = _trails.get()
     if bucket is not None and text:
-        bucket.append(text)
+        # 요청 키가 오류문에 섞여 왔으면 가린다 — 이 줄은 응답 머리로 브라우저에 간다
+        from . import credentials
+
+        bucket.append(credentials.scrub(text))
 
 
 def describe(trail: list[dict], winner: str) -> str:

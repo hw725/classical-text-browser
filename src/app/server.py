@@ -244,6 +244,95 @@ async def _no_store_api(request, call_next):
     return response
 
 
+# 로그 기록에서 요청 키를 가린다 — 서버 기록·pytest caplog 어디로 나가든(llm/credentials.py).
+from llm import credentials as _credentials  # noqa: E402
+
+_credentials.install_log_scrubber()
+
+# 응답 본문을 다시 쓸(가릴) 형식. 그 밖(PDF·이미지 등 바이너리)은 손대지 않는다 — 키가 들어갈
+# 자리가 아니고, 큰 파일을 메모리에 다시 담으면 안 된다.
+_SCRUB_BUFFERED_TYPES = ("application/json", "text/plain", "text/html", "application/problem+json")
+
+
+async def _scrub_response(response, keys):
+    """요청 키가 응답 머리·본문에 섞였으면 가린다. 출력: 같은 응답(또는 본문을 다시 쓴 새 응답).
+
+    입력: response — call_next가 돌려준 응답, keys — 이 요청이 보낸 {프로바이더: 키}.
+    왜 응답 전체인가: 라우트 수백 곳이 `{"error": str(e)}`·`HTTPException(detail=str(e))`로 공급자
+    오류문을 그대로 싣는다. 공급자 SDK 오류에는 키가 섞여 나올 수 있다(주소에 `?key=`를 다는
+    API가 있다). 한 곳씩 고치면 새 라우트에서 또 빠진다 — 키를 보낸 요청의 응답만 여기서 한 번 본다.
+    키 목록을 인자로 받는 까닭: 스트리밍 본문은 요청 컨텍스트를 되돌린 뒤에 흘러 나간다.
+    """
+    from starlette.responses import Response
+
+    raw_headers = [(k, _credentials.scrub_bytes(v, keys)) for k, v in response.raw_headers]
+    ctype = (response.headers.get("content-type") or "").lower()
+    if ctype.startswith("text/event-stream"):
+        # 스트리밍(SSE)은 사건 하나가 조각 하나다 — 조각마다 가린다(길이 머리가 없다)
+        inner = response.body_iterator
+
+        async def _gen():
+            async for chunk in inner:
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8")
+                yield _credentials.scrub_bytes(chunk, keys)
+
+        response.body_iterator = _gen()
+        response.raw_headers = raw_headers
+        return response
+    if not ctype.startswith(_SCRUB_BUFFERED_TYPES):
+        response.raw_headers = raw_headers
+        return response
+    body = b""
+    async for chunk in response.body_iterator:
+        body += chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
+    body = _credentials.scrub_bytes(body, keys)
+    new = Response(content=body, status_code=response.status_code)
+    new.raw_headers = [(k, v) for k, v in raw_headers if k.lower() != b"content-length"] + [
+        (b"content-length", str(len(body)).encode("ascii"))
+    ]
+    new.background = response.background
+    return new
+
+
+async def _request_credentials(request, call_next):
+    """요청마다 LLM 키 상태를 깐다 — 이 PC 요청인가, 브라우저가 키를 보냈는가 (llm/credentials.py).
+
+    - 로컬 판정: 소켓 상대·Host 머리·전달 머리 셋 다 루프백이어야 로컬. 원격이면 서버의 키·
+      구독 로그인을 쓰지 않는다(`LlmConfig.get_api_key`·구독형 공급자가 이 상태를 본다).
+    - 머리 `X-CTB-LLM-Credentials`(base64url JSON)만 받는다. 기형이면 400(키 값은 사유에 없다).
+    - 원격이면 서버의 키·설정을 보이거나 바꾸는 설정 라우트를 403으로 막는다(라우트 수는 그대로).
+    - 키를 보낸 요청이면 응답 머리·본문에서 그 키를 가린다(_scrub_response).
+
+    왜 가장 바깥 미들웨어인가: 400·403은 다른 미들웨어·라우트에 닿기 전에 끝나야 하고, 안쪽
+    미들웨어가 단 머리(폴백 알림)까지 가리려면 그보다 바깥이어야 한다. 안쪽 태스크는 컨텍스트를
+    복사해 받으므로 여기서 깐 상태가 라우트·백그라운드 작업에 그대로 보인다.
+    """
+    from fastapi.responses import JSONResponse
+
+    client_host = request.client.host if request.client else None
+    remote = not _credentials.is_local_request(
+        client_host, request.headers.get("host"), request.headers.keys()
+    )
+    try:
+        keys = _credentials.parse_header(request.headers.get(_credentials.HEADER))
+    except _credentials.CredentialHeaderError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    if remote and _credentials.remote_forbidden(request.url.path):
+        return JSONResponse({"error": _credentials.REMOTE_FORBIDDEN_MESSAGE}, status_code=403)
+    token = _credentials.begin(keys, remote)
+    try:
+        response = await call_next(request)
+    finally:
+        _credentials.end(token)
+    if keys:
+        response = await _scrub_response(response, keys)
+    return response
+
+
+app.middleware("http")(_request_credentials)
+
+
 # CTB_LIBRARY 환경변수가 있으면 그 서고로 시작한다(스크립트·컨테이너에서 서고를 넘길 때). 없으면
 # serve --library 또는 브라우저에서 고른다.
 _env_library = os.environ.get("CTB_LIBRARY")

@@ -88,7 +88,13 @@ def resolve_cloudflare(names: Sequence[str], library_root=None) -> Optional[str]
     """Cloudflare 값 하나를 찾는다. 순서: 환경변수 → 서고·프로젝트 .env → Windows 사용자 환경변수.
 
     Jev의 공용 키 파일은 보지 않는다(Jev 전용 개인 파일이다).
+    원격 요청(llm/credentials.py)이면 아무것도 읽지 않고 None — Cloudflare 값은 서버 주인의 것이고,
+    브라우저가 보내는 판정 키는 OpenRouter 하나다(D-142).
     """
+    from llm import credentials
+
+    if credentials.is_remote():
+        return None
     v = resolve_key(names=names, library_root=library_root, fallback_file=False)
     if v:
         return v

@@ -188,19 +188,22 @@ class GenericLlmFetcher(BaseFetcher):
             파서 모듈 import 시점에는 서고 경로가 없으므로,
             실제 호출 시점에 초기화한다.
         """
+        # 앱 안이면 **매번** 앱의 라우터를 묻는다. 예전에는 처음 받은 라우터를 이 모듈 싱글턴이
+        # 붙잡아, 서고를 바꾸거나 설정에서 키를 저장해 앱이 라우터를 새로 만든 뒤에도 옛 라우터
+        # (옛 서고 .env)로 불렀다. 요청 키(llm/credentials.py)는 공급자가 부를 때 컨텍스트에서
+        # 읽으므로 라우터를 붙잡는 것 자체가 키를 섞지는 않지만, 옛 설정을 쓰는 것은 같은 결함이다.
+        try:
+            from app._state import _get_llm_router
+
+            return _get_llm_router()
+        except Exception:
+            pass
         if self._router is None:
-            # server.py가 이미 _library_path 기반으로 라우터를 만들었을 수 있으므로,
-            # 가능하면 server의 라우터를 재사용한다.
-            try:
-                from app.server import _get_llm_router
+            # 앱 밖에서 쓸 때(CLI, 일부 시험) — 그때만 자기 라우터를 하나 만들어 둔다
+            from llm.config import LlmConfig
+            from llm.router import LlmRouter
 
-                self._router = _get_llm_router()
-            except Exception:
-                # server.py 외부에서 사용할 때 (CLI, 테스트 등)
-                from llm.config import LlmConfig
-                from llm.router import LlmRouter
-
-                self._router = LlmRouter(LlmConfig())
+            self._router = LlmRouter(LlmConfig())
         return self._router
 
     async def fetch_by_url(self, url: str) -> dict[str, Any]:

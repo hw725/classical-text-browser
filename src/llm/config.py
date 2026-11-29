@@ -87,7 +87,21 @@ class LlmConfig:
         return result
 
     def get_api_key(self, provider: str) -> Optional[str]:
-        """API 키 조회. 환경변수 → .env → None."""
+        """API 키 조회. 요청 키 → (이 PC 요청일 때만) 환경변수 → .env → None.
+
+        요청 키(llm/credentials.py): 브라우저가 요청 머리로 보낸 키. 있으면 서버 키를 이긴다.
+        원격 요청(다른 기기·터널)이면 환경변수·.env를 **읽지도 않는다** — 서버 주인의 키가
+        남의 요청에 쓰이지 않게. 요청 밖(CLI·시험·스크립트)은 컨텍스트가 없어 예전과 같다.
+        """
+        from . import credentials
+
+        scope = credentials.current()
+        if scope is not None:
+            key = scope.keys.get(provider)
+            if key:
+                return key
+            if scope.remote:
+                return None
         env_name = self.API_KEY_ENV.get(provider)
         if not env_name:
             return None

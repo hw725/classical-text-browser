@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from .credentials import scrub as _scrub
+
 # OTel GenAI Semantic Conventions (안정화 진행 중) 스키마 URL.
 # Phase 1에서는 키 명명만 정렬하고, Phase 2에서 opentelemetry-sdk를 통해
 # 동일한 키를 실제 span/log attribute로 승격할 예정이다.
@@ -136,7 +138,8 @@ class UsageTracker:
                     "model": r.model if isinstance(r, LlmResponse) else None,
                     "text_length": len(r.text) if isinstance(r, LlmResponse) else 0,
                     "elapsed_sec": (r.elapsed_sec if isinstance(r, LlmResponse) else None),
-                    "error": str(r) if isinstance(r, Exception) else None,
+                    # 요청 키가 오류문에 섞여 오면 가린다 — 이 기록은 파일로 오래 남는다
+                    "error": _scrub(str(r)) if isinstance(r, Exception) else None,
                 }
                 for r in results
             ],

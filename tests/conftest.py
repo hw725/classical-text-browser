@@ -209,6 +209,32 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     os.environ["CTB_CONFIG_DIR"] = str(config_dir)
 
     _isolate_git_config(config_dir.parent if factory is not None else config_dir)
+    _testclient_as_this_pc()
+
+
+def _testclient_as_this_pc() -> None:
+    """TestClient의 기본 접속을 《이 PC(루프백)》로 바꾼다 — 인자로 준 값은 그대로 둔다.
+
+    왜: 서버는 이 PC에서 온 요청에만 서버의 LLM 키·구독 로그인·설정 라우트를 연다
+    (llm/credentials.py — 소켓 상대·Host 머리가 루프백이어야 한다). starlette TestClient의 기본은
+    소켓 상대 `testclient`·Host `testserver`라 아무 설정 없이 쓰면 모든 시험이 《다른 기기》가 된다.
+    기존 시험은 모두 이 PC에서 쓰는 앱을 흉내 낸 것이므로 기본을 루프백으로 맞춘다. 원격을 재는
+    시험(test_request_credentials.py)은 client·base_url을 직접 준다.
+    """
+    from starlette.testclient import TestClient
+
+    if getattr(TestClient.__init__, "_ctb_loopback", False):
+        return
+    orig = TestClient.__init__
+
+    def _init(self, app, *args, **kwargs):
+        if not args:
+            kwargs.setdefault("base_url", "http://127.0.0.1")
+        kwargs.setdefault("client", ("127.0.0.1", 50000))
+        orig(self, app, *args, **kwargs)
+
+    _init._ctb_loopback = True
+    TestClient.__init__ = _init
 
 
 def _isolate_git_config(base: Path) -> None:

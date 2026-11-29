@@ -184,15 +184,100 @@ function _watchResponseNotices(res) {
 }
 
 /**
+ * 브라우저에 넣어 둔 LLM 키를 요청 머리 값으로 만든다 (llm/credentials.py와 같은 형식).
+ * 입력: 없음(localStorage `ctb.llmKeys` = JSON `{프로바이더 id: 키}`). 출력: base64url 문자열 또는 null.
+ *
+ * 왜 브라우저에 두는가: 다른 기기에서 이 앱을 열면 서버는 서버 주인의 키를 쓰지 않는다. 그 기기의
+ * 사람이 자기 키를 쓰려면 요청마다 보내야 하고, 서버는 그 키를 저장하지 않는다.
+ * 키를 넣는 화면은 다음 단계다 — 지금은 넣어 둔 것이 있으면 전달만 한다.
+ * 모르는 프로바이더 id도 그대로 보낸다(서버가 모양만 본다). 빈 값은 뺀다.
+ */
+function _llmCredentialHeader() {
+  let raw = null;
+  try {
+    raw = window.localStorage ? window.localStorage.getItem("ctb.llmKeys") : null;
+  } catch (_) {
+    return null; /* 사생활 보호 모드 등에서 저장소 접근이 막히면 보내지 않는다 */
+  }
+  if (!raw) return null;
+  let obj;
+  try {
+    obj = JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const clean = {};
+  for (const [id, key] of Object.entries(obj)) {
+    if (typeof key === "string" && key.trim()) clean[id] = key.trim();
+  }
+  if (Object.keys(clean).length === 0) return null;
+  // UTF-8 바이트 → base64 → base64url(+/ → -_, 끝의 = 없앰). 키는 ASCII지만 형식을 서버와 맞춘다.
+  const bytes = new TextEncoder().encode(JSON.stringify(clean));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/**
+ * 이 요청이 **같은 출처의 `/api/`** 로 가는가. 입력: fetch의 첫 인자(문자열·URL·Request). 출력: 참/거짓.
+ * 왜: 키는 이 앱 서버에만 보낸다. 다른 출처(외부 사이트·다른 포트)나 정적 파일 경로로는 절대 붙이지 않는다.
+ * 주소는 브라우저 규칙(URL)으로 풀어 본다 — `//다른곳/api/`·`/api/../static/` 같은 꼴을 글자로 비교하면 틀린다.
+ */
+function _isSameOriginApi(input) {
+  let href = null;
+  if (typeof input === "string") href = input;
+  else if (input && typeof input.url === "string") href = input.url; /* Request */
+  else if (input && typeof input.href === "string") href = input.href; /* URL */
+  if (href === null) return false;
+  let u;
+  try {
+    u = new URL(href, window.location.href);
+  } catch (_) {
+    return false;
+  }
+  return u.origin === window.location.origin && u.pathname.startsWith("/api/");
+}
+
+/**
+ * fetch 인자에 LLM 키 머리를 붙인다 — 같은 출처 `/api/` 이고 넣어 둔 키가 있을 때만.
+ * 입력: fetch에 넘긴 인자 배열. 출력: 그대로이거나 머리를 더한 새 인자 배열.
+ * 호출부가 같은 머리를 이미 붙였으면 그것을 둔다(설정 화면의 《연결 확인》이 특정 키로 물을 수 있게).
+ */
+function _withLlmCredentials(args) {
+  const input = args[0];
+  const init = args[1];
+  if (!_isSameOriginApi(input)) return args;
+  const value = _llmCredentialHeader();
+  if (!value) return args;
+  const NAME = "X-CTB-LLM-Credentials";
+  if (typeof Request !== "undefined" && input instanceof Request) {
+    const req = new Request(input, init);
+    if (!req.headers.has(NAME)) req.headers.set(NAME, value);
+    return [req];
+  }
+  const headers = new Headers((init && init.headers) || undefined);
+  if (!headers.has(NAME)) headers.set(NAME, value);
+  return [input, Object.assign({}, init || {}, { headers })];
+}
+
+/**
  * 모든 fetch 응답에서 알림 머리를 본다. 머리가 없는 응답은 그대로 지나간다.
  * 왜 한 곳인가: LLM을 부르는·저장하는 화면이 여럿이라 화면마다 붙이면 새 화면에서 또 빠진다(서버의 미들웨어와 같은 이유).
+ * 같은 자리에서 나가는 요청에 LLM 키 머리를 붙인다(_withLlmCredentials) — 같은 이유다.
  */
 (function () {
   if (typeof window === "undefined" || typeof window.fetch !== "function" || window.__ctbFallbackWatch) return;
   window.__ctbFallbackWatch = true;
   const origFetch = window.fetch.bind(window);
   window.fetch = async function (...args) {
-    const res = await origFetch(...args);
+    let sendArgs = args;
+    try {
+      sendArgs = _withLlmCredentials(args);
+    } catch (_) {
+      sendArgs = args; /* 머리를 못 붙여도 요청은 그대로 보낸다 */
+    }
+    const res = await origFetch(...sendArgs);
     try {
       _watchResponseNotices(res);
     } catch (_) {

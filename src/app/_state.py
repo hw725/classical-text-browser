@@ -435,8 +435,19 @@ def _make_llm_cache_key(
     force_provider=None,
     force_model=None,
 ) -> str:
+    """결과 캐시 열쇠. 《키 출처》(서버 키 / 요청 키 지문 / 원격)를 함께 넣는다.
+
+    왜: 같은 글을 다른 키로 물은 답이 10분 동안 서로에게 돌아가면 안 된다 — 원격 요청이 서버 키로
+    얻은 답을 공짜로 받거나, 남의 키로 얻은 답을 받는다. 키 값은 넣지 않는다(지문 해시 일부,
+    llm/credentials.cache_tag).
+    """
+    from llm import credentials
+
     text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return f"{purpose}|{force_provider or 'auto'}|{force_model or 'auto'}|{len(text)}|{text_hash}"
+    return (
+        f"{credentials.cache_tag()}|{purpose}|{force_provider or 'auto'}|"
+        f"{force_model or 'auto'}|{len(text)}|{text_hash}"
+    )
 
 
 def _prune_llm_result_cache(now: float):

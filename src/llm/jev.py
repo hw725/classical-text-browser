@@ -140,6 +140,21 @@ def resolve_key(
     # 본 뒤 다음 이름으로 간다. 출처를 먼저 돌면 .env의 OPENROUTER_API_KEY가 키 파일의
     # TYPESAFE_API_KEY를 이겨 직결 주소로 남의 키가 나간다(2026-09-21 401 사고의 재현 —
     # 2026-10-02 검토 지적).
+    #
+    # 요청 키(llm/credentials.py)가 먼저다. 판정 모델은 OpenRouter 하나로 부르므로(D-142) 브라우저가
+    # 보내는 키는 `openrouter` 하나만 본다 — 이름 목록에 OPENROUTER_API_KEY가 있을 때만.
+    # 원격 요청이면 그 밖의 출처(환경변수·.env·개인 키 파일 ~/.claude/data/triage/.env)를
+    # **읽지도 않는다**. 개인 키 파일은 이 PC 주인의 다른 도구(llm_pipeline) 키다.
+    from llm import credentials
+
+    scope = credentials.current()
+    if scope is not None:
+        if "OPENROUTER_API_KEY" in names:
+            v = scope.keys.get("openrouter")
+            if v:
+                return v
+        if scope.remote:
+            return None
     file_found = _read_key_file(env_file, fallback_file)
     for name in names:
         v = os.environ.get(name)
