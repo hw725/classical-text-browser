@@ -262,7 +262,7 @@ def describe_llm_target(
     if force_provider:
         p = router._get_provider(force_provider)
         if p is None:
-            names = ", ".join(x.provider_id for x in router.providers)
+            names = ", ".join(x.provider_id for x in router.all_providers())
             raise ValueError(f"프로바이더 '{force_provider}'가 없습니다. 있는 것: {names}")
         if not p.supports_image:
             raise ValueError(f"'{force_provider}'는 이미지를 읽지 못합니다.")

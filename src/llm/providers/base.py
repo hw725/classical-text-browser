@@ -149,10 +149,20 @@ class BaseLlmProvider(ABC):
     def __init__(self, config):
         self.config = config
 
+    def group(self) -> str:
+        """화면 묶음 — vendor(회사 API 키)·relay(여러 회사 중계)·local(이 PC)·signin(구독 로그인).
+
+        기본은 setup_kind로 가린다: cli_signin → signin, local → local, 그 밖 → vendor.
+        중계·호환 주소(openai_compat_provider.py)는 재정의한다.
+        """
+        return {"cli_signin": "signin", "local": "local"}.get(self.setup_kind, "vendor")
+
     def _deny_remote(self) -> None:
-        """원격 요청(다른 기기·터널)이면 구독형 공급자는 여기서 멈춘다 — 한국어 사유로.
+        """원격 요청(다른 기기·터널)이면 이 PC의 것으로 도는 공급자는 여기서 멈춘다 — 한국어 사유로.
 
         구독형(Ollama·ChatGPT OAuth 프록시·Claude Code)은 이 PC 주인의 로그인과 한도로 돈다.
+        LM Studio·서버에 적어 둔 호환 주소도 이 PC의 자원이다
+        (credentials.SERVER_RESOURCE_PROVIDERS).
         API 키 공급자는 키가 요청에서 오므로 이 검사가 필요 없다(config.get_api_key가 가른다).
         구독형 공급자는 호출 입구(call·call_stream·call_with_image·list_models 등)에서 부른다.
         """

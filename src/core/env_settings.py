@@ -43,11 +43,35 @@ MANAGED_KEYS: dict[str, str] = {
     "ollama_text_model": "OLLAMA_TEXT_MODEL",
     "openai_oauth_model": "OPENAI_OAUTH_MODEL",
     "openai_oauth_effort": "OPENAI_OAUTH_EFFORT",
+    # OpenAI 호환 공급자(llm/providers/openai_compat_provider.py). OpenRouter 키는 위 `openrouter`
+    # (판정 모델과 같은 키)를 그대로 쓴다.
+    "openrouter_model": "OPENROUTER_MODEL",
+    "lmstudio_url": "LMSTUDIO_URL",
+    "lmstudio_model": "LMSTUDIO_MODEL",
+    "openai_compat": "OPENAI_COMPAT_API_KEY",  # 요청 키 id와 같은 이름(llm/credentials.py)
+    "openai_compat_url": "OPENAI_COMPAT_URL",
+    "openai_compat_model": "OPENAI_COMPAT_MODEL",
+    # 「자동」 순서 — 쉼표로 나눈 프로바이더 id. 비우면 앱에 든 순서(llm/router.py)
+    "llm_auto_order": "LLM_AUTO_ORDER",
 }
 
-# 값을 가리지 않고 돌려주는 키 — 모델 이름·추론 강도는 비밀이 아니고, 사람이 무엇을 골랐는지
-# 보여야 고를 수 있다. API 키는 여기에 넣지 않는다.
-PLAIN_KEYS = frozenset({"ollama_text_model", "openai_oauth_model", "openai_oauth_effort"})
+# 값을 가리지 않고 돌려주는 키 — 모델 이름·추론 강도·주소·순서는 비밀이 아니고, 사람이 무엇을
+# 골랐는지 보여야 고를 수 있다. API 키는 여기에 넣지 않는다. 주소는 userinfo·쿼리를 저장할 때
+# 거부하므로(validate_base_url) 키가 주소에 묻어 나갈 길이 없다.
+PLAIN_KEYS = frozenset({
+    "ollama_text_model", "openai_oauth_model", "openai_oauth_effort",
+    "openrouter_model", "lmstudio_url", "lmstudio_model",
+    "openai_compat_url", "openai_compat_model", "llm_auto_order",
+})
+
+# 모델 이름 칸과 주소 칸 — write_values가 모양을 본다
+_MODEL_FIELDS = (
+    "ollama_text_model", "openai_oauth_model",
+    "openrouter_model", "lmstudio_model", "openai_compat_model",
+)
+_URL_FIELDS = ("lmstudio_url", "openai_compat_url")
+# 프로바이더 id 모양 — llm/credentials.py의 _PROVIDER_ID와 같다
+_PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 # 추론 강도로 받는 값 — llm.providers.openai_oauth_provider.OpenAiOAuthProvider.EFFORTS와 같다.
 # 다른 글이 들어가면 프로바이더가 무시하고 medium으로 돌므로, 저장할 때 막아 화면과 실제를 맞춘다.
@@ -56,6 +80,52 @@ _EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 
 _LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+
+
+def validate_base_url(value: str) -> str | None:
+    """OpenAI 호환 주소가 받을 만한가. 출력: 거부 사유(한국어) 또는 None(통과).
+
+    받는 것: http·https, 호스트가 있는 주소. 거부: 그 밖의 scheme, userinfo(`user:pw@`),
+    쿼리(`?key=…`)·조각(`#…`), 공백.
+    왜 userinfo·쿼리를 거부하는가: 주소는 비밀이 아니라 화면에 그대로 보이고(PLAIN_KEYS) 로그에도
+    남는다. 키를 주소에 넣어 두면 그 길로 샌다 — 키는 키 칸(OPENAI_COMPAT_API_KEY)에 넣는다.
+    """
+    from urllib.parse import urlsplit
+
+    v = (value or "").strip()
+    if not v or any(ch.isspace() for ch in v):
+        return "주소에 공백이 있거나 비어 있습니다."
+    try:
+        parts = urlsplit(v)
+        _ = parts.port  # 포트가 숫자가 아니면 여기서 ValueError
+    except ValueError:
+        return f"주소 모양이 아닙니다: {v[:80]}"
+    if parts.scheme not in ("http", "https"):
+        return f"주소는 http:// 또는 https://로 시작해야 합니다: {v[:80]}"
+    if not parts.hostname:
+        return f"주소에 호스트가 없습니다: {v[:80]}"
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return "주소에 사용자 이름·비밀번호(user:pw@)를 넣지 마세요 — 키는 키 칸에 넣습니다."
+    if parts.query or parts.fragment or "?" in v or "#" in v:
+        return "주소에 ?쿼리·#조각을 넣지 마세요 — 키는 키 칸에 넣습니다."
+    return None
+
+
+def normalize_auto_order(value: str) -> str:
+    """「자동」 순서 값(쉼표로 나눈 프로바이더 id)을 다듬는다. 모양이 틀리면 ValueError.
+
+    공백은 떼고 빈 칸(`a,,b`)은 버린다. 아는 id인지는 여기서 보지 않는다 — 앱 판마다 공급자가
+    늘고 줄기 때문이다. 모르는 id는 라우터가 무시하고 경고를 한 번 남긴다(llm/router.py).
+    """
+    ids = [s.strip() for s in (value or "").split(",")]
+    ids = [s for s in ids if s]
+    bad = [s for s in ids if not _PROVIDER_ID_RE.fullmatch(s)]
+    if bad:
+        raise ValueError(
+            "LLM_AUTO_ORDER는 쉼표로 나눈 프로바이더 이름(영문 소문자·숫자·밑줄)이어야 합니다 — "
+            f"받지 않은 값: {', '.join(b[:40] for b in bad)}"
+        )
+    return ",".join(dict.fromkeys(ids))  # 같은 이름은 한 번만
 
 
 def env_path(library_root: str | Path) -> Path:
@@ -170,10 +240,18 @@ def write_values(library_root: str | Path, updates: dict[str, str | None]) -> di
         raise ValueError(
             f"추론 강도는 {', '.join(_EFFORTS)} 중 하나여야 합니다(받은 값: {effort})."
         )
-    for k in ("ollama_text_model", "openai_oauth_model"):
+    for k in _MODEL_FIELDS:
         v = wanted.get(MANAGED_KEYS[k])
         if v and not _MODEL_RE.match(v):
             raise ValueError(f"{MANAGED_KEYS[k]} 값이 모델 이름 모양이 아닙니다: {v[:60]}")
+    for k in _URL_FIELDS:
+        v = wanted.get(MANAGED_KEYS[k])
+        why = validate_base_url(v) if v else None
+        if why:
+            raise ValueError(f"{MANAGED_KEYS[k]}: {why}")
+    order_name = MANAGED_KEYS["llm_auto_order"]
+    if wanted.get(order_name):
+        wanted[order_name] = normalize_auto_order(wanted[order_name])
     if not wanted:
         return read_status(library_root)
 

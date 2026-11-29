@@ -32,6 +32,10 @@ class LlmConfig:
         "anthropic": "ANTHROPIC_API_KEY",
         "openai": "OPENAI_API_KEY",
         "gemini": "GOOGLE_API_KEY",
+        # OpenAI 호환 공급자(llm/providers/openai_compat_provider.py). OpenRouter 키는 판정 모델
+        # 경로(openrouter_decider·jev)와 같은 키다 — 그쪽은 자기 출처 규칙으로 따로 읽는다.
+        "openrouter": "OPENROUTER_API_KEY",
+        "openai_compat": "OPENAI_COMPAT_API_KEY",
     }
 
     def __init__(self, library_root: Optional[Path] = None):

@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-5cc748be",
-    "ts": "2026-11-29T10:31:50",
+    "request": "A-a17a6d85",
+    "ts": "2026-11-29T11:07:43",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "23968f8d821b9f5cf5f7c10d14383da8684b60deaf69f22d18cce08412bdb4d0",
@@ -672,6 +672,7 @@
       "tests/test_ocr_prompt.py": "637a40b70acb06af1559225ccf534582486275a84e2c1a88655cbab6ede225cd",
       "tests/test_ocr_registry.py": "2ab9ed5fee30a2392261f4bb0fcc3850783578e8ebe575733541b89a4b67ee1b",
       "tests/test_onboarding_api.py": "58b6c45bfdb212c69d487d603964e932542e38ed59f034025e87abf207bcfcbf",
+      "tests/test_openai_compat_provider.py": "64de6f053935bb40ee1165aaf1d91124df62df301579ba4a73c9db1a72fceb53",
       "tests/test_openrouter_decider.py": "761c2985a0dc4cb6c03c56dce2bc954c8a9f7c1d75d719ee5c131bdee7f16c79",
       "tests/test_ort_device.py": "79a2f812034f90fd3978325dbbdb717c1015363705fbc7dcc912e9a557215437",
       "tests/test_paddle_worker.py": "fb4860868f0a24e62df250ca87af19a6c99e6053058a3be99d63b2eeddc09b33",

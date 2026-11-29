@@ -116,6 +116,15 @@ class OpenAiProvider(BaseLlmProvider):
         """400이 추론 인자를 거부한 것인가 — 그때만 인자를 빼고 한 번 더 부른다."""
         return "reasoning" in str(exc).lower()
 
+    def _json_mode_rejected(self, exc: Exception) -> bool:
+        """400이 `response_format: json_object`를 거부한 것으로 보고 빼고 한 번 더 부를 것인가.
+
+        OpenAI 본가는 False — 예전 그대로 400을 올린다(본가는 json_object를 받으므로 400이면 다른
+        원인이다). OpenAI 호환 공급자(LM Studio·일부 중계 모델)는 이 인자를 모르는 곳이 있어
+        재정의한다(openai_compat_provider.py).
+        """
+        return False
+
     async def list_models(self) -> list[dict]:
         """드롭다운용 모델 목록 — API에서 받고, 못 받으면 MODELS. 10분 동안 기억한다.
 
@@ -222,6 +231,10 @@ class OpenAiProvider(BaseLlmProvider):
                 # 이 모델·프록시가 추론 강도를 모른다 — 빼고 한 번 더(답은 모델 기본 강도)
                 del create_kwargs["reasoning_effort"]
                 response = await client.chat.completions.create(**create_kwargs)
+            elif "response_format" in create_kwargs and self._json_mode_rejected(e):
+                # JSON 형식 강제를 모르는 서버 — 빼고 한 번만 더(프롬프트가 JSON을 요구한다)
+                del create_kwargs["response_format"]
+                response = await client.chat.completions.create(**create_kwargs)
             else:
                 raise
         elapsed = time.monotonic() - t0
@@ -315,6 +328,9 @@ class OpenAiProvider(BaseLlmProvider):
             elif "reasoning_effort" in create_kwargs and self._reasoning_rejected(e):
                 del create_kwargs["reasoning_effort"]
                 stream = await client.chat.completions.create(**create_kwargs)
+            elif "response_format" in create_kwargs and self._json_mode_rejected(e):
+                del create_kwargs["response_format"]
+                stream = await client.chat.completions.create(**create_kwargs)
             else:
                 raise
 
@@ -381,8 +397,13 @@ class OpenAiProvider(BaseLlmProvider):
         """
         import openai
 
+        # 기본 모델은 default_model()로 — 클래스 상수(DEFAULT_MODEL)를 직접 읽으면 .env로 고른
+        # 모델·서브클래스의 기본이 이미지 호출에서만 무시된다(텍스트·스트리밍 경로와 같게 맞춤).
+        # 확인(_check_default_model)은 클라이언트를 만들기 전에 — 못 쓰면 아무 데도 접속하지 않는다.
+        selected_model = model or self.default_model()
+        if not model:
+            await self._check_default_model(selected_model)
         client = self._create_client()
-        selected_model = model or self.DEFAULT_MODEL
 
         b64_data = base64.b64encode(image).decode("ascii")
         data_uri = f"data:{image_mime};base64,{b64_data}"
@@ -417,6 +438,9 @@ class OpenAiProvider(BaseLlmProvider):
         except openai.BadRequestError as e:
             if "max_completion_tokens" in str(e):
                 create_kwargs["max_tokens"] = create_kwargs.pop("max_completion_tokens")
+                response = await client.chat.completions.create(**create_kwargs)
+            elif "response_format" in create_kwargs and self._json_mode_rejected(e):
+                del create_kwargs["response_format"]
                 response = await client.chat.completions.create(**create_kwargs)
             else:
                 raise

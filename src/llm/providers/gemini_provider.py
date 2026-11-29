@@ -7,6 +7,8 @@ Google Gemini API 호출 (google-genai SDK).
 """
 
 import inspect
+import logging
+import re
 import time
 from typing import Optional
 
@@ -97,16 +99,79 @@ class GeminiProvider(BaseLlmProvider):
         """GOOGLE_API_KEY가 설정되어 있는지 확인."""
         return bool(self.config.get_api_key("gemini"))
 
+    # API 목록에서 뺄 것 — 글을 만들지 않는 모델(임베딩·이미지·음성·실시간·영상 생성 등).
+    # 남기는 조건은 supported_actions에 generateContent가 있는 것이고, 이 정규식은 그 가운데
+    # 대화·이미지 읽기에 못 쓰는 특수 판을 한 번 더 거른다.
+    _MODEL_DROP = re.compile(r"embedding|imagen|image-generation|-image|tts|audio|live|veo|aqa")
+    _models_cache: Optional[tuple[float, list[dict]]] = None
+    _MODELS_TTL = 600.0
+    _LIST_TIMEOUT_SEC = 5.0  # 설정 화면이 기다린다 — 못 받으면 손 목록으로
+    _LIST_MAX = 500  # 쪽을 끝없이 넘기지 않게
+
     async def list_models(self) -> list[dict]:
-        """주요 모델 목록 반환. GUI 드롭다운용."""
-        return [
+        """드롭다운용 모델 목록 — API(`client.aio.models.list()`)에서 받고, 못 받으면 MODELS.
+
+        google-genai(3.6.1에서 확인, `google/genai/models.py` AsyncModels.list)는
+        `AsyncPager[types.Model]`을 돌려준다. Model의 `name`은 `models/gemini-2.5-flash` 꼴,
+        `supported_actions`는 `["generateContent", "countTokens", …]` 꼴의 문자열 목록이다.
+        비전 여부는 API가 주지 않는다 — 손 목록에 있으면 그 값, 없으면 gemini-*는 True(이 계열은
+        이미지 입력을 받는다), 그 밖은 None(모름). 10분 동안 기억한다(요청 키로 받은 목록은 따로).
+        """
+        import asyncio
+
+        from .. import credentials
+
+        now = time.time()
+        shared = not credentials.request_scoped()
+        if shared and self._models_cache and now - self._models_cache[0] < self._MODELS_TTL:
+            return self._models_cache[1]
+        fixed = [{"name": m["name"], "vision": m["vision"], "cost": m["cost"]} for m in self.MODELS]
+        api_key = self.config.get_api_key("gemini")
+        if not api_key:
+            return fixed
+        try:
+            names = await asyncio.wait_for(self._fetch_model_names(api_key), self._LIST_TIMEOUT_SEC)
+        except Exception as e:  # noqa: BLE001 — 목록을 못 받아도 손 목록으로 화면은 뜬다
+            logging.getLogger(__name__).debug(
+                "Gemini 모델 목록 조회 실패: %s", credentials.scrub(str(e))
+            )
+            return fixed
+        if not names:
+            return fixed
+        known = {m["name"]: m for m in self.MODELS}
+        result = [
             {
-                "name": m["name"],
-                "vision": m["vision"],
-                "cost": m["cost"],
+                "name": n,
+                "vision": known[n]["vision"] if n in known
+                else (True if n.startswith("gemini-") else None),
+                "cost": known.get(n, {}).get("cost", "unknown"),
             }
-            for m in self.MODELS
+            for n in sorted(names, reverse=True)
         ]
+        if shared:
+            self._models_cache = (now, result)
+        return result
+
+    async def _fetch_model_names(self, api_key: str) -> list[str]:
+        """API에서 글 생성(generateContent)을 받는 모델 이름들(`models/` 접두를 뗀 것)."""
+        from google import genai
+
+        client = genai.Client(api_key=api_key)
+        pager = await client.aio.models.list(config={"page_size": 100})
+        out: list[str] = []
+        seen = 0
+        async for m in pager:
+            seen += 1
+            if seen > self._LIST_MAX:
+                break
+            name = str(getattr(m, "name", "") or "")
+            actions = getattr(m, "supported_actions", None) or []
+            if "generateContent" not in actions:
+                continue
+            short = name.split("/", 1)[1] if name.startswith("models/") else name
+            if short and not self._MODEL_DROP.search(short):
+                out.append(short)
+        return list(dict.fromkeys(out))
 
     def _estimate_cost(
         self, model: str, tokens_in: Optional[int], tokens_out: Optional[int]

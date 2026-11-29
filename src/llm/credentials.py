@@ -43,6 +43,13 @@ HEADER = "X-CTB-LLM-Credentials"
 
 # 구독 로그인·이 PC의 실행 파일로 도는 공급자. 원격 요청에는 절대 쓰지 않는다.
 SUBSCRIPTION_PROVIDERS = frozenset({"openai_oauth", "ollama", "claude_cli"})
+# 이 PC(서버)의 자원으로 도는 OpenAI 호환 공급자 — 원격 요청에는 쓰지 않는다.
+#   lmstudio      : 이 PC에서 도는 LM Studio(로컬 모델·이 PC의 GPU).
+#   openai_compat : 서버 주인이 .env에 적어 둔 주소. 원격 요청이 그 주소를 쓰면 서버 주인의 내부
+#                   서버·계정을 남이 쓰고, 요청이 준 주소로 바꿔 받으면 서버가 남이 정한 곳에
+#                   접속한다(SSRF) — 둘 다 막으려고 원격이면 통째로 사용 불가다.
+SERVER_RESOURCE_PROVIDERS = frozenset({"lmstudio", "openai_compat"})
+REMOTE_BLOCKED_PROVIDERS = SUBSCRIPTION_PROVIDERS | SERVER_RESOURCE_PROVIDERS
 
 # 머리 한도 — 키 서넛이면 1KB도 안 된다. 커다란 머리로 서버를 붙잡지 못하게.
 _MAX_HEADER_CHARS = 8192
@@ -77,6 +84,10 @@ REMOTE_FORBIDDEN_MESSAGE = (
 REMOTE_SUBSCRIPTION_MESSAGE = (
     "다른 기기에서 온 요청이라 이 PC의 구독 로그인({pid})을 쓰지 않습니다. "
     "자기 API 키를 브라우저 설정에 넣거나, 서버를 띄운 PC에서 쓰세요."
+)
+REMOTE_SERVER_RESOURCE_MESSAGE = (
+    "다른 기기에서 온 요청이라 이 PC의 자원({pid} — 이 PC의 LM Studio나 서버에 적어 둔 주소)을 "
+    "쓰지 않습니다. 자기 API 키로 쓰는 공급자(OpenRouter 등)를 고르거나, 서버를 띄운 PC에서 쓰세요."
 )
 REMOTE_NO_KEY_HINT = (
     "이 요청은 다른 기기에서 왔으므로 서버의 키와 구독 로그인을 쓰지 않습니다 — "
@@ -245,10 +256,15 @@ def request_scoped() -> bool:
 
 
 def subscription_blocked_reason(provider_id: str) -> Optional[str]:
-    """원격 요청에서 구독형 공급자를 쓰려 하면 그 사유(한국어), 아니면 None."""
-    if provider_id in SUBSCRIPTION_PROVIDERS and is_remote():
-        return REMOTE_SUBSCRIPTION_MESSAGE.format(pid=provider_id)
-    return None
+    """원격 요청에서 이 PC의 것(구독 로그인·LM Studio·저장된 주소)을 쓰려 하면 그 사유(한국어).
+
+    아니면 None. 이름은 처음 셋(구독형) 때의 것이다 — 호출자가 여럿이라 그대로 두고 범위만 넓혔다.
+    """
+    if provider_id not in REMOTE_BLOCKED_PROVIDERS or not is_remote():
+        return None
+    if provider_id in SERVER_RESOURCE_PROVIDERS:
+        return REMOTE_SERVER_RESOURCE_MESSAGE.format(pid=provider_id)
+    return REMOTE_SUBSCRIPTION_MESSAGE.format(pid=provider_id)
 
 
 def cache_tag() -> str:
