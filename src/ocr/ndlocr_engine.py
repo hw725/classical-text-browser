@@ -544,12 +544,14 @@ class NdlocrEngine(BaseOcrEngine):
         try:
             if self._table is None:
                 from .ndlocr import ensure_table_model
-                from .ndlocr.tablecenternet import TableCenterNetRecognizer
-                from .ort_device import ort_device
 
                 model_path = ensure_table_model(auto_download=True)
                 if model_path is None:
                     raise RuntimeError("표 구조 모델을 받지 못했습니다. 네트워크를 확인하세요.")
+                # 원본 모듈은 맨 위에서 onnxruntime을 읽는다 — 모델이 있을 때만 읽는다.
+                from .ndlocr.tablecenternet import TableCenterNetRecognizer
+                from .ort_device import ort_device
+
                 self._table = TableCenterNetRecognizer(
                     model_path, device=ort_device()
                 ).load()

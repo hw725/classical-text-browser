@@ -130,6 +130,32 @@ escalate 정답 6건 중 5건이 0.8~0.85, 운양집은 50건이 0.5~0.85에 고
   단언이 깨지고, conftest가 Ollama 포트·바깥 연결을 막아 실제 호출은 나가지 않는다. 《LLM 호출 0회》를 그 엔진으로
   재는 것이 시험의 뜻이라 더미로 바꾸지 않았다.
 
+## B-086 GPU 스택을 CUDA 13으로 올리기 — 실측상 가능, 별도 작업 (2026-11-29, D-151에서 남김)
+
+`.venv-gpu`는 torch 2.6.0+cu124·paddlepaddle-gpu 3.3.1(cu126)·onnxruntime-gpu 1.26.0이다. onnxruntime-gpu는 1.27부터
+CUDA 13용이라 지금 스택에서는 1.26.0이 끝이다. torch 상한 `<2.8`은 다른 프로젝트 때문이 아니라 이 저장소가 건 것이다 —
+torch 2.7 이상의 cu126 판이 Windows에서 공용 `nvidia-*` cuDNN을 고정해 paddle이 WinError 127로 죽었다(`pyproject.toml` 주석, 2026-08-20).
+
+**CUDA 13에서는 그 충돌 층이 없다(2026-11-29 임시 환경 실측, RTX 3070 Ti Laptop·드라이버 580.97·파이썬 3.12).**
+torch 2.14.1+cu130·torchvision 0.29.1+cu130·paddlepaddle-gpu 3.4.0(cu130)·paddleocr 3.7.0·onnxruntime-gpu 1.32.0·
+transformers 5.24.1을 한 환경에 깔았다(의존성 해석 성립, 6.3GB). Windows의 torch cu130은 `nvidia-*`를 요구하지 않는다.
+
+| 경우 | 결과 |
+|---|---|
+| torch 단독 GPU | 됨 (cuDNN 9.24) |
+| torch → onnxruntime CUDA 세션 / onnxruntime 먼저(`preload_dlls`) | 둘 다 CUDA (탐지기·표 모델) |
+| NDLOCR 2.0.0 + 표 구조 / 古典籍 Lite | CUDA, 표본 결과 같음(137행·14×8 표) |
+| 古典籍 Full(TrOCR) | 지금 환경과 17행 글자까지 같음 |
+| paddle 단독 GPU | **그대로는 실패** — `cublas64_13.dll`을 못 찾는다. CUDA 13용 공용 패키지는 `nvidia/cu13/bin/x86_64/`에 까는데 paddle 3.4.0은 옛 자리(`nvidia/cublas/bin/`)를 본다. 그 폴더를 PATH에 넣으면 된다 |
+| 앱의 PaddleOCR 워커(torch 차단) + 실제 한 장 | PATH를 넣으면 ping 정상·GPU 인식(둘째 장 0.21초) |
+| torch와 paddle을 한 프로세스에 | 여전히 WinError 127(cuDNN 9.24 vs 9.15) — 지금과 같다. 워커 분리(D-091)가 계속 필요하다 |
+
+**할 일.** ① `pyproject.toml`의 torch 상한·인덱스(cu124→cu130)와 `.venv-gpu` 재생성 명령(user-guide 7-A.6-2), ② 워커를 띄울 때
+`nvidia/cu13/bin/x86_64`를 PATH에 넣기(`paddleocr_engine`·`line_detector`·`env_doctor`가 워커 환경을 만드는 자리), ③ Linux·Docker
+(cu126 분기, `pytorch/pytorch:2.6.0-cuda12.4` 기반 이미지)는 재지 않았다, ④ `doctor.bat`의 판정 문구, ⑤ 올린 뒤 엔진마다
+실제 이미지로 GPU 동작과 `scripts/eval_cer.py`. 재지 않은 것: 古典籍 Full 한 표본 밖의 품질, みんなで翻刻, 긴 배치의 메모리.
+**급하지 않다** — 지금 스택으로 모든 엔진이 GPU로 돌고, 낡아서 생긴 문제가 확인된 것이 없다.
+
 ## 닫힌 항목
 
 | 번호 | 제목 | 닫은 근거 |

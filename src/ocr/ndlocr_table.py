@@ -72,18 +72,34 @@ def tables_from_page(np_image, lines: list[dict], page_xml: str, recognizer) -> 
     return out
 
 
+def _grid_range(cell: dict) -> Optional[tuple[int, int, int, int]]:
+    """셀의 논리 좌표 (c1, c2, r1, r2), 0부터. 원본 `_cell_grid_range`와 같은 규칙이다.
+
+    왜 원본 함수를 부르지 않는가: 원본 모듈은 맨 위에서 onnxruntime을 읽는다. 이 변환은
+    숫자 넷을 다듬는 일이라, 그것 때문에 onnxruntime이 없는 환경(CI·기본 설치)에서
+    저장된 표를 다루지 못하게 둘 이유가 없다.
+    """
+    try:
+        c1, c2, r1, r2 = (int(v) for v in cell.get("logic_axis_0based", [0, 0, 0, 0]))
+    except (TypeError, ValueError):
+        return None
+    c1, c2 = min(c1, c2), max(c1, c2)
+    r1, r2 = min(r1, r2), max(r1, r2)
+    if min(c1, r1) < 0 or max(c2, r2) > 255:
+        return None
+    return c1, c2, r1, r2
+
+
 def convert_table(raw: dict) -> Optional[dict]:
     """원본의 표 하나(셀 꼭짓점·논리 좌표·배정된 행)를 OcrTable로 바꾼다.
 
     같은 시작 칸(row, col)에 셀이 둘이면 점수가 높은 것만 남긴다 — 원본 cells_to_html과 같은
     규칙이다. 그래야 저장한 표와 원본이 그리는 표의 칸이 같다.
     """
-    from .ndlocr import tablecenternet as tcn
-
     cells = raw.get("cells") or []
     starts: dict[tuple[int, int], dict] = {}
     for cell in sorted(cells, key=lambda c: float(c.get("score", 0.0)), reverse=True):
-        grid = tcn._cell_grid_range(cell)
+        grid = _grid_range(cell)
         if grid is None:
             continue
         c1, c2, r1, r2 = grid

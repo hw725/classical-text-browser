@@ -85,6 +85,28 @@ class TestConvert:
     def test_no_cells_is_no_table(self):
         assert nt.convert_table({"layout_bbox": [0, 0, 1, 1], "cells": []}) is None
 
+    def test_cell_with_bad_grid_is_skipped(self):
+        """논리 좌표가 음수이거나 255를 넘는 셀은 뺀다 — 원본과 같은 규칙."""
+        raw = {
+            "layout_bbox": [0, 0, 100, 100],
+            "cells": [
+                _raw_cell(0, 0, 0, 0, (0, 0, 50, 50), line_ids=(1,)),
+                _raw_cell(0, 300, 1, 1, (50, 0, 100, 50)),
+                _raw_cell(-1, 0, 2, 2, (0, 50, 50, 100)),
+            ],
+        }
+        assert [(c["row"], c["col"]) for c in nt.convert_table(raw)["cells"]] == [(0, 0)]
+
+    def test_grid_rule_matches_upstream(self):
+        """이쪽의 좌표 규칙이 원본 함수와 같은 답을 낸다(onnxruntime이 있는 환경에서만 잰다)."""
+        pytest.importorskip("onnxruntime")
+        from ocr.ndlocr import tablecenternet as tcn
+
+        for logic in ([0, 1, 2, 3], [3, 0, 5, 2], [-1, 0, 0, 0], [0, 256, 0, 0], [0, 255, 0, 255]):
+            cell = {"logic_axis_0based": logic}
+            assert nt._grid_range(cell) == tcn._cell_grid_range(cell), logic
+        assert nt._grid_range({"logic_axis_0based": "x"}) is None
+
 
 class TestLocalize:
     def test_page_numbers_become_block_numbers(self):
@@ -270,6 +292,8 @@ class TestEngine:
 
     def test_old_onnxruntime_keeps_text_and_says_why(self, monkeypatch):
         """표 모델을 못 올려도 쪽의 글은 그대로 나오고, 이유가 get_info에 남는다."""
+        # 원본 모듈이 onnxruntime을 읽는다 — 없는 환경(CI 빠른 계층)에서는 건너뛴다.
+        pytest.importorskip("onnxruntime")
         import ocr.ndlocr as pkg
         from ocr.ndlocr import tablecenternet as tcn
 
