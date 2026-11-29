@@ -425,8 +425,11 @@ async def api_llm_accounts():
         "setup_kind": "cli_signin",   # env_key | cli_signin | local
         "setup_steps": [...],
         "status": "ready" | "needs_signin" | "needs_key" | "offline",
-        "note": "사람이 읽을 한 줄"
+        "note": "사람이 읽을 한 줄",
+        "group": "vendor" | "relay" | "local" | "signin",  # 화면 묶음
+        "in_auto": true               # 「자동」 순서(LLM_AUTO_ORDER)에 들어 있는가
     }, ...]}
+    순서: 「자동」 순서의 것이 먼저(시도 순서 그대로), 그다음 자동에 없는 공급자(고를 수만 있다).
 
     왜 /api/llm/status와 따로 두는가:
         status는 《가용한가》만 준다. 그런데 구독형은 **서비스가 떠 있는 것과
@@ -440,7 +443,10 @@ async def api_llm_accounts():
     """
     import asyncio
 
+    from llm.router import provider_group
+
     router_inst = _get_llm_router()
+    in_auto = getattr(router_inst, "in_auto", None)
 
     async def _one(provider):
         entry = {
@@ -451,6 +457,8 @@ async def api_llm_accounts():
             "setup_steps": list(getattr(provider, "setup_steps", ())),
             "account": None,
             "plan": None,
+            "group": provider_group(provider),
+            "in_auto": bool(in_auto(provider.provider_id)) if in_auto else True,
         }
 
         try:
@@ -535,6 +543,14 @@ async def api_llm_accounts():
             entry["authenticated"] = reachable
 
         entry["status"], entry["note"] = _account_status(entry)
+        # OpenAI 호환 셋은 《키가 없다》 한 마디로는 무엇을 할지 모른다(주소가 없거나, LM Studio가
+        # 꺼졌거나, 원격 요청이라 못 쓰거나) — 공급자가 아는 사유로 갈아 끼운다.
+        if not entry["reachable"] and hasattr(provider, "setup_hint"):
+            hint = provider.setup_hint()
+            if hint:
+                entry["note"] = hint
+        elif entry["reachable"] and hasattr(provider, "model_hint"):
+            entry["note"] += provider.model_hint() or ""
         dm = entry.get("default_model")
         if dm and not dm["listed"] and dm.get("substitute"):
             entry["note"] += (
@@ -554,8 +570,12 @@ async def api_llm_accounts():
     # 프로바이더를 **동시에** 확인한다. 직렬로 하면 느린 하나(프록시 포트
     # 스캔 등)가 나머지 전부를 붙잡아 설정 화면이 그만큼 멈춘다.
     # 순서는 폴백 순서 그대로 유지한다 — 화면의 《위에서부터 시도합니다》와
-    # 어긋나면 안 된다.
-    return {"providers": list(await asyncio.gather(*(_one(p) for p in router_inst.providers)))}
+    # 어긋나면 안 된다. 자동에 없는 공급자는 그 뒤에 붙는다(all_providers).
+    listed = (
+        router_inst.all_providers() if hasattr(router_inst, "all_providers")
+        else router_inst.providers
+    )
+    return {"providers": list(await asyncio.gather(*(_one(p) for p in listed)))}
 
 
 async def _default_model_info(provider) -> dict:
@@ -1053,7 +1073,13 @@ async def _vision_readiness(force_provider: str | None) -> dict:
 
     try:
         router = _get_llm_router()
-        provs = [p for p in router.providers if getattr(p, "supports_image", False)]
+        # 고른 공급자는 자동에 없어도 쓸 수 있다(force_provider) — 그때는 등록분 전부에서 찾는다
+        pool = (
+            router.all_providers()
+            if force_provider and hasattr(router, "all_providers")
+            else router.providers
+        )
+        provs = [p for p in pool if getattr(p, "supports_image", False)]
     except Exception:  # noqa: BLE001 — 라우터를 못 만들면 모른다
         return {"checked": False, "ready": []}
     if force_provider:

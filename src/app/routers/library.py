@@ -778,6 +778,16 @@ class LlmKeysRequest(BaseModel):
     ollama_text_model: str | None = None
     openai_oauth_model: str | None = None
     openai_oauth_effort: str | None = None
+    # OpenAI 호환 공급자(llm/providers/openai_compat_provider.py). 키(openrouter)는 위의 것을 쓴다.
+    # 주소는 http·https만, userinfo·쿼리 거부(core.env_settings.validate_base_url)
+    openrouter_model: str | None = None
+    lmstudio_url: str | None = None
+    lmstudio_model: str | None = None
+    openai_compat: str | None = None  # OPENAI_COMPAT_API_KEY — 값은 응답에 싣지 않는다
+    openai_compat_url: str | None = None
+    openai_compat_model: str | None = None
+    # 「자동」 순서 — 쉼표로 나눈 프로바이더 id. 빈 문자열이면 지워서 앱에 든 순서로
+    llm_auto_order: str | None = None
 
 
 @router.get("/api/settings/decision-models")

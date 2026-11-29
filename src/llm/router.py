@@ -46,6 +46,7 @@ from .providers.base import (
 from .providers.claude_cli_provider import ClaudeCliProvider
 from .providers.gemini_provider import GeminiProvider
 from .providers.ollama import OllamaProvider
+from .providers.openai_compat_provider import COMPAT_IDS, make_compat_providers
 from .providers.openai_oauth_provider import OAuthQuotaError, OpenAiOAuthProvider
 from .providers.openai_provider import OpenAiProvider
 from .usage_tracker import UsageTracker
@@ -54,6 +55,23 @@ _logger = logging.getLogger(__name__)
 
 # OAuth 넘침분을 맡는 Claude 쪽 공급자 — 이 순서로 앞으로 당긴다(2026-10-27 사용자 지시).
 CLAUDE_OVERFLOW_IDS = ("claude_cli", "anthropic")
+
+# LLM_AUTO_ORDER가 없을 때 「자동」에 넣지 않는 공급자 — 고를 때(force_provider)만 쓴다.
+# 값이 없을 때 자동 순서가 예전 여섯과 완전히 같아야 하기 때문이다(새 공급자를 더해도 사용자
+# 모르게 자동 경로·과금이 바뀌지 않게).
+NOT_AUTO_BY_DEFAULT = frozenset(COMPAT_IDS)
+
+# LLM_AUTO_ORDER의 모르는 id — 프로세스에서 한 번만 경고한다(라우터는 설정 저장마다 새로 만든다)
+_WARNED_UNKNOWN_AUTO_IDS: set[str] = set()
+
+
+def provider_group(provider) -> str:
+    """화면 묶음(vendor·relay·local·signin). group()이 없는 가짜 공급자(시험)는 vendor."""
+    try:
+        g = provider.group()
+    except Exception:  # noqa: BLE001 — 칸 하나 때문에 목록이 죽으면 안 된다
+        return "vendor"
+    return g if g in ("vendor", "relay", "local", "signin") else "vendor"
 
 
 def _codex_installed() -> bool:
@@ -124,22 +142,89 @@ class LlmRouter:
         self.config = config or LlmConfig()
         self.usage_tracker = UsageTracker(self.config)
 
-        # 우선순위 순서 (로컬·구독 → 저렴 → 중간 → 최후).
-        # 구독(OAuth)은 《무료》가 아니라 한도가 있다(D-056)
-        self.providers: list[BaseLlmProvider] = [
+        # 등록한 공급자 전부 — 앞 여섯의 순서가 곧 「자동」의 기본 순서다
+        # (로컬·구독 → 저렴 → 중간 → 최후). 구독(OAuth)은 《무료》가 아니라 한도가 있다(D-056)
+        self._registered: list[BaseLlmProvider] = [
             # 1순위: 로컬 무료·클라우드 구독 한도 (텍스트 kimi-k3:cloud, D-143)
             OllamaProvider(self.config),
             OpenAiOAuthProvider(self.config),  # 2순위: 구독 한도 (ChatGPT OAuth 프록시)
             # OAuth 넘침분 전용(2026-10-27) — 남은 사용량이 예비분 이하·조회 실패·한도 오류일 때만.
-            # 평소 순서에서는 건너뛴다(ProviderQueue·OVERFLOW_ONLY)
+            # 평소 순서에서는 건너뛴다(ProviderQueue·OVERFLOW_ONLY). 자동 순서를 바꿔도 같다
             ClaudeCliProvider(self.config),
             GeminiProvider(self.config),  # 3순위: 저렴 (비전 포함)
             OpenAiProvider(self.config),  # 4순위: 중간 (비전 포함)
             AnthropicProvider(self.config),  # 5순위: 최후 폴백
+            # OpenAI 호환(openrouter·lmstudio·openai_compat) — LLM_AUTO_ORDER에 넣었을 때만 자동
+            *make_compat_providers(self.config),
         ]
+        # 「자동」에 쓰는 공급자(순서 그대로). 자동 경로(call·call_stream·call_with_image·compare·
+        # _state의 JSON 자동 모드)는 모두 self.providers를 돈다 — 그래서 이 목록이 곧 자동 순서다.
+        self._providers: list[BaseLlmProvider] = self._resolve_auto_order(self._registered)
+        self._providers_overridden = False
 
         # is_available() 캐시: {provider_id: (결과, 타임스탬프)}
         self._avail_cache: dict[str, tuple[bool, float]] = {}
+
+    # ── 「자동」 순서 ──
+
+    @property
+    def providers(self) -> list[BaseLlmProvider]:
+        """「자동」에 쓰는 공급자 목록(시도 순서)."""
+        return self._providers
+
+    @providers.setter
+    def providers(self, value) -> None:
+        # 시험·도구가 목록을 갈아 끼우면 그것이 전부다 — 화면 목록(all_providers)에도 등록분을
+        # 덧붙이지 않는다(가짜 공급자 시험이 진짜 공급자에 접속하지 않게).
+        self._providers = list(value) if value is not None else []
+        self._providers_overridden = True
+
+    def _resolve_auto_order(self, registered: list[BaseLlmProvider]) -> list[BaseLlmProvider]:
+        """설정 `LLM_AUTO_ORDER`(쉼표로 나눈 id)를 읽어 자동 순서를 정한다.
+
+        입력: 등록한 공급자 전부. 출력: 자동에 쓸 공급자(그 순서).
+          - 값이 없으면 등록 순서에서 NOT_AUTO_BY_DEFAULT(새 셋)만 뺀 것 — 예전 여섯과 같다.
+          - 값이 있으면 그 순서대로, 거기 있는 것만. 모르는 id는 무시하고 한 번만 경고한다.
+          - 아는 id가 하나도 없으면 기본 순서로 돌아간다(경고) — 자동이 통째로 비면 모든 자동
+            호출이 《사용 가능한 provider 없음》으로 죽는다.
+        서고 .env에 저장되고, 설정 저장(POST /api/settings/llm-keys)이 라우터를 다시 만든다.
+        """
+        default = [p for p in registered if p.provider_id not in NOT_AUTO_BY_DEFAULT]
+        raw = (self.config.get("llm_auto_order") or "").strip()
+        if not raw:
+            return default
+        by_id = {p.provider_id: p for p in registered}
+        ids = list(dict.fromkeys(s.strip() for s in raw.split(",") if s.strip()))
+        unknown = [i for i in ids if i not in by_id and i not in _WARNED_UNKNOWN_AUTO_IDS]
+        if unknown:
+            _WARNED_UNKNOWN_AUTO_IDS.update(unknown)
+            _logger.warning(
+                "LLM_AUTO_ORDER의 모르는 프로바이더를 무시합니다: %s (아는 것: %s)",
+                ", ".join(unknown[:10]),
+                ", ".join(by_id),
+            )
+        chosen = [by_id[i] for i in ids if i in by_id]
+        if not chosen:
+            _logger.warning(
+                "LLM_AUTO_ORDER에 아는 프로바이더가 없어 기본 순서를 씁니다: %s", raw[:200]
+            )
+            return default
+        return chosen
+
+    def all_providers(self) -> list[BaseLlmProvider]:
+        """화면 목록용 — 자동 순서의 것 먼저(그 순서), 그다음 자동에 없는 등록분(등록 순서).
+
+        왜 자동 순서가 먼저인가: 설정 화면은 《위에서부터 시도합니다》라고 보여 준다.
+        providers를 갈아 끼웠으면(시험) 그 목록만 돌려준다.
+        """
+        if self._providers_overridden:
+            return list(self._providers)
+        seen = {p.provider_id for p in self._providers}
+        return list(self._providers) + [p for p in self._registered if p.provider_id not in seen]
+
+    def in_auto(self, provider_id: str) -> bool:
+        """그 공급자가 「자동」 순서에 들어 있는가."""
+        return any(p.provider_id == provider_id for p in self._providers)
 
     async def is_available_cached(self, provider: BaseLlmProvider) -> bool:
         """is_available() 결과를 캐싱하여 반환.
@@ -243,8 +328,12 @@ class LlmRouter:
         )
 
     def _get_provider(self, provider_id: str) -> Optional[BaseLlmProvider]:
-        """provider_id로 provider 객체를 찾는다."""
-        for p in self.providers:
+        """provider_id로 provider 객체를 찾는다 — 자동 순서 먼저, 그다음 자동에 없는 등록분.
+
+        그래서 자동에서 뺀 공급자(새 셋 등)도 force_provider로 고를 수 있다. 시험이 providers를
+        갈아 끼웠으면 그 목록 안에서만 찾는다(all_providers와 같은 규칙).
+        """
+        for p in self.all_providers():
             if p.provider_id == provider_id:
                 return p
         return None
@@ -307,7 +396,7 @@ class LlmRouter:
         if force_provider:
             provider = self._get_provider(force_provider)
             if not provider:
-                available = [p.provider_id for p in self.providers]
+                available = [p.provider_id for p in self.all_providers()]
                 raise LlmProviderError(
                     f"provider '{force_provider}'을(를) 찾을 수 없습니다. 사용 가능: {available}"
                 )
@@ -445,7 +534,7 @@ class LlmRouter:
         if force_provider:
             provider = self._get_provider(force_provider)
             if not provider:
-                available = [p.provider_id for p in self.providers]
+                available = [p.provider_id for p in self.all_providers()]
                 raise LlmProviderError(
                     f"provider '{force_provider}'을(를) 찾을 수 없습니다. 사용 가능: {available}"
                 )
@@ -705,83 +794,96 @@ class LlmRouter:
         """GUI 드롭다운용 모델 목록.
 
         list_models() 메서드가 있는 프로바이더(아래 EXPANDABLE — Ollama·OpenAI·
-        ChatGPT 계정·Gemini·Anthropic)는 개별 모델을 각각 표시한다.
+        ChatGPT 계정·Gemini·Anthropic·OpenAI 호환 셋)는 개별 모델을 각각 표시한다.
+        자동에 없는 공급자도 싣는다(고를 수는 있다). 항목마다 group(vendor·relay·local·signin)과
+        in_auto(「자동」 순서에 들어 있는가)를 붙인다. vision은 True·False 외에 None(모름)일 수
+        있다.
         """
         models = []
 
         # list_models()를 지원하는 프로바이더 ID
-        EXPANDABLE = {"ollama", "openai", "openai_oauth", "gemini", "anthropic"}
+        EXPANDABLE = {"ollama", "openai", "openai_oauth", "gemini", "anthropic", *COMPAT_IDS}
 
-        for provider in self.providers:
-            available = await provider.is_available()
-
-            if provider.provider_id in EXPANDABLE and available:
-                try:
-                    provider_models = await provider.list_models()
-                    for m in provider_models:
-                        # 《cloud》가 붙은 Ollama 모델과 ChatGPT 계정 모델은 무료가 아니라
-                        # 구독 한도다.
-                        # 계정 카드와 같은 규칙(billing_for_model)을 쓴다 — 여기만 달랐다(D-056).
-                        if provider.provider_id == "ollama":
-                            cost = (
-                                "free"
-                                if provider.billing_for_model(m["name"]) == "free"
-                                else "subscription"
-                            )
-                        elif provider.provider_id == "openai_oauth":
-                            cost = "subscription"
-                        else:
-                            cost = m.get("cost", "paid")
-                        # 은퇴한 클라우드 모델은 《○ (은퇴)》로 보이고 고를 수 없다 — 목록에 있어도
-                        # 부르면 410이다(2026-09-11).
-                        retired = bool(m.get("retired"))
-                        models.append(
-                            {
-                                "provider": provider.provider_id,
-                                "model": m["name"],
-                                "available": not retired,
-                                "display": f"{provider.display_name} — {m['name']}"
-                                + (" (은퇴한 모델 — 부르면 410)" if retired else ""),
-                                "cost": cost,
-                                "vision": m.get("vision", False),
-                            }
-                        )
-                except Exception:
-                    models.append(
-                        {
-                            "provider": provider.provider_id,
-                            "model": "(조회 실패)",
-                            "available": False,
-                            "display": f"{provider.display_name} (모델 목록 조회 실패)",
-                            "cost": "free" if provider.provider_id == "ollama" else "paid",
-                            "vision": False,
-                        }
-                    )
-            else:
-                models.append(
-                    {
-                        "provider": provider.provider_id,
-                        "model": getattr(provider, "DEFAULT_MODEL", "auto"),
-                        "available": available,
-                        "display": provider.display_name,
-                        # 쓸 수 있을 때의 갈래와 같은 규칙 — ChatGPT 계정은 무료가 아니라
-                        # 구독 한도다(D-056). 이 줄만 《free》로 남아 있었다(2026-10-11 재확인)
-                        "cost": (
-                            "free" if provider.provider_id == "ollama"
-                            else "subscription"
-                            if provider.provider_id in ("openai_oauth", "claude_cli")
-                            else "paid"
-                        ),
-                        "vision": provider.supports_image,
-                    }
-                )
+        for provider in self.all_providers():
+            start = len(models)
+            await self._append_models(models, provider, EXPANDABLE)
+            group, in_auto = provider_group(provider), self.in_auto(provider.provider_id)
+            for item in models[start:]:
+                item["group"] = group
+                item["in_auto"] = in_auto
 
         return models
 
+    async def _append_models(self, models: list, provider, EXPANDABLE) -> None:
+        """get_available_models의 한 공급자 몫 — models에 항목을 덧붙인다."""
+        available = await provider.is_available()
+
+        if provider.provider_id in EXPANDABLE and available:
+            try:
+                provider_models = await provider.list_models()
+                for m in provider_models:
+                    # 《cloud》가 붙은 Ollama 모델과 ChatGPT 계정 모델은 무료가 아니라
+                    # 구독 한도다.
+                    # 계정 카드와 같은 규칙(billing_for_model)을 쓴다 — 여기만 달랐다(D-056).
+                    if provider.provider_id == "ollama":
+                        cost = (
+                            "free"
+                            if provider.billing_for_model(m["name"]) == "free"
+                            else "subscription"
+                        )
+                    elif provider.provider_id == "openai_oauth":
+                        cost = "subscription"
+                    else:
+                        cost = m.get("cost", "paid")
+                    # 은퇴한 클라우드 모델은 《○ (은퇴)》로 보이고 고를 수 없다 — 목록에 있어도
+                    # 부르면 410이다(2026-09-11).
+                    retired = bool(m.get("retired"))
+                    models.append(
+                        {
+                            "provider": provider.provider_id,
+                            "model": m["name"],
+                            "available": not retired,
+                            "display": f"{provider.display_name} — {m['name']}"
+                            + (" (은퇴한 모델 — 부르면 410)" if retired else ""),
+                            "cost": cost,
+                            "vision": m.get("vision", False),
+                        }
+                    )
+            except Exception:
+                models.append(
+                    {
+                        "provider": provider.provider_id,
+                        "model": "(조회 실패)",
+                        "available": False,
+                        "display": f"{provider.display_name} (모델 목록 조회 실패)",
+                        "cost": "free" if provider.provider_id == "ollama" else "paid",
+                        "vision": False,
+                    }
+                )
+        else:
+            models.append(
+                {
+                    "provider": provider.provider_id,
+                    # 앱에 든 기본 모델이 없는 공급자(OpenAI 호환 셋)는 빈 이름 대신 auto
+                    "model": getattr(provider, "DEFAULT_MODEL", "auto") or "auto",
+                    "available": available,
+                    "display": provider.display_name,
+                    # 쓸 수 있을 때의 갈래와 같은 규칙 — ChatGPT 계정은 무료가 아니라
+                    # 구독 한도다(D-056). 이 줄만 《free》로 남아 있었다(2026-10-11 재확인)
+                    "cost": (
+                        "free" if provider.provider_id in ("ollama", "lmstudio")
+                        else "subscription"
+                        if provider.provider_id in ("openai_oauth", "claude_cli")
+                        else "paid"
+                    ),
+                    "vision": provider.supports_image,
+                }
+            )
+
     async def get_status(self) -> dict:
-        """각 provider의 가용 상태. GET /api/llm/status에서 사용."""
+        """각 provider의 가용 상태. GET /api/llm/status에서 사용(자동에 없는 공급자도 싣는다)."""
         status = {}
-        for provider in self.providers:
+        for provider in self.all_providers():
             try:
                 avail = await provider.is_available()
                 info = {
