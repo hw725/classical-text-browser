@@ -146,7 +146,6 @@ a { color: var(--accent); }
   background: var(--surface);
 }
 .brand { font-size: 1.05rem; margin: 0; white-space: nowrap; }
-.lede { color: var(--muted); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .work-title { color: var(--muted); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* ── (가) 시작 ─────────────────────────────────────────────── */

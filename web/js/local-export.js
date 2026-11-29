@@ -32,10 +32,27 @@ export function unionBox(lines) {
   ];
 }
 
+/** 엔진 이름@판(예 ndlkotenocr-lite-web@1.4.3). LLM은 llm:<회사>/<모델> */
 function engineId(eng) {
   if (!eng) return null;
-  if (eng.id === "llm") return `llm:${eng.provider || "unknown"}`;
-  return ENGINE_IDS[eng.id] || eng.id;
+  if (eng.id === "llm") return `llm:${eng.provider || "unknown"}/${eng.model || "unknown"}`;
+  const base = ENGINE_IDS[eng.id] || eng.id;
+  return eng.version ? `${base}@${eng.version}` : base;
+}
+
+// 앞 글자에 붙어 한 글자를 이루는 코드포인트 — 이체자 선택자(IVS VS17~256, VS1~16)와 결합 부호(Mn·Mc·Me)
+const JOINS_PREVIOUS = /[\u{E0100}-\u{E01EF}︀-️\p{M}]/u;
+
+/**
+ * 글자별 기록(characters). 스키마의 char는 한 코드포인트(maxLength 1)라, 두 코드포인트로 된 글자
+ * (이체자 선택자·결합 문자)가 있는 줄은 글자를 나눌 수 없어 null로 둔다 — 글은 text에 그대로 있다.
+ * 확신도가 없거나 글자 수와 맞지 않아도 null.
+ */
+export function lineCharacters(text, conf) {
+  const chars = Array.from(text || "");
+  if (!Array.isArray(conf) || conf.length !== chars.length || !chars.length) return null;
+  if (chars.some((c) => JOINS_PREVIOUS.test(c))) return null;
+  return chars.map((c, i) => ({ char: c, bbox: null, confidence: Math.min(1, Math.max(0, conf[i])) }));
 }
 
 /** 쪽 하나의 L2 ocr_page. 글은 인식기가 읽은 그대로(lines[i].text) — 사람이 고친 글은 text/에 따로 둔다 */
@@ -58,16 +75,13 @@ export function ocrPageJson(it, partId, pageNumber) {
   out.ocr_results = [
     {
       layout_block_id: blockId,
-      lines: (it.lines || []).map((l) => {
-        const chars = Array.from(l.text || "");
-        const conf = Array.isArray(l.conf) && l.conf.length === chars.length ? l.conf : null;
-        return {
-          text: l.text || "",
-          bbox: l.bbox || null,
-          // 글자별 확신도가 있을 때만(엔진 판독). 글자 상자는 웹 엔진이 내지 않아 null
-          characters: conf ? chars.map((c, i) => ({ char: c, bbox: null, confidence: Math.min(1, Math.max(0, conf[i])) })) : null,
-        };
-      }),
+      // 글은 인식기가 낸 그대로 — 어떤 정규화(NFC 등)도 하지 않는다
+      lines: (it.lines || []).map((l) => ({
+        text: l.text || "",
+        bbox: l.bbox || null,
+        // 글자별 확신도가 있을 때만(엔진 판독). 글자 상자는 웹 엔진이 내지 않아 null
+        characters: lineCharacters(l.text, l.conf),
+      })),
     },
   ];
   return out;
@@ -137,22 +151,30 @@ export function buildExport(items, opts = {}) {
       part._hasFile = true;
     }
     let image = null;
+    let imageOrig = null;
+    const turned = !isPdf && (it.orient || 1) !== 1;
     if (!isPdf && it.file) {
-      // 바로 선 그림은 원본 형식 그대로, 돌린 사진은 바로 세운 JPEG로(줄 상자가 바로 선 좌표계에 있다)
-      const ext = (it.orient || 1) !== 1 ? "jpg" : it.ext || "jpg";
-      image = `images/${stem}.${ext}`;
+      // 바로 선 그림은 원본 형식 그대로. 돌린 사진은 바로 세운 JPEG(줄 상자가 바로 선 좌표계에 있다)와
+      // 원본 바이트를 함께 — 사진 원본은 연구 자료라, 다시 인코딩한 것만 남기면 되돌릴 수 없다
+      image = `images/${stem}.${turned ? "jpg" : it.ext || "jpg"}`;
       files.push({ name: image, need: { kind: "image", item: it } });
+      if (turned) {
+        imageOrig = `images/orig/${stem}.${it.ext || "jpg"}`;
+        files.push({ name: imageOrig, need: { kind: "image_orig", item: it } });
+      }
     }
     const ocr = `ocr/${stem}.json`;
     files.push({ name: ocr, text: JSON.stringify(ocrPageJson(it, part.part_id, pageNumber), null, 2) });
     const lay = layoutPageJson(it, part.part_id, pageNumber);
     const layout = lay ? `layout/${stem}.json` : null;
     if (lay) files.push({ name: layout, text: JSON.stringify(lay, null, 2) });
-    const text = `text/${stem}.txt`;
-    files.push({ name: text, text: it.text || "" });
     const textRows = String(it.text || "").split("\n");
     const rows = textRows.length;
     const mismatch = rows !== (it.lines || []).length;
+    // 고친 글은 교정한 쪽만 둔다(인식 글은 L2에 있다). 로컬 앱 corrections의 corrected_text와 같은 이름
+    const recognized = (it.lines || []).map((l) => l.text || "").join("\n");
+    const corrected = it.proofed || (it.text || "") !== recognized ? `text/${stem}.txt` : null;
+    if (corrected) files.push({ name: corrected, text: it.text || "" });
     const translation = it.translation ? `translation/${stem}.txt` : null;
     if (translation) files.push({ name: translation, text: it.translation });
     pages.push({
@@ -161,13 +183,16 @@ export function buildExport(items, opts = {}) {
       page_number: pageNumber,
       name: it.name,
       image,
+      image_sha256: null,
+      image_original: imageOrig,
+      image_original_sha256: null,
       image_width: it.imgW || null,
       image_height: it.imgH || null,
       rotation: 0,
-      exif_orientation: !isPdf && (it.orient || 1) !== 1 ? it.orient : null,
+      exif_orientation: turned ? it.orient : null,
       ocr,
       layout,
-      text,
+      corrected_text: corrected,
       proofed: !!it.proofed,
       // 줄 수가 같을 때만 줄마다 견줄 수 있다 — 다르면 null
       edited_lines: mismatch ? null : (it.lines || []).filter((l, i) => textRows[i] !== l.text).length,
@@ -184,9 +209,22 @@ export function buildExport(items, opts = {}) {
     format_version: FORMAT_VERSION,
     created: opts.created || new Date().toISOString(),
     app: "ctb-web",
-    parts: parts.map(({ _n, _hasFile, ...p }) => ({ ...p, source: _hasFile ? p.source : null })),
+    parts: parts.map(({ _n, _hasFile, ...p }) => ({ ...p, source: _hasFile ? p.source : null, sha256: null })),
     pages,
   };
-  files.unshift({ name: "manifest.json", text: JSON.stringify(manifest, null, 2) });
+  // manifest.json은 아직 files에 없다 — 그림·PDF의 sha256을 채운 뒤(withHashes) app.js가 맨 앞에 넣는다
   return { manifest, files };
+}
+
+/**
+ * 그림·PDF의 sha256(16진)을 manifest에 채운다. 들이는 쪽이 zip 손상을 가린다.
+ * 입력: buildExport의 manifest, { zip 안 이름: sha256 }. 출력: 새 manifest
+ */
+export function withHashes(manifest, hashes) {
+  const h = (name) => (name && hashes[name]) || null;
+  return {
+    ...manifest,
+    parts: manifest.parts.map((p) => ({ ...p, sha256: h(p.source) })),
+    pages: manifest.pages.map((p) => ({ ...p, image_sha256: h(p.image), image_original_sha256: h(p.image_original) })),
+  };
 }

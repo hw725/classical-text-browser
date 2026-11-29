@@ -102,7 +102,7 @@ export function pageTextLines(text, lines) {
 
 // ── 모양 없는 TrueType 글꼴 ──
 
-/** 글자 numGlyphs개(모두 빈 모양, 폭 1000)의 TrueType 바이트. */
+/** 글자 numGlyphs개(모두 글자 칸 네모, 폭 1000)의 TrueType 바이트. 보이지 않게 그리는 글자 층 전용. */
 export function glyphlessFont(numGlyphs) {
   const n = Math.max(2, Math.min(65535, numGlyphs));
   const tables = {};
@@ -123,7 +123,7 @@ export function glyphlessFont(numGlyphs) {
     dv.setInt16(42, 880);
     dv.setUint16(46, 8);
     dv.setInt16(48, 2);
-    dv.setInt16(50, 0); // indexToLocFormat: 짧은 꼴
+    dv.setInt16(50, (26 * n) / 2 > 0xffff ? 1 : 0); // indexToLocFormat: 글자가 많으면 긴 꼴(아래 loca와 같은 셈)
     tables.head = a;
   }
   {
@@ -141,6 +141,8 @@ export function glyphlessFont(numGlyphs) {
     const { a, dv } = be(32); // maxp 1.0
     dv.setUint32(0, 0x00010000);
     dv.setUint16(4, n);
+    dv.setUint16(6, 4); // maxPoints
+    dv.setUint16(8, 1); // maxContours
     dv.setUint16(14, 2);
     tables.maxp = a;
   }
@@ -149,8 +151,26 @@ export function glyphlessFont(numGlyphs) {
     dv.setUint16(0, 1000);
     tables.hmtx = a;
   }
-  tables.loca = new Uint8Array(2 * (n + 1)); // 모두 0 — 모든 글자가 빈 모양
-  tables.glyf = new Uint8Array(4);
+  // 글자 모양: 글자 칸을 채우는 네모 하나. 글자 층은 보이지 않게(Tr 3) 그리므로 화면에는 안 나온다.
+  // 빈 모양이면 Chrome(PDFium)이 글자 상자를 0 크기로 잡아 돌린 글줄(세로 줄)을 고르지도 찾지도 못했다(실측)
+  const G = Uint8Array.of(
+    0, 1, 0xff, 0x88, 0, 0, 0x03, 0xe8, 0x03, 0x70, // 윤곽 1, 상자 (0,-120)~(1000,880)
+    0, 3, 0, 0, // 마지막 점 번호 3, 명령 없음
+    0x15, 0x21, 0x11, 0x21, // 점 넷의 표지(곡선 위·짧은 값·같은 값)
+    0x03, 0xe8, 0xfc, 0x18, // x: +1000, -1000
+    120, 0x03, 0xe8, 0, // y: -120(짧은 음수), +1000 — 끝 0은 짝수 길이 맞춤
+  );
+  const longLoca = (G.length * n) / 2 > 0xffff;
+  tables.loca = new Uint8Array((longLoca ? 4 : 2) * (n + 1));
+  {
+    const dv = new DataView(tables.loca.buffer);
+    for (let i = 0; i <= n; i++) {
+      if (longLoca) dv.setUint32(4 * i, G.length * i);
+      else dv.setUint16(2 * i, (G.length * i) / 2);
+    }
+  }
+  tables.glyf = new Uint8Array(G.length * n);
+  for (let i = 0; i < n; i++) tables.glyf.set(G, G.length * i);
   {
     const { a, dv } = be(4 + 8 + 24); // cmap: 빈 꼴 4 하나(일부 읽개가 cmap을 요구한다)
     dv.setUint16(2, 1);

@@ -338,7 +338,7 @@ _REF_EXT = r"(?:js|mjs|json|wasm|css|svg|html|png)"
 
 # 사이트 파일이 아니라 내보내는 zip 안의 이름인 글 — 파일마다 이름을 하나하나 적는다
 # (넓게 풀지 않는다)
-_ZIP_INNER_NAMES = {"js/local-export.js": {"manifest.json"}}
+_ZIP_INNER_NAMES = {"js/app.js": {"manifest.json"}}
 
 
 def test_no_broken_same_site_links():
@@ -1571,7 +1571,11 @@ const r = X.buildExport(items, {{ created: "2026-11-29T00:00:00Z" }});
 const brief = (f) => (f.need ? {{ name: f.name, need: f.need.kind, item: f.need.item.name }}
   : {{ name: f.name, text: f.text }});
 const files = r.files.map(brief);
-console.log(JSON.stringify({{ manifest: r.manifest, files }}));
+// 그림·PDF의 sha256은 브라우저가 바이트를 채운 뒤 셈한다 — 여기서는 이름마다 가짜 값
+const needs = r.files.filter((f) => f.need);
+const hashes = Object.fromEntries(needs.map((f) => [f.name, "h:" + f.name]));
+const manifest = X.withHashes(r.manifest, hashes);
+console.log(JSON.stringify({{ manifest, files }}));
 """,
     )
 
@@ -1580,6 +1584,10 @@ def _validator(name):
     jsonschema = pytest.importorskip("jsonschema")
     schema = json.loads((ROOT / "schemas" / "source_repo" / name).read_text(encoding="utf-8"))
     return jsonschema.Draft202012Validator(schema)
+
+
+IVS_LINE = "葛" + chr(0xE0100) + "城"  # 葛 + 이체자 선택자 VS17 + 城 (세 코드포인트, 두 글자)
+COMB_LINE = "가" + chr(0x0301) + "나"  # 가 + 결합 예음 부호 + 나 (NFC로 합쳐지지 않는 조합)
 
 
 def test_local_export_l2_l3_validate_against_local_schemas(tmp_path):
@@ -1600,13 +1608,20 @@ def test_local_export_l2_l3_validate_against_local_schemas(tmp_path):
         {  # 같은 PDF 5쪽째 — 같은 권
             "name": "책.pdf", "kind": "pdf", "fileKey": "k1", "page": 5, "pageCount": 9,
             "file": True, "imgW": 1200, "imgH": 1600, "status": "done",
-            "engine": {"id": "koten"}, "text": "黃",
-            "lines": [{"text": "黃", "bbox": [900, 100, 960, 160]}],
+            "engine": {"id": "koten", "version": "1.4.3"},
+            # 이체자 선택자(IVS)·결합 문자가 붙은 글자가 있는 줄
+            # — 글은 정규화 없이 그대로, characters는 null
+            "text": "黃" + nl + IVS_LINE + nl + COMB_LINE,
+            "lines": [
+                {"text": "黃", "bbox": [900, 100, 960, 160], "conf": [0.9]},
+                {"text": IVS_LINE, "bbox": [800, 100, 860, 300], "conf": [0.9, 0.9, 0.9]},
+                {"text": COMB_LINE, "bbox": [700, 100, 760, 300], "conf": [0.9, 0.9, 0.9]},
+            ],
         },
         {  # 돌린 사진 — LLM 판독(상자 없음), 줄을 하나 더함
             "name": "사진-1.jpg", "kind": "image", "ext": "jpg", "orient": 6, "file": True,
             "imgW": 800, "imgH": 1000, "status": "done",
-            "engine": {"id": "llm", "provider": "anthropic", "model": "m"},
+            "engine": {"id": "llm", "provider": "openai", "model": "gpt-x"},
             "lines": [{"text": "가나", "bbox": None}],
             "text": "가나" + nl + "다",
         },
@@ -1624,12 +1639,25 @@ def test_local_export_l2_l3_validate_against_local_schemas(tmp_path):
     assert files["pdf/vol1_책.pdf"]["need"] == "pdf"
     got = [(p["part_id"], p["page_number"]) for p in m["pages"]]
     assert got == [("vol1", 3), ("vol1", 5), ("vol2", 1), ("vol2", 2)]
-    p0, _, p2, p3 = m["pages"]
+    p0, p1, p2, p3 = m["pages"]
     assert p0["edited_lines"] == 1 and p0["proofed"] and p0["translation_stale"]
     assert p2["image"] == "images/vol2_p0001.jpg" and p2["exif_orientation"] == 6
+    # 돌린 사진은 원본 바이트도 함께(다시 인코딩한 것만 남기면 되돌릴 수 없다)
+    assert p2["image_original"] == "images/orig/vol2_p0001.jpg"
+    assert files["images/orig/vol2_p0001.jpg"]["need"] == "image_orig"
     assert p2["line_count_mismatch"]
     assert p2["edited_lines"] is None
     assert p3["image"] is None and p3["missing_image"] and p3["layout"] is None
+    # 무결성: 권의 PDF와 쪽 그림마다 sha256
+    assert m["parts"][0]["sha256"] == "h:pdf/vol1_책.pdf"
+    assert p2["image_sha256"] == "h:images/vol2_p0001.jpg"
+    assert p2["image_original_sha256"] == "h:images/orig/vol2_p0001.jpg"
+    assert p3["image_sha256"] is None
+    # 고친 글: 교정한 쪽만 corrected_text(인식 글은 L2에 있으니 겹쳐 두지 않는다)
+    assert p0["corrected_text"] == "text/vol1_p0003.txt"
+    assert p1["corrected_text"] is None and "text/vol1_p0005.txt" not in files
+    assert p2["corrected_text"] == "text/vol2_p0001.txt"
+    assert all("text" not in p for p in m["pages"])
     assert files["text/vol1_p0003.txt"]["text"] == "天地玄" + nl + "𠀀子"
     assert files["translation/vol1_p0003.txt"]["text"] == "하늘과 땅"
     l2 = _validator("ocr_page.schema.json")
@@ -1646,11 +1674,60 @@ def test_local_export_l2_l3_validate_against_local_schemas(tmp_path):
             n3 += 1
     assert (n2, n3) == (4, 3)
     first = json.loads(files["ocr/vol1_p0003.json"]["text"])
-    assert first["ocr_engine"] == "ndlkotenocr-lite-web"
+    assert first["ocr_engine"] == "ndlkotenocr-lite-web@1.4.3"
     assert first["ocr_config"]["direction"] == "vertical_rtl"
+    # ocr_config는 스키마가 이름을 적은 키만
+    cfg_schema = _validator("ocr_page.schema.json").schema["properties"]["ocr_config"]
+    allowed = set(cfg_schema["oneOf"][1]["properties"])
+    assert set(first["ocr_config"]) <= allowed
     line = first["ocr_results"][0]["lines"][1]
     assert line["text"] == "𠀀字"  # L2는 인식기 원문(고친 글은 text/)
     assert [c["char"] for c in line["characters"]] == ["𠀀", "字"]
-    assert json.loads(files["ocr/vol2_p0001.json"]["text"])["ocr_engine"] == "llm:anthropic"
+    p5 = json.loads(files["ocr/vol1_p0005.json"]["text"])["ocr_results"][0]["lines"]
+    assert [x["text"] for x in p5] == ["黃", IVS_LINE, COMB_LINE]  # 정규화하지 않았다
+    assert p5[0]["characters"] and p5[1]["characters"] is None and p5[2]["characters"] is None
+    assert json.loads(files["ocr/vol2_p0001.json"]["text"])["ocr_engine"] == "llm:openai/gpt-x"
     lay = json.loads(files["layout/vol1_p0003.json"]["text"])
     assert lay["blocks"][0]["bbox"] == [800, 100, 960, 400]
+
+
+def test_searchable_pdf_font_glyphs_have_area(tmp_path):
+    """글자 층 글꼴의 모든 글자가 넓이 있는 모양(글자 칸 네모)을 가진다.
+
+    빈 모양이면 Chrome(PDFium)이 글자 상자를 0 크기로 잡아, 돌려 쓴 세로 줄을 고르지도 찾지도 못했다
+    (2026-11-29 headless Chrome 실측 — 가로 줄은 됐다).
+    글자 층은 Tr 3(보이지 않음)이라 모양이 화면에 나오지 않는다.
+    글자가 많아 짧은 loca가 넘치면 긴 loca로 바뀌는 자리도 본다.
+    """
+    import struct
+
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+console.log(JSON.stringify([5, 6000].map((n) => Array.from(W.glyphlessFont(n)))));
+""",
+    )
+    for n, raw in zip((5, 6000), out):
+        font = bytes(raw)
+        k = struct.unpack(">H", font[4:6])[0]
+        tabs = {}
+        for i in range(k):
+            tag, _, off, ln = struct.unpack(">4sIII", font[12 + 16 * i : 28 + 16 * i])
+            tabs[tag.decode()] = font[off : off + ln]
+        long_loca = struct.unpack(">h", tabs["head"][50:52])[0] == 1
+        assert long_loca == (n == 6000)
+        num = struct.unpack(">H", tabs["maxp"][4:6])[0]
+        assert num == n
+        fmt, size = (">I", 4) if long_loca else (">H", 2)
+        mul = 1 if long_loca else 2
+        raw_loca = tabs["loca"]
+        loca = [
+            struct.unpack(fmt, raw_loca[size * i : size * (i + 1)])[0] * mul for i in range(n + 1)
+        ]
+        assert loca[-1] == len(tabs["glyf"])
+        for i in range(n):
+            g = tabs["glyf"][loca[i] : loca[i + 1]]
+            assert len(g) >= 10, (n, i)
+            contours, x0, y0, x1, y1 = struct.unpack(">hhhhh", g[:10])
+            assert contours == 1 and x1 > x0 and y1 > y0, (n, i)

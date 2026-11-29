@@ -49,7 +49,7 @@ import {
 } from "./batch.js";
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
 import { browserApplied, jpegOrientation, orientMatrix, orientedSize } from "./exif.js";
-import { buildExport } from "./local-export.js";
+import { buildExport, withHashes } from "./local-export.js";
 import { imagePageSize, jpegInfo, makeSearchablePdf, pageTextLines } from "./pdf-writer.js";
 import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
@@ -171,8 +171,6 @@ function setView(v) {
   $("work").hidden = v !== "work";
   $("btn-to-work").hidden = !(v === "start" && state.queue.length);
   $("work-title").hidden = v !== "work";
-  // 작업 화면에서는 소개 문구 대신 묶음 이름을 보인다(위 띠가 붐비지 않게)
-  document.querySelector(".lede").hidden = v === "work";
   if (v === "work") {
     updateWorkTitle();
     requestAnimationFrame(drawPage);
@@ -958,7 +956,7 @@ function stagedPages() {
 
 function readerOk() {
   const k = state.kind;
-  if (!k) return "먼저 「무엇을 읽습니까」에서 하나를 고르세요.";
+  if (!k) return "먼저 「자료 종류」에서 하나를 고르세요.";
   if (!k.engine && !k.llm) return "이 자료는 여기서 읽지 않습니다 — 고른 칸 아래 안내를 보세요.";
   return "";
 }
@@ -2005,7 +2003,7 @@ function saveZip() {
 /**
  * 쪽 하나를 PDF에 넣을 그림으로. 출력: { image:{jpeg,width,height,components}, pxWidth, pxHeight, ptWidth, ptHeight }
  * - 바로 선 JPEG(방향 표지 없음)은 원본 바이트를 그대로 넣는다 — 다시 압축하지 않아 화질이 그대로다.
- * - PNG·돌린 사진·PDF 쪽은 읽을 때와 같은 그림(canvas)을 JPEG(품질 0.9)로 굳힌다. 줄 상자가 그 좌표계에 있다.
+ * - PNG·돌린 사진·PDF 쪽은 읽을 때와 같은 그림(canvas)을 JPEG(품질 0.95)로 굳힌다. 줄 상자가 그 좌표계에 있다.
  * - PDF 쪽은 원래 쪽 크기(pt)를 지킨다. 원본 PDF 쪽을 그대로 옮기지 않고 그림으로 다시 담는다(PDF 합치기 라이브러리 없이).
  */
 async function pdfPageImage(it) {
@@ -2020,7 +2018,7 @@ async function pdfPageImage(it) {
   }
   const canvas = await pageCanvas(it);
   try {
-    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.9));
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.95));
     if (!blob) throw new Error("쪽 그림을 JPEG로 바꾸지 못했습니다.");
     const jpeg = new Uint8Array(await blob.arrayBuffer());
     const info = jpegInfo(jpeg) || { width: canvas.width, height: canvas.height, components: 3 };
@@ -2078,6 +2076,12 @@ async function savePdf() {
  * - PDF는 원본 파일 그대로(권마다 한 번). 바로 선 이미지는 원본 바이트 그대로.
  * - 돌린 사진(EXIF 방향 ≠ 1)은 읽을 때와 같이 바로 세운 JPEG로 — 줄 상자가 그 좌표계에 있다.
  */
+/** 바이트의 sha256(16진 소문자) */
+async function sha256Hex(bytes) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function saveLocalZip() {
   if (pdfBusy) return;
   const items = exportItems()
@@ -2088,6 +2092,7 @@ async function saveLocalZip() {
   try {
     const { files, manifest } = buildExport(items);
     const entries = [];
+    const hashes = {};
     let k = 0;
     const needs = files.filter((f) => f.need).length;
     for (const f of files) {
@@ -2098,18 +2103,24 @@ async function saveLocalZip() {
       k += 1;
       setRunStatus(`zip 만드는 중 — 그림 ${k}/${needs}`);
       const it = f.need.item;
-      if (f.need.kind === "pdf" || (it.orient || 1) === 1) {
-        entries.push({ name: f.name, bytes: new Uint8Array(await it.file.arrayBuffer()) });
+      let bytes;
+      if (f.need.kind === "pdf" || f.need.kind === "image_orig" || (it.orient || 1) === 1) {
+        bytes = new Uint8Array(await it.file.arrayBuffer());
       } else {
+        // 돌린 사진을 바로 세워 다시 담는다 — 품질 0.95(원본은 images/orig/에 따로 들어간다)
         const canvas = await pageCanvas(it);
         try {
-          const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.92));
-          entries.push({ name: f.name, bytes: new Uint8Array(await blob.arrayBuffer()) });
+          const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.95));
+          if (!blob) throw new Error("사진을 JPEG로 바꾸지 못했습니다.");
+          bytes = new Uint8Array(await blob.arrayBuffer());
         } finally {
           releaseCanvas(canvas);
         }
       }
+      hashes[f.name] = await sha256Hex(bytes);
+      entries.push({ name: f.name, bytes });
     }
+    entries.unshift({ name: "manifest.json", text: JSON.stringify(withHashes(manifest, hashes), null, 2) });
     const zip = makeZip(entries);
     download(`${bundleBase(items)}_로컬앱.zip`, new Blob([zip], { type: "application/zip" }));
     const missing = manifest.pages.filter((p) => p.missing_image).length;

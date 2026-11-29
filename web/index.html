@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>고전서지 글자 읽기</title>
+  <title>Classical Text OCR</title>
   <meta name="description" content="스캔한 쪽 이미지에서 글자를 읽습니다. 계산은 이 브라우저 안에서만 합니다.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/app.css">
@@ -12,8 +12,7 @@
 <body>
   <!-- 위 띠: 두 상태(시작·작업) 공통 -->
   <header class="top">
-    <h1 class="brand">고전서지 글자 읽기</h1>
-    <span class="lede hide-m">계산은 모두 이 브라우저 안에서 합니다</span>
+    <h1 class="brand">Classical Text OCR</h1>
     <span class="work-title" id="work-title" hidden></span>
     <span class="grow"></span>
     <button type="button" class="ghost" id="btn-to-work" hidden>작업 화면으로</button>
@@ -23,13 +22,13 @@
   <!-- (가) 시작: 무엇을 읽나 → 쪽을 넣으세요 -->
   <main class="start" id="start">
     <section class="pick" aria-labelledby="h-kind">
-      <h2 id="h-kind">무엇을 읽습니까</h2>
+      <h2 id="h-kind">자료 종류</h2>
       <div class="kinds" role="radiogroup" aria-labelledby="h-kind" id="kinds"></div>
       <div class="model-line" id="model-line" role="status" aria-live="polite" hidden></div>
     </section>
 
     <section class="put" aria-labelledby="h-put">
-      <h2 id="h-put">쪽을 넣으세요</h2>
+      <h2 id="h-put">파일</h2>
       <!-- 휴대폰·태블릿(손가락으로 쓰는 화면)에서만 보인다 — 카메라 앱이 열린다. 찍을 때마다 아래 목록에 한 장씩 더해진다 -->
       <div class="cam-row" id="cam-row">
         <label class="btn primary cam" for="cam-input" id="cam-label">사진 찍기</label>
@@ -86,7 +85,7 @@
         <div class="menu" id="export-menu" role="menu" hidden>
           <button type="button" role="menuitem" class="mi" id="ex-text">텍스트 하나로<small>=== 파일 p.3 === 구분 줄을 넣은 한 파일</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-zip">쪽마다 .txt (zip)</button>
-          <button type="button" role="menuitem" class="mi" id="ex-pdf">검색되는 PDF<small>쪽 그림 위에 보이지 않는 글자 — 찾기·복사가 됩니다</small></button>
+          <button type="button" role="menuitem" class="mi" id="ex-pdf">검색되는 PDF<small>쪽 그림 위에 보이지 않는 글자 — 찾기·복사가 됩니다. PDF·PNG 쪽은 그림을 JPEG로 다시 담습니다</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-local">로컬 앱으로 이어 작업 (zip)<small>쪽 그림·줄 상자·고친 글·번역을 함께 — 고전서지 통합 브라우저에서 엽니다</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-copy">전체 복사</button>
           <div class="menu-opt" id="ex-scope"></div>
