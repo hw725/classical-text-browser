@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from core.document import write_json_atomic
+from core.safe_path import check_part_id as _safe_part
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +37,10 @@ def save_text_to_l4(
     출력: 저장된 파일 경로
     """
     pages_dir = doc_path / "L4_text" / "pages"
+    _safe_part(part_id)  # 폴더를 만들기 전에 거른다(core.safe_path)
     pages_dir.mkdir(parents=True, exist_ok=True)
 
-    file_path = pages_dir / f"{part_id}_page_{page_num:03d}.txt"
+    file_path = pages_dir / f"{_safe_part(part_id)}_page_{page_num:03d}.txt"
     # newline="" — Path.write_text는 Windows에서 CRLF로 쓴다(AGENTS 《LF 줄바꿈》)
     with open(file_path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
@@ -76,9 +78,10 @@ def save_punctuation_sidecar(
         return None
 
     pages_dir = doc_path / "L4_text" / "pages"
+    _safe_part(part_id)  # 폴더를 만들기 전에 거른다(core.safe_path)
     pages_dir.mkdir(parents=True, exist_ok=True)
 
-    file_path = pages_dir / f"{part_id}_page_{page_num:03d}_hwp_clean.json"
+    file_path = pages_dir / f"{_safe_part(part_id)}_page_{page_num:03d}_hwp_clean.json"
     data = {
         "source": source,
         "raw_text_length": raw_text_length,
@@ -120,9 +123,10 @@ def save_formatting_sidecar(
         return None
 
     pages_dir = doc_path / "L4_text" / "pages"
+    _safe_part(part_id)  # 폴더를 만들기 전에 거른다(core.safe_path)
     pages_dir.mkdir(parents=True, exist_ok=True)
 
-    file_path = pages_dir / f"{part_id}_page_{page_num:03d}_formatting.json"
+    file_path = pages_dir / f"{_safe_part(part_id)}_page_{page_num:03d}_formatting.json"
     data = {
         "taidu": [
             {"pos": t["pos"], "raise_chars": t["raise_chars"], "note": t.get("note", "")}
@@ -162,9 +166,10 @@ def save_translation_sidecar(
         return None
 
     pages_dir = doc_path / "L4_text" / "pages"
+    _safe_part(part_id)  # 폴더를 만들기 전에 거른다(core.safe_path)
     pages_dir.mkdir(parents=True, exist_ok=True)
 
-    file_path = pages_dir / f"{part_id}_page_{page_num:03d}_translation.txt"
+    file_path = pages_dir / f"{_safe_part(part_id)}_page_{page_num:03d}_translation.txt"
     with open(file_path, "w", encoding="utf-8", newline="") as f:  # LF 유지
         f.write(translation_text)
     logger.info("번역 사이드카 저장: %s (%d자)", file_path.name, len(translation_text))

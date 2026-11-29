@@ -35,6 +35,8 @@ from pathlib import Path
 
 import git
 
+from core.safe_path import check_repo_id as _safe_repo
+
 logger = logging.getLogger(__name__)
 
 # 산출물에 찍히는 접두어. 해시만 떠다니면 무엇의 해시인지 알 수 없다.
@@ -138,10 +140,10 @@ def corpus_snapshot(
     sources: list[dict] = []
 
     for doc_id in dict.fromkeys(document_ids):  # 중복 제거, 순서 유지
-        state = repo_state(library_path / "documents" / doc_id)
+        state = repo_state(library_path / "documents" / _safe_repo(doc_id))
         sources.append({"repo": f"documents/{doc_id}", **state})
     for interp_id in dict.fromkeys(interpretation_ids):
-        state = repo_state(library_path / "interpretations" / interp_id)
+        state = repo_state(library_path / "interpretations" / _safe_repo(interp_id))
         sources.append({"repo": f"interpretations/{interp_id}", **state})
 
     reproducible = bool(sources) and all(

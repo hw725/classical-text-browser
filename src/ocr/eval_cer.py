@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from core.safe_path import check_part_id as _safe_part
+
 
 @dataclass
 class PageCer:
@@ -145,7 +147,7 @@ def _reference_text(doc_path: Path, part_id: str, page: int) -> Optional[str]:
             return text
     except Exception:  # noqa: BLE001 — 교정 기록이 없으면 원문으로
         pass
-    l4 = doc_path / "L4_text" / "pages" / f"{part_id}_page_{page:03d}.txt"
+    l4 = doc_path / "L4_text" / "pages" / f"{_safe_part(part_id)}_page_{page:03d}.txt"
     if l4.exists():
         text = l4.read_text(encoding="utf-8")
         return text if text.strip() else None
@@ -156,7 +158,7 @@ def evaluate_page(doc_path: Path, part_id: str, page: int, variant_dict=None) ->
     """한 쪽의 L2(및 초안) CER을 잰다."""
     from ocr.correction_pass import block_text, compose_page_text, draft_is_stale, load_draft
 
-    l2 = _read_json(doc_path / "L2_ocr" / f"{part_id}_page_{page:03d}.json")
+    l2 = _read_json(doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{page:03d}.json")
     ref = _reference_text(doc_path, part_id, page)
     engine = (l2 or {}).get("ocr_engine")
     if l2 is None:
@@ -191,7 +193,7 @@ def evaluate_part(
         l2_dir = doc_path / "L2_ocr"
         pages = sorted(
             int(p.stem.rsplit("_page_", 1)[1])
-            for p in l2_dir.glob(f"{part_id}_page_*.json")
+            for p in l2_dir.glob(f"{_safe_part(part_id)}_page_*.json")
             if p.stem.rsplit("_page_", 1)[1].isdigit()
         )
     report = CerReport(doc_id=doc_id, part_id=part_id)

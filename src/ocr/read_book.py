@@ -19,16 +19,19 @@ import re
 from pathlib import Path
 from typing import Callable, Optional
 
+from core.safe_path import check_part_id as _safe_part
+
 PLAN_DIR = "read_plan"
 LEGACY_PLAN_FILE = "read_plan.json"  # v1.4.2 개발 중 한때 쓰던 자리(권 구분 없음) — 읽기만 한다
-_PART_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+_PART_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}\Z")
 
 
 def check_part_id(part_id: str) -> str:
     """권 id가 파일 이름에 써도 안전한가 — 경로 구분자·glob 문자를 막는다. 틀리면 ValueError."""
     if not _PART_RE.match(str(part_id or "")):
         raise ValueError(f"권 id가 올바르지 않습니다: {part_id!r} (영문·숫자·_·- 64자 이내)")
-    return part_id
+    # 글자는 맞아도 Windows 예약 이름(CON·NUL…)은 파일 이름이 되지 못한다 — 공통 규칙을 한 번 더
+    return _safe_part(part_id)
 
 
 def plan_path(doc_path: str | Path, part_id: str) -> Path:
@@ -145,7 +148,7 @@ def l4_is_hand_edited(doc_path: Path, part_id: str, page: int) -> bool:
         return False
     if not l4:
         return False
-    l2_path = doc_path / "L2_ocr" / f"{part_id}_page_{page:03d}.json"
+    l2_path = doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{page:03d}.json"
     if not l2_path.exists():
         return True
     try:

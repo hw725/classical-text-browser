@@ -123,8 +123,17 @@ def _set_active_dict_name(name: str) -> None:
 
 
 def _dict_name_to_path(name: str) -> str:
-    """사전 이름을 파일 경로로 변환한다. 예: 'variant_chars' → '.../resources/variant_chars.json'"""
-    return os.path.join(_get_resources_dir(), f"{name}.json")
+    """사전 이름을 파일 경로로 변환한다. 예: 'variant_chars' → '.../resources/variant_chars.json'
+
+    이름은 주소(`/api/variant-dicts/{name}`)에서 온다 — 사전 폴더 한 칸이 아니면
+    UnsafePathError(400).
+    검사가 없을 때는 `..%5C..%5Cx`로 서고 밖의 아무 `.json`이나 읽고(내보내기·조회) 덮어쓸 수 있었다
+    (2026-11-29 감사). 한글·공백이 든 기존 사전 이름은 그대로 통과한다(core.safe_path).
+    """
+    from core.safe_path import check_segment, inside
+
+    check_segment(name, "사전 이름")
+    return str(inside(_get_resources_dir(), f"{name}.json"))
 
 
 def _get_variant_dict(name: str | None = None):
@@ -468,7 +477,7 @@ async def api_create_variant_dict(body: CreateDictRequest):
     if not raw_name.startswith("variant_"):
         raw_name = f"variant_{raw_name}"
 
-    if not re.match(r"^variant_[a-zA-Z0-9_\-]+$", raw_name):
+    if not re.match(r"^variant_[a-zA-Z0-9_\-]+\Z", raw_name):
         return JSONResponse(
             {"error": "사전 이름은 영문, 숫자, 밑줄, 하이픈만 사용할 수 있습니다."},
             status_code=400,
@@ -492,7 +501,7 @@ async def api_copy_variant_dict(name: str, body: CopyDictRequest):
     if not new_name.startswith("variant_"):
         new_name = f"variant_{new_name}"
 
-    if not re.match(r"^variant_[a-zA-Z0-9_\-]+$", new_name):
+    if not re.match(r"^variant_[a-zA-Z0-9_\-]+\Z", new_name):
         return JSONResponse(
             {"error": "사전 이름은 영문, 숫자, 밑줄, 하이픈만 사용할 수 있습니다."},
             status_code=400,
@@ -508,6 +517,31 @@ async def api_copy_variant_dict(name: str, body: CopyDictRequest):
 
     shutil.copy2(src_path, dst_path)
     return {"status": "ok", "name": new_name}
+
+
+# 휴지통으로 보내는 PowerShell 명령. **경로는 명령 글자에 넣지 않고 환경변수로 넘긴다.**
+# 예전에는 `'{path}'`를 명령 문자열에 끼워 넣어, 이름에 작은따옴표가 든 사전(`x'); calc; ('`)을
+# 지우면 그 뒤가 PowerShell 명령으로 실행됐다(2026-11-29 감사, 재현 시험 tests/test_path_escape.py).
+# 환경변수 값은 PowerShell이 문자열 하나로만 읽는다 — 따옴표·세미콜론이 명령이 되지 않는다.
+_RECYCLE_PS = (
+    "Add-Type -AssemblyName Microsoft.VisualBasic; "
+    "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("
+    "$env:CTB_RECYCLE_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+)
+
+
+def _send_to_recycle_bin(path: str) -> None:
+    """파일 하나를 Windows 휴지통으로 보낸다. 실패하면 예외(호출부가 이름 바꾸기로 대신한다).
+
+    입력: path — 지울 파일(호출부가 _dict_name_to_path로 사전 폴더 안임을 확인한 값).
+    """
+    env = dict(os.environ, CTB_RECYCLE_PATH=str(path))
+    subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", _RECYCLE_PS],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
 
 
 @router.delete("/api/variant-dicts/{name}")
@@ -529,17 +563,7 @@ async def api_delete_variant_dict(name: str):
 
     # 휴지통으로 이동 (CLAUDE.md: 영구 삭제 금지)
     try:
-        subprocess.run(
-            [
-                "powershell",
-                "-Command",
-                f"Add-Type -AssemblyName Microsoft.VisualBasic; "
-                f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("
-                f"'{path}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
-            ],
-            check=True,
-            capture_output=True,
-        )
+        _send_to_recycle_bin(path)
     except Exception:
         # PowerShell 실패 시 (Linux 등) — 이름 변경으로 "삭제"
         trash_path = path + ".deleted"

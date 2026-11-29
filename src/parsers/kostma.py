@@ -30,9 +30,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
 from lxml import html as lxml_html
 
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ class KostmaFetcher(BaseFetcher):
         else:
             url = f"{_KOSTMA_BASE}/viewer/viewerDes?uci={item_id}"
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(url)
             response.raise_for_status()
 
@@ -185,7 +185,7 @@ class KostmaFetcher(BaseFetcher):
 
         # 개별 JPEG 다운로드
         jpeg_paths: list[Path] = []
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=60.0, follow_redirects=True) as client:
             for page_num, img in enumerate(img_infos, 1):
                 book_path = img["bookPath"]
                 fname = img["fname"]

@@ -34,6 +34,8 @@ from typing import Optional
 
 import regex
 
+from core.safe_path import check_part_id as _safe_part
+
 _NOISE_CHARS = set("〇○、。・，,.·□-—_|/\\1234567890 ")
 _PARA_STARTERS = ("○", "◎", "●", "【", "〔", "(", "（", "「", "第")
 # 가로쓰기에서는 「·(로 시작하는 줄이 문장 중간에서 흔히 꺾인다(《「擬人體」라는》, 《(1990)》) —
@@ -617,7 +619,7 @@ def page_directions(
             used["plan"] += 1
             continue
         votes = {True: 0, False: 0}
-        f = doc_path / "L2_ocr" / f"{part_id}_page_{page:03d}.json"
+        f = doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{page:03d}.json"
         if f.exists():
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
@@ -655,7 +657,7 @@ def export_document(
     doc_path = Path(doc_path)
     pages_dir = doc_path / "L4_text" / "pages"
     page_texts: dict[int, str] = {}
-    for f in sorted(pages_dir.glob(f"{part_id}_page_*.txt")):
+    for f in sorted(pages_dir.glob(f"{_safe_part(part_id)}_page_*.txt")):
         try:
             n = int(f.stem.rsplit("_", 1)[1])
         except ValueError:
@@ -670,7 +672,7 @@ def export_document(
 
     geometry: dict[int, list] = {}
     for n, text in page_texts.items():
-        f = doc_path / "L2_ocr" / f"{part_id}_page_{n:03d}.json"
+        f = doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{n:03d}.json"
         if not f.exists():
             continue
         try:

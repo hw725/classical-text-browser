@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
+
 from .base import OcrBlockResult, OcrEngineError
 from .image_utils import (
     DEFAULT_RENDER_SCALE,
@@ -145,7 +148,7 @@ class OcrPipeline:
         from core.document import page_rotation
 
         current_rotation = page_rotation(
-            Path(self.library_root) / "documents" / doc_id, part_id, page_number
+            Path(self.library_root) / "documents" / _safe_repo(doc_id), part_id, page_number
         )
         layout_rotation = int(layout.get("rotation") or 0)
         if layout_rotation != current_rotation:
@@ -177,7 +180,9 @@ class OcrPipeline:
 
             page_image = rotate_page_image(
                 load_page_image(image_path),
-                page_rotation(Path(self.library_root) / "documents" / doc_id, part_id, page_number),
+                page_rotation(
+                    Path(self.library_root) / "documents" / _safe_repo(doc_id), part_id, page_number
+                ),
             )
         else:
             # PDF에서 페이지 추출 시도
@@ -310,7 +315,8 @@ class OcrPipeline:
         # 호출자가 이미 doc_guidance 를 줬으면 그것을 존중한다. 좌표 기반 엔진은
         # 이 인자를 무시한다.
         if "doc_guidance" not in engine_kwargs:
-            guidance = load_document_guidance(Path(self.library_root) / "documents" / doc_id)
+            doc_dir = Path(self.library_root) / "documents" / _safe_repo(doc_id)
+            guidance = load_document_guidance(doc_dir)
             if guidance:
                 engine_kwargs["doc_guidance"] = guidance
 
@@ -460,7 +466,7 @@ class OcrPipeline:
 
         반환: (width, height) 정수 튜플, PDF가 없으면 None
         """
-        doc_path = Path(self.library_root) / "documents" / doc_id
+        doc_path = Path(self.library_root) / "documents" / _safe_repo(doc_id)
         pdf_path = resolve_part_pdf(doc_path, part_id)
         if pdf_path is None or not pdf_path.exists():
             return None
@@ -565,8 +571,14 @@ class OcrPipeline:
           core/document.py의 _layout_file_path()와 동일한 컨벤션.
           다권본에서 part_id를 파일명에 포함해 고유하게 식별한다.
         """
-        filename = f"{part_id}_page_{page_number:03d}.json"
-        layout_path = Path(self.library_root) / "documents" / doc_id / "L3_layout" / filename
+        filename = f"{_safe_part(part_id)}_page_{page_number:03d}.json"
+        layout_path = (
+            Path(self.library_root)
+            / "documents"
+            / _safe_repo(doc_id)
+            / "L3_layout"
+            / filename
+        )
 
         if not layout_path.exists():
             return None
@@ -590,8 +602,8 @@ class OcrPipeline:
 
         반환: 저장된 파일 경로
         """
-        filename = f"{part_id}_page_{page_number:03d}.json"
-        l2_dir = Path(self.library_root) / "documents" / doc_id / "L2_ocr"
+        filename = f"{_safe_part(part_id)}_page_{page_number:03d}.json"
+        l2_dir = Path(self.library_root) / "documents" / _safe_repo(doc_id) / "L2_ocr"
         l2_dir.mkdir(parents=True, exist_ok=True)
 
         output_path = l2_dir / filename
@@ -607,7 +619,7 @@ class OcrPipeline:
             from core.alignment import load_document_approvals
 
             approved = load_document_approvals(
-                Path(self.library_root) / "documents" / doc_id
+                Path(self.library_root) / "documents" / _safe_repo(doc_id)
             ).is_variant
             for i, item in enumerate(result.ocr_results):
                 bid = item.get("layout_block_id") or f"#{i}"
@@ -624,7 +636,7 @@ class OcrPipeline:
         from core.document import page_rotation
 
         data["rotation"] = page_rotation(
-            Path(self.library_root) / "documents" / doc_id, part_id, page_number
+            Path(self.library_root) / "documents" / _safe_repo(doc_id), part_id, page_number
         )
 
         if merge_with_existing and output_path.exists():

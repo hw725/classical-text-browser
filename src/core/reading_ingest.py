@@ -40,6 +40,8 @@ from typing import Optional
 
 # 저장소 id 규칙은 core.repo_id 하나다 — 따로 적으면 규칙을 바꿀 때 여기만 옛것으로 남는다(B-024).
 from core.repo_id import REPO_ID_PATTERN
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
 
 IMPORT_TAG = "reading-import"  # L6 translator.draft_id · L7 annotator.draft_id · 경계 reasons 표식
 COMMIT_PREFIX = "강독 결과 반영"
@@ -270,7 +272,12 @@ def _written_by_import(doc_path: Path, part_id: str, page: int) -> bool:
             return False
     except Exception:  # noqa: BLE001 — 이력을 못 읽으면 지키는 쪽으로
         return False
-    corr = doc_path / "L4_text" / "corrections" / f"{part_id}_page_{page:03d}_corrections.json"
+    corr = (
+        doc_path
+        / "L4_text"
+        / "corrections"
+        / f"{_safe_part(part_id)}_page_{page:03d}_corrections.json"
+    )
     if corr.exists():
         try:
             if json.loads(corr.read_text(encoding="utf-8")).get("corrections"):
@@ -492,7 +499,7 @@ def check_interp_id(library: Path, doc_id: str, interp_id: str) -> Path:
         raise ValueError(
             f"해석 저장소 id가 규칙에 맞지 않습니다: {interp_id!r} (영문 소문자로 시작, 64자)"
         )
-    path = Path(library) / "interpretations" / interp_id
+    path = Path(library) / "interpretations" / _safe_repo(interp_id)
     mf = path / "manifest.json"
     if mf.exists():
         try:
@@ -571,7 +578,7 @@ def _ours(entry: dict, who: str) -> bool:
 def _layer_pages(interp_path: Path, part_id: str) -> list[int]:
     pages: set[int] = set()
     for sub in ("L6_translation/main_text", "L7_annotation/main_text"):
-        for f in (interp_path / sub).glob(f"{part_id}_page_*.json"):
+        for f in (interp_path / sub).glob(f"{_safe_part(part_id)}_page_*.json"):
             m = re.search(r"_page_(\d+)", f.name)
             if m:
                 pages.add(int(m.group(1)))
@@ -891,7 +898,7 @@ def ingest_answer(
     interp_path = check_interp_id(
         library, doc_id, interp_id
     )  # 쓰기 전에 — 틀린 id로 L4를 바꾸지 않게
-    doc_path = library / "documents" / doc_id
+    doc_path = library / "documents" / _safe_repo(doc_id)
     chapter = ans["chapter"].strip()
 
     # 1) L4 교정

@@ -28,6 +28,8 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
+from core.url_guard import async_client as _guarded_client
+
 logger = logging.getLogger(__name__)
 
 # ── 상수 ──────────────────────────────────────────
@@ -87,7 +89,7 @@ async def detect_direct_download(url: str) -> dict[str, Any] | None:
     if not is_pdf_ext and not is_image_ext:
         # 확장자가 없으면 HEAD 요청으로 Content-Type 확인
         try:
-            async with httpx.AsyncClient(
+            async with _guarded_client(
                 timeout=_HTTP_TIMEOUT,
                 headers=_HTTP_HEADERS,
                 follow_redirects=True,
@@ -107,7 +109,7 @@ async def detect_direct_download(url: str) -> dict[str, Any] | None:
     # 2. 파일 크기 가져오기 (가능하면)
     file_size = None
     try:
-        async with httpx.AsyncClient(
+        async with _guarded_client(
             timeout=_HTTP_TIMEOUT,
             headers=_HTTP_HEADERS,
             follow_redirects=True,
@@ -308,7 +310,7 @@ async def _download_single_file(
 
     logger.info(f"다운로드 시작: {url} → {file_path.name}")
 
-    async with httpx.AsyncClient(
+    async with _guarded_client(
         timeout=httpx.Timeout(120.0, connect=15.0),
         headers=_HTTP_HEADERS,
         follow_redirects=True,
@@ -366,7 +368,7 @@ async def _download_image_bundle(
     # 1. 이미지 다운로드
     image_paths: list[Path] = []
 
-    async with httpx.AsyncClient(
+    async with _guarded_client(
         timeout=httpx.Timeout(60.0, connect=15.0),
         headers=_HTTP_HEADERS,
         follow_redirects=True,

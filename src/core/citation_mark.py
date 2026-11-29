@@ -22,6 +22,8 @@ from pathlib import Path
 from jsonschema import validate
 
 from core.document import write_json_atomic
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
 
 # ──────────────────────────────────────
 # 스키마 로드 (모듈 레벨 캐시)
@@ -56,7 +58,11 @@ def _citation_mark_file_path(interp_path: Path, part_id: str, page_num: int) -> 
         기존 L5/L6/L7 파일 네이밍 패턴과 동일하게 맞추되,
         L-레이어 디렉토리가 아닌 citation_marks/ 에 저장한다.
     """
-    return interp_path / "citation_marks" / f"{part_id}_page_{page_num:03d}_citation_marks.json"
+    return (
+        interp_path
+        / "citation_marks"
+        / f"{_safe_part(part_id)}_page_{page_num:03d}_citation_marks.json"
+    )
 
 
 def load_citation_marks(interp_path: str | Path, part_id: str, page_num: int) -> dict:
@@ -203,7 +209,7 @@ def list_all_citation_marks(interp_path: str | Path, part_id: str = "main") -> l
         return []
 
     all_marks = []
-    for f in sorted(cite_dir.glob(f"{part_id}_page_*_citation_marks.json")):
+    for f in sorted(cite_dir.glob(f"{_safe_part(part_id)}_page_*_citation_marks.json")):
         try:
             with open(f, encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -267,7 +273,7 @@ def resolve_citation_context(
 
     library_path = Path(library_path).resolve()
     interp_path = Path(interp_path).resolve()
-    doc_path = library_path / "documents" / doc_id
+    doc_path = library_path / "documents" / _safe_repo(doc_id)
 
     source = mark.get("source", {})
     block_id = source.get("block_id", "")

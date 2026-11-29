@@ -33,6 +33,7 @@ from typing import Any
 import httpx
 from lxml import html as lxml_html
 
+from core.url_guard import async_client as _guarded_client
 from parsers.base import BaseFetcher, BaseMapper, register_parser
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ class JsgFetcher(BaseFetcher):
         else:
             url = f"{_JSG_BASE}/dir/view?dataId={item_id}"
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(url)
             response.raise_for_status()
 
@@ -123,7 +124,7 @@ class JsgFetcher(BaseFetcher):
         title = raw_data.get("title", "")
 
         assets = []
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=30.0, follow_redirects=True) as client:
             for i, book_id in enumerate(book_ids):
                 # /jsgimg/view 페이지에서 총 이미지 수와 첫 이미지 ID 추출
                 viewer_url = f"{_JSG_BASE}/jsgimg/view?qCond=bookId&q={book_id}"
@@ -186,7 +187,7 @@ class JsgFetcher(BaseFetcher):
 
         # 개별 JPEG 다운로드
         jpeg_paths: list[Path] = []
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        async with _guarded_client(timeout=60.0, follow_redirects=True) as client:
             for page_num, img_id in enumerate(image_ids, 1):
                 img_url = f"{_JSG_BASE}/jsgimg/downloadImage?id={img_id}"
                 resp = await client.get(img_url)

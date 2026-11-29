@@ -18,9 +18,11 @@ import json
 import sys
 from pathlib import Path
 
+from core.safe_path import check_repo_id as _safe_repo
+
 
 def _doc_path(library: Path, doc_id: str) -> Path:
-    return library / "documents" / doc_id
+    return library / "documents" / _safe_repo(doc_id)
 
 
 def ensure_document(library: Path, doc_id: str, pdf: Path | None, title: str) -> Path:

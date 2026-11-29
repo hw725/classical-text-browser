@@ -35,6 +35,8 @@ from pathlib import Path
 from typing import Optional
 
 from core.document import get_corrected_text
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
 
 logger = logging.getLogger(__name__)
 
@@ -836,10 +838,10 @@ def align_page(
       L2 블록 텍스트를 개별적으로도 검색하여 위치를 추정한다.
     """
     results: list[BlockAlignment] = []
-    doc_path = Path(library_root) / "documents" / doc_id
+    doc_path = Path(library_root) / "documents" / _safe_repo(doc_id)
 
     # ── L2 OCR 결과 로드 ──
-    l2_filename = f"{part_id}_page_{page_number:03d}.json"
+    l2_filename = f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     l2_path = doc_path / "L2_ocr" / l2_filename
     l2_data = _load_json(str(l2_path))
 
@@ -863,7 +865,7 @@ def align_page(
 
     if not ref_text:
         # 교정 결과도 없고 원본도 없는 경우
-        l4_filename = f"{part_id}_page_{page_number:03d}.txt"
+        l4_filename = f"{_safe_part(part_id)}_page_{page_number:03d}.txt"
         l4_path = doc_path / "L4_text" / "pages" / l4_filename
         ref_text = _load_text(str(l4_path))
 

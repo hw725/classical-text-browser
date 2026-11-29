@@ -597,7 +597,16 @@ class PaddleOcrEngine(BaseOcrEngine):
         kwargs:
           paddle_lang: PaddleOCR 언어 코드 오버라이드 (공유 인스턴스 mutation 없음).
                        지정하면 해당 언어의 캐시된 인스턴스를 사용한다.
+                       PADDLE_LANGUAGES에 없는 값은 ValueError — 요청 본문에서 오는 값이라
+                       아무 문자열이나 받으면 언어마다 모델을 새로 받아 캐시가 끝없이 늘었다
+                       (2026-11-29 감사). 워커로 넘기기 **전에** 거른다.
         """
+        lang_override = kwargs.get("paddle_lang")
+        if lang_override is not None and lang_override not in PADDLE_LANGUAGES:
+            raise ValueError(
+                f"PaddleOCR 언어 {str(lang_override)[:20]!r}는 지원하지 않습니다 — "
+                f"{', '.join(PADDLE_LANGUAGES)} 중 하나를 고르세요."
+            )
         if self._worker_python:
             if not self.is_available():
                 raise OcrEngineUnavailableError(

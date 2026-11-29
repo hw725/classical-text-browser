@@ -49,6 +49,8 @@ from core.library import (
     trash_document,
 )
 from core.repo_id import REPO_ID_RULE_TEXT, is_valid_repo_id
+from core.safe_path import check_part_id as _safe_part
+from core.safe_path import check_repo_id as _safe_repo
 
 logger = logging.getLogger(__name__)
 
@@ -194,8 +196,9 @@ def _rotation_effect(
             return True
         return int(data.get("rotation") or 0) != int(target)
 
-    l2 = {p.name for p in (doc_path / "L2_ocr").glob(f"{part_id}_page_*.json") if _mismatch(p)}
-    l3 = {p.name for p in (doc_path / "L3_layout").glob(f"{part_id}_page_*.json") if _mismatch(p)}
+    pattern = f"{_safe_part(part_id)}_page_*.json"
+    l2 = {p.name for p in (doc_path / "L2_ocr").glob(pattern) if _mismatch(p)}
+    l3 = {p.name for p in (doc_path / "L3_layout").glob(pattern) if _mismatch(p)}
     return {"l2_pages": len(l2), "l3_pages": len(l3), "pages": len(l2 | l3)}
 
 
@@ -396,7 +399,7 @@ def _auto_create_default_interpretation(
     interp_id = base
     try:
         n = 1
-        while (Path(library_path) / "interpretations" / interp_id).exists():
+        while (Path(library_path) / "interpretations" / _safe_repo(interp_id)).exists():
             n += 1
             interp_id = f"{base}_{n}"
         create_interpretation(
@@ -1044,7 +1047,7 @@ async def api_create_from_files(
         except Exception as e:  # noqa: BLE001
             logger.exception("add_document 실패 — 디스크 정리")
             shutil.rmtree(
-                Path(_library_path) / "documents" / doc_id,
+                Path(_library_path) / "documents" / _safe_repo(doc_id),
                 ignore_errors=True,
             )
             return JSONResponse(
@@ -1123,7 +1126,8 @@ async def api_create_from_files(
 
         return {
             "document_id": doc_id,
-            "doc_path": str(doc_path),
+            # 서고 기준 상대 경로(절대 경로를 응답에 싣지 않는다) — 같은 파일 673행 응답과 같은 꼴
+            "doc_path": f"documents/{doc_id}",
             "title": effective_title,
             "asset_count": len(image_paths) + len(pdf_inputs),
             "image_count": len(image_paths),
@@ -3201,7 +3205,7 @@ def api_text_layer_pdf_status(doc_id: str, part_id: str):
     "언제 텍스트 레이어를 입힌 것인지"를 보여 줄 수 있다.
     """
     doc_path = require_repo_path("documents", doc_id)
-    embedded = doc_path / "exports" / f"{part_id}_text.pdf"
+    embedded = doc_path / "exports" / f"{_safe_part(part_id)}_text.pdf"
     if not embedded.exists():
         return {"exists": False, "size_bytes": 0, "modified_at": None}
 
@@ -3223,7 +3227,7 @@ def api_download_text_layer_pdf(doc_id: str, part_id: str):
     출력: PDF 파일 응답. 아직 입히지 않았으면 404.
     """
     doc_path = require_repo_path("documents", doc_id)
-    embedded = doc_path / "exports" / f"{part_id}_text.pdf"
+    embedded = doc_path / "exports" / f"{_safe_part(part_id)}_text.pdf"
     if not embedded.exists():
         return JSONResponse(
             {

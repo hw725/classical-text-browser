@@ -18,6 +18,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core.safe_path import check_not_unc
+from core.safe_path import check_repo_id as _safe_repo
+from core.safe_path import check_segment as _check_segment
+from core.safe_path import inside as _inside
+
 
 def init_library(path: str | Path) -> Path:
     """서고 디렉토리 구조를 생성한다.
@@ -30,6 +35,8 @@ def init_library(path: str | Path) -> Path:
         FileExistsError: 해당 경로에 이미 서고(library_manifest.json)가 있을 때.
             → 해결: 다른 경로를 지정하거나 기존 서고를 사용하세요.
     """
+    # UNC는 resolve만으로 SMB 접속(NTLM 인증)이 나간다 — 먼저 거부한다(core.safe_path.check_not_unc)
+    check_not_unc(path, "서고 경로")
     library_path = Path(path).resolve()
 
     if (library_path / "library_manifest.json").exists():
@@ -149,7 +156,7 @@ def trash_document(library_path: str | Path, doc_id: str) -> dict:
         PermissionError: 다른 프로그램이 폴더를 잡고 있어 옮기지 못했을 때(원본은 그대로).
     """
     library_path = Path(library_path).resolve()
-    doc_dir = library_path / "documents" / doc_id
+    doc_dir = library_path / "documents" / _safe_repo(doc_id)
 
     if not doc_dir.exists():
         raise FileNotFoundError(f"문헌을 찾을 수 없습니다: {doc_id}\n→ 해결: 문헌 ID를 확인하세요.")
@@ -176,7 +183,7 @@ def trash_interpretation(library_path: str | Path, interp_id: str) -> dict:
         PermissionError: 다른 프로그램이 폴더를 잡고 있어 옮기지 못했을 때(원본은 그대로).
     """
     library_path = Path(library_path).resolve()
-    interp_dir = library_path / "interpretations" / interp_id
+    interp_dir = library_path / "interpretations" / _safe_repo(interp_id)
 
     if not interp_dir.exists():
         raise FileNotFoundError(
@@ -252,7 +259,14 @@ def restore_from_trash(library_path: str | Path, trash_type: str, trash_name: st
         PermissionError: 다른 프로그램이 폴더를 잡고 있어 옮기지 못했을 때(휴지통에 그대로).
     """
     library_path = Path(library_path).resolve()
-    trash_path = library_path / ".trash" / trash_type / trash_name
+    # 종류는 둘 중 하나, 휴지통 이름은 폴더 한 칸이어야 한다 — `..\\`가 든 이름이 서고 밖 폴더를
+    # 서고 안으로 끌어오거나, 원래 id 칸이 서고 밖을 가리키지 않게(2026-11-29 감사, core.safe_path).
+    if trash_type not in ("documents", "interpretations"):
+        raise ValueError(
+            f"휴지통 종류는 documents·interpretations 중 하나여야 합니다: {trash_type!r}"
+        )
+    _check_segment(trash_name, "휴지통 이름")
+    trash_path = _inside(library_path / ".trash" / trash_type, trash_name)
 
     if not trash_path.exists():
         raise FileNotFoundError(
@@ -268,7 +282,7 @@ def restore_from_trash(library_path: str | Path, trash_type: str, trash_name: st
             f"휴지통 폴더명 형식이 올바르지 않습니다: {trash_name}\n"
             "→ 예상 형식: 20260220T153000_original_id"
         )
-    original_id = parts[1]
+    original_id = _safe_repo(parts[1], "휴지통 항목의 원래 id")
 
     restore_target = library_path / trash_type / original_id
     if restore_target.exists():

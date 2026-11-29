@@ -12,6 +12,7 @@ from pathlib import Path
 
 from core.annotation import _gen_annotation_id, load_annotations, save_annotations
 from core.document import write_json_atomic
+from core.safe_path import check_part_id as _safe_part
 
 # ──────────────────────────────────────
 # 내보내기 (Export)
@@ -50,7 +51,7 @@ def export_dictionary(
     elif ann_dir.exists():
         pages = sorted(
             _extract_page_num(f.name)
-            for f in ann_dir.glob(f"{part_id}_page_*_annotation.json")
+            for f in ann_dir.glob(f"{_safe_part(part_id)}_page_*_annotation.json")
             if _extract_page_num(f.name) is not None
         )
     else:

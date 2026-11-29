@@ -77,7 +77,7 @@ _PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 # 다른 글이 들어가면 프로바이더가 무시하고 medium으로 돌므로, 저장할 때 막아 화면과 실제를 맞춘다.
 _EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 # 모델 이름 모양 — Ollama(`kimi-k3:cloud`)·OpenAI(`gpt-6.1-sol`) 둘 다. 공백·따옴표·= 은 받지 않는다
-_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 
 _LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 

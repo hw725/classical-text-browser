@@ -55,6 +55,7 @@ from pathlib import Path
 import fitz
 
 from core.document import get_pdf_path, page_rotation
+from core.safe_path import check_part_id as _safe_part
 
 logger = logging.getLogger(__name__)
 
@@ -149,12 +150,12 @@ def _l2_path(doc_path: Path, part_id: str, page_num: int) -> Path:
     컨벤션은 pipeline._save_ocr_result()와 같아야 한다:
     L2_ocr/{part_id}_page_{NNN}.json
     """
-    return doc_path / "L2_ocr" / f"{part_id}_page_{page_num:03d}.json"
+    return doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{page_num:03d}.json"
 
 
 def _l3_path(doc_path: Path, part_id: str, page_num: int) -> Path:
     """L3 레이아웃 파일 경로를 조립한다. (배율 계산에만 쓴다)"""
-    return doc_path / "L3_layout" / f"{part_id}_page_{page_num:03d}.json"
+    return doc_path / "L3_layout" / f"{_safe_part(part_id)}_page_{page_num:03d}.json"
 
 
 def _read_json(path: Path) -> dict | None:
@@ -615,7 +616,7 @@ def embed_text_layer(
     if output_path is None:
         export_dir = doc_path / "exports"
         export_dir.mkdir(parents=True, exist_ok=True)
-        output_path = export_dir / f"{part_id}_text.pdf"
+        output_path = export_dir / f"{_safe_part(part_id)}_text.pdf"
     else:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)

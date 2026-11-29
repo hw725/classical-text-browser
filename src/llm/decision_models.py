@@ -60,7 +60,7 @@ SLOTS = tuple(DEFAULTS)
 
 # OpenRouter 모델 id 모양 — 《업체/이름》(별칭은 앞에 ~, 무료판은 뒤에 :free).
 # 화면에서 온 값을 본문에 넣기 전에 거른다
-_MODEL_ID_RE = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*$")
+_MODEL_ID_RE = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*\Z")
 
 # 판정 플랫폼 — 지금은 OpenRouter만 쓴다(사용자 결정 2026-10-17).
 # 나머지는 화면에 《추가 예정》으로만 보인다

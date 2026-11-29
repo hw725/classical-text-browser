@@ -42,6 +42,7 @@ from core.library import (
     list_interpretations,
     trash_interpretation,
 )
+from core.safe_path import check_repo_id as _safe_repo
 
 logger = logging.getLogger(__name__)
 
@@ -1051,7 +1052,7 @@ def api_discard_empty_interpretations(doc_id: str):
         if interp.get("source_document_id") != doc_id:
             continue
 
-        interp_path = _library_path / "interpretations" / interp_id
+        interp_path = _library_path / "interpretations" / _safe_repo(interp_id)
         files = _interpretation_content_files(interp_path)
         if files:
             kept.append({"interp_id": interp_id, "content_count": len(files)})

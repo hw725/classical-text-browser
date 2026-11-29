@@ -11,6 +11,8 @@ import re
 import time
 from pathlib import Path
 
+from core.safe_path import check_not_unc
+
 logger = logging.getLogger(__name__)
 
 # ── 전역 상태 ─────────────────────────────────
@@ -101,6 +103,9 @@ def configure_library(library_path: str | Path):
         - 최근 서고 목록에 추가한다.
         - Git 건강 검사를 수행한다.
     """
+    # UNC(\\서버\공유)는 resolve·존재 확인만으로 SMB 접속과 NTLM 인증이 나간다 — 먼저 거부한다
+    # (2026-11-29 감사, core.safe_path.check_not_unc)
+    check_not_unc(library_path, "서고 경로")
     resolved = Path(library_path).resolve()
     set_library_path(resolved)
 

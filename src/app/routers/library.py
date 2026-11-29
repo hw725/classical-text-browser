@@ -479,6 +479,21 @@ async def api_set_remote(body: SetRemoteRequest):
             status_code=400,
         )
 
+    # 원격 주소 검사(2026-11-29 감사): `-`로 시작하면 git이 옵션으로 읽고, `ext::`·`fd::`는 git이
+    # 명령을 실행하는 전송이며, UNC(`\\서버\공유`)는 존재 확인만으로 NTLM 인증이 나간다.
+    from core.safe_path import is_unc_path
+
+    url = (body.remote_url or "").strip()
+    bad_scheme = url.lower().startswith(("ext::", "fd::"))
+    if not url or url.startswith("-") or bad_scheme or is_unc_path(url):
+        return JSONResponse(
+            {
+                "error": "원격 주소로 쓸 수 없는 값입니다 — https://… 또는 git@호스트:경로 꼴의 "
+                "주소를 넣으세요(네트워크 공유 경로·명령 전송 주소는 받지 않습니다)."
+            },
+            status_code=400,
+        )
+
     try:
         # 기존 origin 제거 (있으면)
         subprocess.run(
@@ -486,9 +501,9 @@ async def api_set_remote(body: SetRemoteRequest):
             cwd=str(repo_dir),
             capture_output=True,
         )
-        # 새 origin 추가
+        # 새 origin 추가 — `--` 뒤에 두어 값이 옵션으로 읽히지 않게 한다
         result = subprocess.run(
-            ["git", "remote", "add", "origin", body.remote_url],
+            ["git", "remote", "add", "--", "origin", url],
             cwd=str(repo_dir),
             capture_output=True,
             text=True,
@@ -963,9 +978,21 @@ async def api_set_llm_keys(body: LlmKeysRequest):
 
 @router.get("/api/settings/ollama")
 async def api_detect_ollama(base_url: str | None = Query(None)):
-    """Ollama가 도는지, 어떤 모델이 있는지 (D-102). 사람에게 묻지 않고 직접 확인한다."""
+    """Ollama가 도는지, 어떤 모델이 있는지 (D-102). 사람에게 묻지 않고 직접 확인한다.
+
+    base_url은 **이 PC 주소(루프백)만** 받는다(core.url_guard.check_loopback_url) — 요청이 준 주소로
+    서버가 접속하므로, 검사가 없으면 이 서버를 시켜 내부망(공유기·169.254.169.254 등)을 두드릴 수
+    있었다(2026-11-29 감사). 주지 않으면 설정된 주소를 쓴다(그 값은 설정 파일에서 온다).
+    """
     from core.env_settings import detect_ollama
 
+    if base_url:
+        from core.url_guard import UnsafeUrlError, check_loopback_url
+
+        try:
+            base_url = check_loopback_url(base_url, "Ollama 주소")
+        except UnsafeUrlError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
     return await asyncio.to_thread(detect_ollama, base_url)
 
 

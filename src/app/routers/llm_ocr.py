@@ -29,6 +29,7 @@ from app._state import (
     get_library_path,
     require_repo_path,
 )
+from core.safe_path import check_part_id as _safe_part
 
 router = APIRouter(tags=["llm_ocr"])
 logger = logging.getLogger(__name__)
@@ -1471,7 +1472,7 @@ async def api_page_survey(doc_id: str, part_id: str, body: PageSurveyRequest):
             cnt = 0
             for layer in ("L2_ocr", "L3_layout"):
                 for n in range(r["from"], r["to"] + 1):
-                    f = doc_dir / layer / f"{part_id}_page_{n:03d}.json"
+                    f = doc_dir / layer / f"{_safe_part(part_id)}_page_{n:03d}.json"
                     if f.exists():
                         try:
                             stamp = int(
@@ -1653,7 +1654,7 @@ class CorrectionApplyRequest(BaseModel):
 
 
 def _load_l2_page(doc_path: Path, part_id: str, page_number: int) -> dict | None:
-    l2_path = doc_path / "L2_ocr" / f"{part_id}_page_{page_number:03d}.json"
+    l2_path = doc_path / "L2_ocr" / f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     if not l2_path.exists():
         return None
     return json.loads(l2_path.read_text(encoding="utf-8"))
@@ -2222,7 +2223,7 @@ async def api_get_ocr_result(
 
     import json as _json
 
-    filename = f"{part_id}_page_{page_number:03d}.json"
+    filename = f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     legacy_filename = f"page_{page_number:03d}.json"
     ocr_path = require_repo_path("documents", doc_id) / "L2_ocr" / filename
 
@@ -2266,7 +2267,7 @@ async def api_delete_ocr_result(
             status_code=404,
         )
 
-    filename = f"{part_id}_page_{page_number:03d}.json"
+    filename = f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     legacy_filename = f"page_{page_number:03d}.json"
     ocr_path = doc_path / "L2_ocr" / filename
 
@@ -2330,7 +2331,7 @@ async def api_delete_ocr_block_result(
 
     import json as _json
 
-    filename = f"{part_id}_page_{page_number:03d}.json"
+    filename = f"{_safe_part(part_id)}_page_{page_number:03d}.json"
     legacy_filename = f"page_{page_number:03d}.json"
     ocr_path = doc_path / "L2_ocr" / filename
 
@@ -3005,7 +3006,7 @@ async def api_run_ocr_batch(doc_id: str, part_id: str, body: OcrBatchRequest):
             return False
         if not l4:
             return False
-        l2_path = dp / "L2_ocr" / f"{pid}_page_{page:03d}.json"
+        l2_path = dp / "L2_ocr" / f"{_safe_part(pid)}_page_{page:03d}.json"
         if not l2_path.exists():
             return True
         try:

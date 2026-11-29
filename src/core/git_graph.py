@@ -15,6 +15,7 @@ from pathlib import Path
 import git
 
 from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks
+from core.safe_path import check_repo_id as _safe_repo
 
 # ──────────────────────────────────────
 # trailer 파싱
@@ -359,8 +360,8 @@ def get_git_graph_data(
     출력: {original: {...}, interpretation: {...}, links: [...], pagination: {...}}.
     """
     library_path = Path(library_path).resolve()
-    doc_path = library_path / "documents" / doc_id
-    interp_path = library_path / "interpretations" / interp_id
+    doc_path = library_path / "documents" / _safe_repo(doc_id)
+    interp_path = library_path / "interpretations" / _safe_repo(interp_id)
 
     # 원본 저장소 커밋
     orig_selected_branch = original_branch

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from core.reading_ingest import CHAPTER_NOTES as _CHAPTER_NOTES  # 저장과 조립이 같은 표를 쓴다
+from core.safe_path import check_repo_id as _safe_repo
 
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
@@ -59,7 +60,7 @@ def assemble_notes(library: str | Path, doc_id: str, part_id: str, interp_id: st
     from ocr.read_book import check_part_id
 
     library = Path(library)
-    doc_path = library / "documents" / doc_id
+    doc_path = library / "documents" / _safe_repo(doc_id)
     check_part_id(part_id)
     interp_path = check_interp_id(library, doc_id, interp_id)  # 경로 이탈·다른 문헌 막기
     if not interp_path.exists():

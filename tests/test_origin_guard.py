@@ -1,0 +1,278 @@
+"""이 PC 브라우저를 거친 다른 출처의 요청(CSRF)을 막는다 — app/request_guard.py.
+
+2026-11-29 보안 감사.
+
+위협: 악성 웹사이트가 사용자 브라우저를 시켜 `http://127.0.0.1:<포트>/api/…`를 부른다. CORS가 없어
+응답은 못 읽지만 **요청은 실행된다** — FastAPI는 Content-Type 없는 본문을 JSON으로 풀어서
+`fetch(u, {method:"POST", mode:"no-cors", body: Blob([JSON])})` 하나로 JSON 라우트 전부가 돌았다.
+
+판정표(request_guard.origin_problem):
+  ① Sec-Fetch-Site가 있으면 same-origin·none만 통과(same-site·cross-site 거부, 메서드 무관).
+     예외: /api/가 아닌 경로의 GET·HEAD + Sec-Fetch-Mode: navigate(다른 곳 링크로 첫 화면 열기).
+  ② 그 머리가 없고 상태를 바꾸는 메서드인데 Origin이 있으면 이 서버 출처(루프백 이름 + 같은
+  포트)여야 한다.
+  ③ 둘 다 없으면 통과(명령줄·스크립트·시험).
+  + /api/ 아래 POST·PUT·PATCH·DELETE에 본문이 있는데 Content-Type이 없으면 415.
+"""
+
+from __future__ import annotations
+
+import inspect
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import request_guard as rg
+from app.server import app
+
+STATIC_JS = Path(__file__).resolve().parent.parent / "src" / "app" / "static"
+H = "127.0.0.1:8000"
+
+
+# ── 판정표(순수 함수) ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "blocked"),
+    [
+        # ① Sec-Fetch-Site
+        ("POST", "/api/x", {"sec-fetch-site": "cross-site"}, True),
+        ("DELETE", "/api/x", {"sec-fetch-site": "cross-site"}, True),
+        ("GET", "/api/x", {"sec-fetch-site": "cross-site"}, True),  # 쓰기를 하는 GET이 있다
+        ("GET", "/api/x", {"sec-fetch-site": "same-site"}, True),  # 같은 PC 다른 포트의 앱
+        ("POST", "/api/x", {"sec-fetch-site": "same-origin"}, False),
+        ("GET", "/api/x", {"sec-fetch-site": "none"}, False),  # 주소창·북마크
+        ("GET", "/", {"sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate"}, False),
+        (
+            "GET",
+            "/static/js/x.js",
+            {"sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors"},
+            True,
+        ),
+        ("GET", "/api/x", {"sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate"}, True),
+        ("POST", "/", {"sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate"}, True),
+        # ② Origin만 있을 때(옛 브라우저)
+        ("POST", "/api/x", {"origin": "https://evil.example", "host": H}, True),
+        ("POST", "/api/x", {"origin": "null", "host": H}, True),
+        ("POST", "/api/x", {"origin": "http://127.0.0.1:9999", "host": H}, True),  # 다른 포트
+        ("POST", "/api/x", {"origin": "http://127.0.0.1:8000", "host": H}, False),
+        ("POST", "/api/x", {"origin": "http://localhost:8000", "host": H}, False),
+        ("PUT", "/api/x", {"origin": "http://[::1]:8000", "host": H}, False),
+        ("GET", "/api/x", {"origin": "https://evil.example", "host": H}, False),  # GET은 ①이 맡는다
+        # ③ 머리 없음
+        ("POST", "/api/x", {"host": H}, False),
+    ],
+)
+def test_origin_decision_table(method, path, headers, blocked):
+    assert (rg.origin_problem(method, path, headers) is not None) is blocked
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "rejected"),
+    [
+        ("POST", "/api/x", {"content-length": "10"}, True),
+        ("PUT", "/api/x", {"transfer-encoding": "chunked"}, True),
+        ("POST", "/api/x", {"content-length": "10", "content-type": "application/json"}, False),
+        ("POST", "/api/x", {"content-length": "0"}, False),
+        ("POST", "/api/x", {}, False),
+        ("GET", "/api/x", {"content-length": "10"}, False),
+        ("POST", "/static/x", {"content-length": "10"}, False),
+    ],
+)
+def test_content_type_decision_table(method, path, headers, rejected):
+    assert (rg.content_type_problem(method, path, headers) is not None) is rejected
+
+
+@pytest.mark.parametrize(
+    ("path", "bad"),
+    [
+        ("/api/documents/d1", False),
+        ("/api/documents/d1/parts/vol1/pages/1/ocr", False),
+        ("/api/variant-dicts/variant_내 사전", False),
+        ("/api/documents/..\\x", True),
+        ("/api/documents/../x", True),
+        ("/api/documents/./x", True),
+        ("/api/documents/C:x", True),
+        ("/api/documents/x\x00", True),
+        ("/api/documents/x\n", True),
+    ],
+)
+def test_path_decision_table(path, bad):
+    assert (rg.path_problem(path) is not None) is bad
+
+
+# ── 앱에 붙었는가(통합) ─────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """빈 서고 하나. 다른 출처 요청이 서고를 바꾸지 못하는지 본다."""
+    from app._state import set_library_path
+    from core.library import init_library
+
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    lib = tmp_path / "lib"
+    init_library(lib)
+    set_library_path(lib.resolve())
+    with TestClient(app, base_url="http://127.0.0.1:8000") as c:
+        yield c, tmp_path
+
+
+CROSS = {
+    "Origin": "https://evil.example",
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "no-cors",
+}
+OLD_BROWSER_CROSS = {"Origin": "https://evil.example"}
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        # 서고 전환·생성·백업·복원 — 임의 경로를 받는 설계라 Origin 규칙이 유일한 방어다
+        ("POST", "/api/library/switch", {"path": "C:/x"}),
+        ("POST", "/api/library/init", {"path": "C:/x"}),
+        ("POST", "/api/library/quick-start", None),
+        ("POST", "/api/library/restore", {"backup_path": "C:/x", "restore_path": "C:/y"}),
+        ("POST", "/api/library/backup", None),
+        ("POST", "/api/settings/backup-path", {"path": "C:/x"}),
+        ("DELETE", "/api/documents/d1", None),
+        ("POST", "/api/interpretations", {"interp_id": "x"}),
+    ],
+)
+@pytest.mark.parametrize("headers", [CROSS, OLD_BROWSER_CROSS], ids=["sec-fetch", "origin-only"])
+def test_cross_origin_state_changes_are_403(client, method, url, body, headers):
+    c, _ = client
+    r = c.request(method, url, json=body, headers=headers)
+    assert r.status_code == 403, r.text
+    assert "다른 웹사이트" in r.json()["error"]
+
+
+# 상태를 바꾸는 GET — 메서드를 바꾸면 라우트·화면이 같이 바뀌어 이번에는 그대로 둔다. 대신 다른
+# 출처의
+# GET을 ① 규칙이 막는 것을 하나씩 고정한다. **새 GET이 쓰기를 하게 되면 이 표에 더한다**
+# (test_get_routes_that_write_are_listed가 GET 함수 본문의 직접 쓰기를 찾아 표와 대조한다).
+GET_ROUTES_THAT_WRITE = {
+    "/api/library/git-health": "서고 git 오염을 발견하면 수리(repair_git_contamination)",
+    "/api/settings/decision-models": "?check=true면 서버 키로 OpenRouter를 부른다(비용)",
+    "/api/llm/accounts": "Ollama 모델 받기(pull)를 띄울 수 있다",
+    "/api/interpretations/{interp_id}/dependency": "dependency.json을 다시 쓴다",
+    "/api/interpretations/{interp_id}/entities/page/{page_num}": "옛 단위 이관을 쓰고 커밋한다",
+    "/api/interpretations/{interp_id}/entities/{entity_type}": "옛 단위 이관을 쓰고 커밋한다",
+}
+
+
+def test_get_routes_that_write_table_matches_app():
+    gets = {r.path for r in app.routes if "GET" in getattr(r, "methods", set())}
+    for p in GET_ROUTES_THAT_WRITE:
+        assert p in gets, p
+
+
+def test_get_routes_that_write_are_listed():
+    """GET 함수 본문에 직접 쓰기(저장·커밋·수리·subprocess)가 보이면 위 표에 있어야 한다.
+
+    한계: 도우미 함수 속의 쓰기는 보지 못한다(위 표의 나머지 다섯이 그 꼴이다 — 감사로 찾았다).
+    """
+    pat = re.compile(
+        r"write_json_atomic|\.write_text\(|\.write_bytes\(|git_commit\w*\(|subprocess\.|"
+        r"\.unlink\(|shutil\.|repair_\w+\(|migrate_\w+\(|\.commit\("
+    )
+    found = set()
+    for r in app.routes:
+        if "GET" in getattr(r, "methods", set()) and r.path.startswith("/api/"):
+            if pat.search(inspect.getsource(r.endpoint)):
+                found.add(r.path)
+    assert found <= set(GET_ROUTES_THAT_WRITE), (
+        f"표에 없는 쓰기 GET: {sorted(found - set(GET_ROUTES_THAT_WRITE))}"
+    )
+
+
+@pytest.mark.parametrize("path", sorted(GET_ROUTES_THAT_WRITE))
+def test_cross_site_get_that_writes_is_403(client, path):
+    c, _ = client
+    url = (
+        path.replace("{interp_id}", "i1").replace("{page_num}", "1").replace("{entity_type}", "tag")
+    )
+    r = c.get(url, params={"check": "true"}, headers=CROSS)
+    assert r.status_code == 403, r.text
+
+
+def test_same_origin_and_headerless_requests_pass(client):
+    c, _ = client
+    same = {"Origin": "http://127.0.0.1:8000", "Sec-Fetch-Site": "same-origin"}
+    assert c.get("/api/library", headers=same).status_code == 200
+    assert c.get("/api/library").status_code == 200  # 명령줄·스크립트
+    assert c.get("/api/library", headers={"Sec-Fetch-Site": "none"}).status_code == 200  # 주소창
+    r = c.post("/api/library/quick-start", headers=same)
+    assert r.status_code == 200, r.text
+    # 앱 첫 화면은 다른 곳의 링크로도 열린다
+    r = c.get("/", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
+    assert r.status_code != 403
+
+
+def test_body_without_content_type_is_415(client):
+    """no-cors Blob 본문 — Content-Type이 없는 JSON은 라우트에 닿지 않는다."""
+    c, tmp = client
+    body = b'{"interp_id": "x1", "source_document_id": "d1"}'
+    r = c.post("/api/interpretations", content=body)
+    assert r.status_code == 415, r.text
+    r = c.post("/api/interpretations", content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code != 415
+
+
+def test_oversized_body_is_413(client, monkeypatch):
+    c, _ = client
+    monkeypatch.setenv("CTB_MAX_UPLOAD_MB", "1")
+    r = c.post(
+        "/api/interpretations",
+        content=b"{" + b" " * (2 * 1024 * 1024) + b"}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 413, r.text
+    assert "CTB_MAX_UPLOAD_MB" in r.json()["error"]
+
+
+def test_dns_rebinding_host_is_remote_403(client):
+    """DNS 재바인딩(악성 이름을 127.0.0.1로 풀기)은 Host 머리가 루프백이 아니어서 앞 PR이 막는다."""
+    c, _ = client
+    r = c.get("/api/library", headers={"Host": "evil.example:8000"})
+    assert r.status_code == 403
+
+
+def test_no_websocket_routes():
+    """http 미들웨어(BaseHTTPMiddleware)는 WebSocket을 거르지 않는다 — WebSocket 라우트가 생기면
+    Origin 검사를 그 라우트에 따로 붙여야 한다. 그때 이 시험이 깨져 알려 준다."""
+    from starlette.routing import WebSocketRoute
+
+    ws = [r.path for r in app.routes if isinstance(r, WebSocketRoute)]
+    assert ws == [], (
+        f"WebSocket 라우트 {ws} — request_guard.origin_problem을 붙이고 이 시험을 고칠 것"
+    )
+
+
+def test_screen_fetches_always_send_content_type():
+    """화면 JS의 fetch는 본문이 있으면 Content-Type을 붙이거나 FormData를 보낸다.
+
+    그래서 415에 걸리지 않는다.
+    """
+    bad = []
+    pat = re.compile(r"\bfetch\s*\(")
+    for f in STATIC_JS.rglob("*"):
+        if f.suffix not in (".js", ".html") or "vendor" in f.parts:
+            continue
+        s = f.read_text(encoding="utf-8", errors="replace")
+        for m in pat.finditer(s):
+            depth, j = 1, m.end()
+            while j < len(s) and depth:
+                depth += {"(": 1, ")": -1}.get(s[j], 0)
+                j += 1
+            call = s[m.end() : j]
+            if not re.search(r"\bbody\s*:", call) or re.search(r"content-type", call, re.I):
+                continue
+            if re.search(r"body\s*:\s*(formData|form|fd)\b", call):
+                continue
+            bad.append(f"{f.relative_to(STATIC_JS)}:{s.count(chr(10), 0, m.start()) + 1}")
+    assert not bad, "Content-Type 없이 본문을 보내는 fetch:\n" + "\n".join(bad)
