@@ -1153,7 +1153,11 @@ def test_backup_never_moves_or_deletes_a_folder_it_did_not_make(tmp_path):
 
 
 def test_backup_rotates_its_own_previous_backup(tmp_path):
-    """빈 폴더나 이 앱이 만든 백업 자리는 예전처럼 그 자리에 쓰고, 옛 백업은 _prev로 돌린다."""
+    """빈 폴더나 이 앱이 만든 백업 자리는 예전처럼 그 자리에 쓰고, 옛 백업은 _prev 세대로 돌린다.
+
+    2026-11-29(B-090): 세대 이름이 `bk_prev` 하나에서 `bk_prev_<UTC 시각>`으로 바뀌었다 — 연달아
+    부르면 옛 것이 지워지던 것. 세대 규칙 자체는 tests/test_harden_followup_20261129.py가 본다.
+    """
     from core.backup import backup_library
 
     lib = _tiny_library(tmp_path)
@@ -1161,7 +1165,8 @@ def test_backup_rotates_its_own_previous_backup(tmp_path):
     target.mkdir()
     assert backup_library(lib, target)["backup_path"] == str(target.resolve())
     assert backup_library(lib, target)["success"]
-    assert (tmp_path / "bk_prev" / "_backup_meta.json").exists()
+    gens = sorted(tmp_path.glob("bk_prev_*"))
+    assert len(gens) == 1 and (gens[0] / "_backup_meta.json").exists()
 
 
 def test_env_write_keeps_other_lines_of_a_cp949_file(tmp_path):

@@ -30,7 +30,7 @@ from pathlib import Path
 import git
 
 from core.document import write_json_atomic
-from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks
+from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks, repo_lock
 from core.repo_id import REPO_ID_PATTERN
 from core.safe_path import check_part_id as _safe_part
 from core.safe_path import check_repo_id as _safe_repo
@@ -880,9 +880,17 @@ def git_commit_interpretation(interp_path: str | Path, message: str) -> dict:
     Phase 12-1: 원본 저장소의 현재 HEAD hash를 Based-On-Original trailer로
     커밋 메시지에 자동 추가한다. 이를 통해 해석 커밋이 어떤 원본 시점을
     기반했는지 추적할 수 있다.
+
+    같은 저장소의 커밋은 저장소 잠금으로 차례로 돈다(git_commit_guard.repo_lock) — 백그라운드
+    커밋이 겹치면 index.lock 충돌로 한쪽이 빠지던 것(B-089).
     """
     interp_path = Path(interp_path).resolve()
+    with repo_lock(interp_path):
+        return _commit_interpretation_locked(interp_path, message)
 
+
+def _commit_interpretation_locked(interp_path: Path, message: str) -> dict:
+    """git_commit_interpretation의 본체 — 저장소 잠금을 잡은 채로만 부른다."""
     try:
         repo = git.Repo(interp_path)
     except git.InvalidGitRepositoryError:

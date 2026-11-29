@@ -408,6 +408,14 @@ async def _request_credentials(request, call_next):
 
 app.middleware("http")(_request_credentials)
 
+# 본문 크기 상한의 둘째 그물 — 길이 머리 없는(chunked) 본문을 읽히는 대로 세어 넘으면 413
+# (app/request_guard.BodySizeLimit, B-091). 가장 바깥에 둔다: 안쪽 어느 미들웨어·라우트가 본문을
+# 읽든 이 감싸개의 receive를 거친다. Content-Length가 붙은 요청은 _local_request_problem이 먼저
+# 끊는다.
+from app.request_guard import BodySizeLimit as _BodySizeLimit  # noqa: E402
+
+app.add_middleware(_BodySizeLimit)
+
 
 # CTB_LIBRARY 환경변수가 있으면 그 서고로 시작한다(스크립트·컨테이너에서 서고를 넘길 때). 없으면
 # serve --library 또는 브라우저에서 고른다.

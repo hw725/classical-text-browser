@@ -14,7 +14,7 @@ from pathlib import Path
 
 import git
 
-from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks
+from core.git_commit_guard import blocked_result, commit_index, disable_repo_hooks, repo_lock
 from core.safe_path import check_repo_id as _safe_repo
 
 # ──────────────────────────────────────
@@ -579,7 +579,15 @@ def revert_to_commit(
         target_commit_hash — 복원할 시점의 커밋 해시.
         message — 커밋 메시지. None이면 자동 생성.
     출력: {reverted: True/False, new_commit_hash, message, target_hash}.
+    되돌리기는 작업 폴더·색인을 통째로 바꾸므로 같은 저장소의 다른 커밋과 겹치지 않게 저장소 잠금
+    안에서 돈다(git_commit_guard.repo_lock, B-089).
     """
+    with repo_lock(repo_path):
+        return _revert_locked(repo_path, target_commit_hash, message)
+
+
+def _revert_locked(repo_path: Path, target_commit_hash: str, message: str | None) -> dict:
+    """revert_to_commit의 본체 — 저장소 잠금을 잡은 채로만 부른다."""
     try:
         repo = git.Repo(repo_path)
         target = repo.commit(target_commit_hash)

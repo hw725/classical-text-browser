@@ -11,7 +11,6 @@ OCR 결과(L2)와 확정 텍스트(L4) 대조, 이체자 사전 관리(다중 �
 import os
 import re
 import shutil
-import subprocess
 import threading
 
 from fastapi import APIRouter, BackgroundTasks
@@ -519,29 +518,10 @@ async def api_copy_variant_dict(name: str, body: CopyDictRequest):
     return {"status": "ok", "name": new_name}
 
 
-# 휴지통으로 보내는 PowerShell 명령. **경로는 명령 글자에 넣지 않고 환경변수로 넘긴다.**
-# 예전에는 `'{path}'`를 명령 문자열에 끼워 넣어, 이름에 작은따옴표가 든 사전(`x'); calc; ('`)을
-# 지우면 그 뒤가 PowerShell 명령으로 실행됐다(2026-11-29 감사, 재현 시험 tests/test_path_escape.py).
-# 환경변수 값은 PowerShell이 문자열 하나로만 읽는다 — 따옴표·세미콜론이 명령이 되지 않는다.
-_RECYCLE_PS = (
-    "Add-Type -AssemblyName Microsoft.VisualBasic; "
-    "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("
-    "$env:CTB_RECYCLE_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')"
-)
-
-
-def _send_to_recycle_bin(path: str) -> None:
-    """파일 하나를 Windows 휴지통으로 보낸다. 실패하면 예외(호출부가 이름 바꾸기로 대신한다).
-
-    입력: path — 지울 파일(호출부가 _dict_name_to_path로 사전 폴더 안임을 확인한 값).
-    """
-    env = dict(os.environ, CTB_RECYCLE_PATH=str(path))
-    subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", _RECYCLE_PS],
-        check=True,
-        capture_output=True,
-        env=env,
-    )
+# 휴지통으로 보내기는 core.recycle 한 곳이 맡는다(참조 사전·백업 세대와 같은 길, 2026-11-29 B-091).
+# 그 모듈이 경로를 PowerShell 명령 글자에 넣지 않고 환경변수로 넘긴다 — 예전 이 자리의 코드는
+# `'{path}'`를 끼워 넣어 이름에 작은따옴표가 든 사전을 지우면 명령이 실행됐다(재현
+# tests/test_path_escape.py).
 
 
 @router.delete("/api/variant-dicts/{name}")
@@ -561,13 +541,11 @@ async def api_delete_variant_dict(name: str):
     if not os.path.exists(path):
         return JSONResponse({"error": f"사전을 찾을 수 없습니다: {name}"}, status_code=404)
 
-    # 휴지통으로 이동 (CLAUDE.md: 영구 삭제 금지)
-    try:
-        _send_to_recycle_bin(path)
-    except Exception:
-        # PowerShell 실패 시 (Linux 등) — 이름 변경으로 "삭제"
-        trash_path = path + ".deleted"
-        os.rename(path, trash_path)
+    # 휴지통으로 이동 (CLAUDE.md: 영구 삭제 금지). 휴지통이 없으면(리눅스·네트워크 드라이브) 이름만
+    # 바꿔 남긴다 — 목록은 `.json`만 보므로 보이지 않는다(core.recycle.discard).
+    from core.recycle import discard
+
+    discard(path)
 
     return {"status": "ok", "deleted": name}
 

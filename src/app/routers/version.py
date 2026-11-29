@@ -20,7 +20,6 @@ API 엔드포인트:
 import io
 import json
 import logging
-import shutil
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -485,13 +484,18 @@ async def api_import_interpretation_folder(files: list[UploadFile] = File(...)):
             "message": "이미 존재하는 해석 저장소를 불러왔습니다.",
         }
 
-    # ── 새로 가져오기: 파일 쓰기 ──
+    # ── 새로 가져오기: 임시 자리에 다 쓴 뒤 제자리로 옮긴다(B-089, 2026-11-29) ──
+    # 왜: 예전에는 제자리(interpretations/{id})에 바로 쓰다가 도중에 거부되면 그 폴더를 통째로
+    # 지웠다 — 잠긴 파일이 있으면 반쯤 쓴 폴더가 남았고, 성공해도 《되돌릴 수 없이 지우는》
+    # 코드였다.
+    # 이제 서고 안 `.ctb-import-tmp/`에 다 쓰고 이름 바꾸기(같은 디스크라 한 번에 된다)로 제자리에
+    # 놓는다.
+    # 실패하면 쓴 것은 지우지 않고 서고 휴지통(.trash/interpretations/)으로 옮긴다.
     written_count = 0
     skipped_count = 0
+    staging = _new_import_staging(_library_path, interp_id)
 
     try:
-        target_interp_path.mkdir(parents=True, exist_ok=False)
-
         for uploaded, original_name in normalized_files:
             rel_name = original_name
             if root_prefix and rel_name.startswith(root_prefix + "/"):
@@ -518,17 +522,17 @@ async def api_import_interpretation_folder(files: list[UploadFile] = File(...)):
 
             content = await uploaded.read()
             # 마지막 방어선 — 합친 경로가 새 저장소 폴더 밖이면 거부(core.safe_path.inside)
-            target_file = _inside(target_interp_path, *posix_path.parts)
+            target_file = _inside(staging, *posix_path.parts)
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_bytes(content)
             written_count += 1
 
         # manifest는 파싱 성공본으로 최종 저장 (손상 업로드 방지)
-        target_manifest = target_interp_path / "manifest.json"
+        target_manifest = staging / "manifest.json"
         write_json_atomic(target_manifest, manifest)  # 원자적 저장(D-069)
 
         # dependency.json이 없는 구버전/부분 폴더를 위해 최소값 생성
-        dependency_path = target_interp_path / "dependency.json"
+        dependency_path = staging / "dependency.json"
         if not dependency_path.exists():
             fallback_dependency = {
                 "interpretation_id": interp_id,
@@ -545,7 +549,7 @@ async def api_import_interpretation_folder(files: list[UploadFile] = File(...)):
             write_json_atomic(dependency_path, fallback_dependency)
 
         # .gitignore 자동 보강
-        gitignore_path = target_interp_path / ".gitignore"
+        gitignore_path = staging / ".gitignore"
         if not gitignore_path.exists():
             gitignore_path.write_text(
                 (
@@ -570,53 +574,149 @@ async def api_import_interpretation_folder(files: list[UploadFile] = File(...)):
                 encoding="utf-8",
             )
 
-        # Git 저장소가 없으면 초기화
-        # 새 저장소라 git 템플릿(LFS 등)·전역 훅이 붙는다 — 끄고 커밋한다(D-149).
-        # 예전에는 git CLI 로 init·add·commit 하고 결과를 보지 않았다(막혀도 성공으로 보였다).
-        if not (target_interp_path / ".git").exists():
-            try:
-                import git
-
-                from core.git_commit_guard import commit_index, disable_repo_hooks
-
-                repo = git.Repo.init(target_interp_path)
-                disable_repo_hooks(repo)
-                repo.git.add("-A")
-                _commit, _hook_error = commit_index(
-                    repo, f"feat: 해석 저장소 폴더 가져오기 — {interp_id}"
-                )
-                if _commit is None:
-                    logger.warning("해석 폴더 가져오기 커밋이 훅에 막힘: %s", _hook_error)
-            except Exception as e:  # noqa: BLE001 — git 이 없어도 가져오기 자체는 유효(예전 동작)
-                logger.warning("해석 폴더 가져오기 git 초기화 실패: %s", e)
-
-        _register_interp_in_library(
-            _library_path,
-            interp_id,
-            source_document_id,
-            manifest.get("title"),
-        )
-
-        return {
-            "status": "success",
-            "interp_id": interp_id,
-            "source_document_id": source_document_id,
-            "file_count": written_count,
-            "skipped_count": skipped_count,
-        }
+        # 다 썼다 — 제자리로 한 번에 옮긴다. 그 사이 같은 id가 생겼으면(다른 탭의 가져오기) 덮지
+        # 않는다.
+        if target_interp_path.exists():
+            raise FileExistsError(
+                f"가져오는 동안 같은 id의 해석 저장소가 생겼습니다: {interp_id} "
+                "— 덮어쓰지 않았습니다."
+            )
+        target_interp_path.parent.mkdir(parents=True, exist_ok=True)
+        _rename_dir(staging, target_interp_path)
 
     except ValueError as e:
-        shutil.rmtree(target_interp_path, ignore_errors=True)
-        return JSONResponse({"error": str(e)}, status_code=400)
-    except Exception as e:
-        shutil.rmtree(target_interp_path, ignore_errors=True)
+        trash_name = _discard_import_staging(_library_path, staging, interp_id)
         return JSONResponse(
-            {"error": f"해석 저장소 폴더 가져오기 실패: {e}"},
+            {"error": str(e), "trashed_as": trash_name}, status_code=400
+        )
+    except Exception as e:  # noqa: BLE001 — 무엇이 실패해도 쓴 것은 휴지통으로, 사유는 응답으로
+        trash_name = _discard_import_staging(_library_path, staging, interp_id)
+        return JSONResponse(
+            {"error": f"해석 저장소 폴더 가져오기 실패: {e}", "trashed_as": trash_name},
             status_code=500,
         )
 
+    # Git 저장소가 없으면 초기화하고 커밋한다 — 제자리로 옮긴 **뒤에** 한다(Windows에서 GitPython이
+    # 잡은 .git 핸들이 폴더 이름 바꾸기를 막지 않게). 새 저장소라 git 템플릿(LFS 등)·전역 훅이
+    # 붙는다
+    # — 끄고 커밋한다(D-149). 커밋이 실패해도 가져온 파일은 그대로 두고 **응답의 `git` 칸과 화면
+    # 머리
+    # (X-CTB-Commit-Blocked)로 알린다**(B-089 — 예전에는 경고 기록만 남기고 성공으로 보였다).
+    git_result = _init_and_commit_imported(target_interp_path, interp_id)
+
+    _register_interp_in_library(
+        _library_path,
+        interp_id,
+        source_document_id,
+        manifest.get("title"),
+    )
+
+    return {
+        "status": "success",
+        "interp_id": interp_id,
+        "source_document_id": source_document_id,
+        "file_count": written_count,
+        "skipped_count": skipped_count,
+        "git": git_result,
+    }
+
 
 # ── 헬퍼 함수 ─────────────────────────────────
+
+# 해석 폴더 가져오기가 다 쓰기 전까지 머무는 자리(서고 안 — 제자리와 같은 디스크라 이름 바꾸기 한
+# 번에
+# 옮겨진다). 목록·건강 검사·백업 복원은 documents/·interpretations/만 보므로 여기는 보이지 않는다.
+IMPORT_STAGING_DIRNAME = ".ctb-import-tmp"
+
+
+def _new_import_staging(library_path: Path, interp_id: str) -> Path:
+    """가져오기 한 번의 임시 폴더를 만든다. 출력: 빈 새 폴더(이름이 겹치지 않는다)."""
+    import tempfile
+
+    root = library_path / IMPORT_STAGING_DIRNAME
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{interp_id}-", dir=root))
+
+
+def _rename_dir(src: Path, dest: Path) -> None:
+    """폴더 이름 바꾸기 — 휴지통 보내기와 같은 재시도(core.library._rename_with_retry)."""
+    from core.library import _rename_with_retry
+
+    _rename_with_retry(src, dest, f"'{dest.name}'을(를) 제자리로 옮기지", "임시 자리에")
+
+
+def _discard_import_staging(library_path: Path, staging: Path, interp_id: str) -> str | None:
+    """실패한 가져오기의 임시 폴더를 서고 휴지통(.trash/interpretations/)으로 옮긴다 — 지우지
+    않는다.
+
+    출력: 휴지통 안 이름(`<UTC 시각>_<id>`, 휴지통 화면에서 되돌리기·비우기를 할 수 있다) 또는 None
+          (옮기지 못해 임시 자리에 그대로 두었다 — 경고 기록을 남긴다).
+    왜 휴지통인가: 반쯤 올라온 것이라도 사용자의 파일이다. 사람이 보고 버리게 한다.
+    """
+    if not staging.exists():
+        return None
+    try:
+        if not any(staging.iterdir()):
+            staging.rmdir()  # 아무것도 쓰지 않은 빈 폴더 — 잃을 것이 없다
+            return None
+    except OSError:
+        pass
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    trash_dir = library_path / ".trash" / "interpretations"
+    try:
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        name, n = f"{stamp}_{interp_id}", 1
+        while (trash_dir / name).exists():
+            n += 1
+            name = f"{stamp}_{interp_id}-{n}"
+        _rename_dir(staging, trash_dir / name)
+        return name
+    except OSError as e:
+        logger.warning("가져오기 실패분을 휴지통으로 옮기지 못해 %s에 둡니다: %s", staging, e)
+        return None
+
+
+def _init_and_commit_imported(repo_path: Path, interp_id: str) -> dict:
+    """가져온 해석 저장소를 git으로 초기화하고 커밋한다. 출력: 커밋 결과(응답의 `git` 칸).
+
+    {committed: True, hash, short_hash, message} 또는 {committed: False, reason, error, detail}.
+    실패면 화면 머리(X-CTB-Commit-Blocked)에도 싣는다 — 훅이 막은 경우는 commit_index가 이미 실었다.
+    """
+    from core.git_commit_guard import (
+        blocked_result,
+        commit_index,
+        disable_repo_hooks,
+        failed_result,
+        record_uncommitted,
+        repo_lock,
+    )
+
+    message = f"feat: 해석 저장소 폴더 가져오기 — {interp_id}"
+    try:
+        import git
+
+        if (repo_path / ".git").exists():
+            # 올린 폴더의 .git은 건너뛰므로 여기 오지 않는다 — 와도 남의 이력을 덮지 않는다
+            return {"committed": False, "reason": "already_repo", "message": message}
+        with repo_lock(repo_path):
+            repo = git.Repo.init(repo_path)
+            disable_repo_hooks(repo)
+            repo.git.add("-A")
+            commit, hook_error = commit_index(repo, message)
+            repo.close()
+    except Exception as e:  # noqa: BLE001 — git 이 없어도 가져오기 자체는 유효(예전 동작)
+        logger.warning("해석 폴더 가져오기 git 초기화 실패: %s", e)
+        record_uncommitted(message)
+        return failed_result(message, str(e))
+    if commit is None:
+        logger.warning("해석 폴더 가져오기 커밋이 훅에 막힘: %s", hook_error)
+        return blocked_result(message, hook_error)
+    return {
+        "committed": True,
+        "hash": commit.hexsha,
+        "short_hash": commit.hexsha[:7],
+        "message": message,
+    }
 
 
 def _register_interp_in_library(

@@ -541,7 +541,12 @@ def test_variant_dict_delete_does_not_splice_path_into_powershell(client, monkey
     import subprocess
 
     from app.routers import alignment as al
+    from core import recycle
 
+    # conftest가 시험용 가짜 휴지통으로 바꿔 둔 것을 진짜 명령 길로 되돌린다(PowerShell은 아래 가짜
+    # subprocess.run이 받는다 — 진짜 휴지통에는 닿지 않는다).
+    # 2026-11-29부터 이 명령은 core.recycle에 있다.
+    monkeypatch.setattr(recycle, "_backend", recycle._run_shell_recycle)
     c, _base, _part = client
     name = "variant_x'); Start-Process calc; ('"
     res_dir = Path(al._get_resources_dir())
@@ -555,7 +560,7 @@ def test_variant_dict_delete_does_not_splice_path_into_powershell(client, monkey
         os.replace(target, str(target) + ".recycled")
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
-    monkeypatch.setattr(al.subprocess, "run", fake_run)
+    monkeypatch.setattr(recycle.subprocess, "run", fake_run)
     r = c.delete(f"/api/variant-dicts/{quote(name)}")
     assert r.status_code == 200, r.text
     joined = " ".join(seen["cmd"])

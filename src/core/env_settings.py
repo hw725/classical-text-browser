@@ -69,7 +69,8 @@ _MODEL_FIELDS = (
     "ollama_text_model", "openai_oauth_model",
     "openrouter_model", "lmstudio_model", "openai_compat_model",
 )
-_URL_FIELDS = ("lmstudio_url", "openai_compat_url")
+# ollama_url은 2026-11-29까지 이 목록에 없어 아무 값이나(`file://`·`user:pw@` 포함) 저장됐다(B-091).
+_URL_FIELDS = ("ollama_url", "lmstudio_url", "openai_compat_url")
 # 프로바이더 id 모양 — llm/credentials.py의 _PROVIDER_ID와 같다
 _PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}\Z")
 
@@ -108,6 +109,54 @@ def validate_base_url(value: str) -> str | None:
         return "주소에 사용자 이름·비밀번호(user:pw@)를 넣지 마세요 — 키는 키 칸에 넣습니다."
     if parts.query or parts.fragment or "?" in v or "#" in v:
         return "주소에 ?쿼리·#조각을 넣지 마세요 — 키는 키 칸에 넣습니다."
+    why = _link_local_problem(parts.hostname)
+    if why:
+        return why
+    return None
+
+
+# 클라우드 메타데이터 서버의 이름. IP(169.254.169.254·fd00:ec2::254)는 아래 범위 검사가 잡는다.
+_METADATA_HOSTS = frozenset({"metadata", "metadata.google.internal", "metadata.goog"})
+
+
+def _link_local_problem(hostname: str) -> str | None:
+    """링크 로컬·클라우드 메타데이터 주소면 거부 사유(2026-11-29, B-091).
+
+    왜 이것만 막는가: 다른 PC의 Ollama·내부망 LM Studio 서버(192.168.x·10.x·이름)를 쓰는 것은 정상
+    사용이라 막지 않는다. 링크 로컬(169.254.0.0/16, fe80::/10)은 LLM 서버가 놓일 자리가 아니고,
+    클라우드
+    VM에서는 그 주소의 메타데이터 서버가 인증 토큰을 내준다 — 설정 한 줄로 서버가 그것을 부르게
+    만들 수 있다. IPv4를 10진수 하나(`2852039166`)·16진수(`0xa9fea9fe`)·짧은 꼴(`169.254.43518`)로
+    적거나
+    IPv6에 싸서(`::ffff:169.254.169.254`) 적어도 같은 주소로 풀어 본다.
+    한계: 이름이 DNS로 링크 로컬에 풀리는 경우는 저장할 때 보지 않는다(DNS 답은 바뀐다).
+    """
+    import ipaddress
+    import socket
+
+    h = (hostname or "").strip().rstrip(".").lower()
+    if h in _METADATA_HOSTS:
+        return f"클라우드 메타데이터 서버 주소는 쓸 수 없습니다: {h}"
+    ip = None
+    try:
+        ip = ipaddress.ip_address(h.split("%", 1)[0])
+    except ValueError:
+        # 점 셋이 아닌 IPv4 표기(10진수 하나·16진수·짧은 꼴) — 숫자·점·x로만 된 이름일 때만 풀어
+        # 본다
+        if h and all(ch in "0123456789abcdefx." for ch in h) and h[0].isdigit():
+            try:
+                ip = ipaddress.ip_address(socket.inet_aton(h))
+            except (OSError, ValueError):
+                ip = None
+    if ip is None:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip in ipaddress.ip_network("fd00:ec2::254/128"):
+        return (
+            f"링크 로컬 주소({ip})는 쓸 수 없습니다 — LLM 서버는 이 PC(127.0.0.1)나 내부망 주소"
+            "(192.168.x.x 등)로 적으세요."
+        )
     return None
 
 

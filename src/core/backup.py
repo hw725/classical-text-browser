@@ -36,10 +36,77 @@ def _is_our_backup(path: Path) -> bool:
     return (path / _BACKUP_META).is_file()
 
 
+# 지금 백업 말고 남겨 둘 옛 세대 수. 근거: 《어제 백업도 망가진 뒤였다》를 한두 번 견딜 만큼이고,
+# 서고가 수 GB면 세대마다 그만큼 디스크를 쓴다 — 셋이 그 둘의 절충이다(사용자 지시 기본값 3).
+KEEP_PREVIOUS_DEFAULT = 3
+# 세대 폴더 이름의 꼬리: `<백업 폴더 이름>_prev_<UTC 시각>`. 옛 판은 `<이름>_prev` 하나만 두었다.
+_GEN_SUFFIX = "_prev"
+
+
+def _new_generation_path(backup_path: Path) -> Path:
+    """지금 백업을 옮겨 둘 세대 폴더 경로.
+
+    이름순이 곧 시간순이 되게 UTC 시각(마이크로초)을 붙인다.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")
+    base = backup_path.with_name(f"{backup_path.name}{_GEN_SUFFIX}_{stamp}")
+    cand, n = base, 1
+    while cand.exists():  # 같은 마이크로초에 두 번 — 있을 수 없지만 덮어쓰지 않는다
+        n += 1
+        cand = base.with_name(f"{base.name}-{n}")
+    return cand
+
+
+def _generations(backup_path: Path) -> list[Path]:
+    """이 앱이 만든 옛 세대 폴더들, 오래된 것부터.
+
+    세는 것: `<이름>_prev`(옛 판이 남긴 것 — 가장 오래된 것으로 친다)와 `<이름>_prev_<숫자
+    시각>`이면서
+    _backup_meta.json이 있는 폴더. 이름이 비슷해도 메타가 없거나 꼬리가 시각이 아닌 폴더(사람이 만든
+    `…_prev_mine` 등)는 세지도 건드리지도 않는다.
+    """
+    parent, stem = backup_path.parent, backup_path.name + _GEN_SUFFIX
+    if not parent.is_dir():
+        return []
+    legacy: list[Path] = []
+    stamped: list[Path] = []
+    for p in parent.iterdir():
+        if not p.is_dir() or not _is_our_backup(p):
+            continue
+        if p.name == stem:
+            legacy.append(p)
+        elif p.name.startswith(stem + "_") and p.name[len(stem) + 1 :][:1].isdigit():
+            stamped.append(p)
+    return legacy + sorted(stamped, key=lambda p: p.name)
+
+
+def _trim_generations(backup_path: Path, keep_previous: int) -> list[str]:
+    """옛 세대가 keep_previous를 넘으면 오래된 것부터 OS 휴지통으로 보낸다. 출력: 보낸 폴더 이름들.
+
+    왜 지우지 않는가: 백업은 마지막 보루다. 휴지통으로 보낼 수 없는 자리(네트워크 드라이브·USB —
+    core.recycle 참조)면 **그대로 둔다** — 디스크를 더 쓰는 쪽이 백업을 잃는 쪽보다 낫다. 그때는
+    경고를
+    남긴다(사람이 직접 정리한다).
+    """
+    from core.recycle import RecycleUnavailable, send_to_recycle_bin
+
+    gens = _generations(backup_path)
+    overflow = gens[: max(0, len(gens) - max(0, keep_previous))]
+    sent: list[str] = []
+    for old in overflow:
+        try:
+            send_to_recycle_bin(old)
+            sent.append(old.name)
+        except (RecycleUnavailable, OSError) as e:
+            logger.warning("옛 백업 %s를 휴지통으로 보내지 못해 그대로 둡니다: %s", old, e)
+    return sent
+
+
 def backup_library(
     library_path: str | Path,
     backup_path: str | Path,
     exclude_git: bool = True,
+    keep_previous: int = KEEP_PREVIOUS_DEFAULT,
 ) -> dict:
     """서고를 백업 경로에 폴더 그대로 복사한다.
 
@@ -48,6 +115,7 @@ def backup_library(
         library_path — 서고 루트 경로.
         backup_path — 백업 대상 폴더 경로.
         exclude_git — True이면 .git/ 디렉토리를 제외한다 (기본값).
+        keep_previous — 지금 백업 말고 남겨 둘 옛 세대 수(기본 3). 넘는 것은 OS 휴지통으로.
     출력: {
         success: bool,
         backup_path: str,
@@ -55,7 +123,13 @@ def backup_library(
         total_size: int,       # 바이트
         duration_sec: float,
         error: str | None,
+        recycled_generations: [str],  # 이번에 휴지통으로 보낸 옛 세대 폴더 이름(없으면 빈 목록)
     }
+
+    세대(B-090, 2026-11-29): 예전에는 부를 때마다 `<이름>_prev`를 지우고 지금 백업을 그 자리로
+    옮겨, 연달아 두 번 부르면 처음의 옛 백업이 사라졌다. 이제 지금 백업은
+    `<이름>_prev_<UTC 시각>`으로 이름만 바꾸고, 세대가 상한을 넘을 때만 가장 오래된 것을 휴지통으로
+    보낸다. 복원(restore_from_backup)은 어느 세대 폴더를 주어도 된다(각 세대가 완전한 백업이다).
     """
     # UNC(\\서버\공유)는 resolve·존재 확인만으로 SMB 접속과 NTLM 인증이 나간다 — 먼저 거부한다
     # (2026-11-29 감사, core.safe_path.check_not_unc). 오류는 아래 try 밖이라 호출부로 올라간다.
@@ -70,6 +144,7 @@ def backup_library(
         "total_size": 0,
         "duration_sec": 0.0,
         "error": None,
+        "recycled_generations": [],
     }
 
     # 서고 존재 확인
@@ -91,7 +166,7 @@ def backup_library(
 
     try:
         # 사용자가 고른 폴더가 《우리가 만든 백업》이 아니면 그 안을 건드리지 않고 하위 폴더에 쓴다.
-        # 예전에는 고른 폴더를 통째로 《이름_prev》로 옮기고 두 번째 백업 때 rmtree로 지웠다 — 구글
+        # 예전에는 고른 폴더를 통째로 《이름_prev》로 옮기고 두 번째 백업 때 통째로 지웠다 — 구글
         # 드라이브 폴더처럼 다른 파일이 든 폴더를 고르면 그 파일들이 두 번째 백업에서 사라졌다
         # (2026-10-11 전수). 우리 백업인지는 _backup_meta.json으로 가린다.
         if backup_path.exists() and any(backup_path.iterdir()) and not _is_our_backup(backup_path):
@@ -106,18 +181,11 @@ def backup_library(
                     "→ 해결: 빈 폴더를 고르거나 그 폴더를 비운 뒤 다시 백업하세요."
                 )
                 return result
-            # 기존 백업은 _prev로 이동 (안전). _prev도 우리 백업일 때만 지운다
-            prev_path = backup_path.with_name(backup_path.name + "_prev")
-            if prev_path.exists():
-                if not _is_our_backup(prev_path):
-                    result["error"] = (
-                        f"{prev_path}가 이 앱이 만든 백업이 아니라 지우지 않았습니다.\n"
-                        "→ 해결: 그 폴더를 옮기거나 이름을 바꾼 뒤 다시 백업하세요."
-                    )
-                    return result
-                shutil.rmtree(prev_path)
+            # 지금 백업은 시각이 붙은 세대 폴더로 이름만 바꾼다(지우지 않는다, B-090).
+            prev_path = _new_generation_path(backup_path)
             backup_path.rename(prev_path)
             logger.info("이전 백업을 %s로 이동", prev_path)
+            result["recycled_generations"] = _trim_generations(backup_path, keep_previous)
 
         # 복사 실행 — 빈 폴더가 이미 있으면 그 안에 채운다(사용자가 만든 빈 폴더를 지우지 않는다)
         shutil.copytree(

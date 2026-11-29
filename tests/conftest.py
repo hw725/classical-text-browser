@@ -144,6 +144,50 @@ def _fake_oauth_quota(monkeypatch):
     yield
 
 
+_RECYCLE_SEQ = [0]
+
+
+@pytest.fixture(autouse=True)
+def _fake_os_recycle_bin(request, tmp_path_factory, monkeypatch):
+    """OS 휴지통 보내기(core.recycle)를 시험에서는 임시 폴더로 옮기기로 바꾼다.
+
+    왜: 백업 세대·참조 사전·이체자 사전 지우기가 휴지통을 쓴다(2026-11-29, B-090·B-091). 그대로 두면
+    시험마다 사용자의 진짜 휴지통에 임시 파일이 쌓이고, PowerShell을 띄우느라 느려진다.
+    진짜 명령의 모양은 tests/test_path_escape.py가 `_backend`를 진짜로 되돌려 따로 본다.
+    출력: 가짜 휴지통 폴더(처음 쓸 때 만든다 — 쓰지 않는 시험에는 폴더를 만들지 않는다).
+    """
+    try:
+        from core import recycle
+    except Exception:  # noqa: BLE001 — 앱을 import하지 않는 시험 환경
+        yield None
+        return
+    _RECYCLE_SEQ[0] += 1
+    bin_dir = tmp_path_factory.getbasetemp() / "fake-recycle-bin" / f"t{_RECYCLE_SEQ[0]:05d}"
+
+    def fake(path):
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        dest = bin_dir / path.name
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = bin_dir / f"{path.name}.{n}"
+        os.replace(path, dest)
+
+    monkeypatch.setattr(recycle, "_backend", fake)
+    yield bin_dir
+
+
+@pytest.fixture()
+def fake_recycle_bin(_fake_os_recycle_bin):
+    """가짜 휴지통에 들어간 것 목록을 돌려주는 함수. 출력: () -> list[Path]."""
+
+    def items():
+        d = _fake_os_recycle_bin
+        return sorted(d.iterdir()) if d is not None and d.exists() else []
+
+    return items
+
+
 @pytest.fixture(autouse=True)
 def _block_external_network(request, monkeypatch):
     """`network` 표지가 없는 시험은 바깥으로 나가는 소켓 연결을 막는다.
@@ -186,6 +230,23 @@ def _block_external_network(request, monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+
+    # Windows의 asyncio 기본 루프(Proactor)는 socket.connect를 부르지 않고 IOCP의 ConnectEx로 바로
+    # 잇는다 — 위 두 줄만으로는 httpx.AsyncClient 등 비동기 접속이 그대로 나갔다(2026-11-29 실측:
+    # 쓰기 GET 자동 검출 시험이 /api/llm/accounts를 부르자 이 PC의 Ollama 11434에 닿아 클라우드
+    # 모델까지 넘겨졌다 — 402로 거절됨). 그 길도 같은 규칙으로 막는다.
+    try:
+        from asyncio import windows_events
+    except ImportError:  # Windows가 아니다 — 셀렉터 루프는 socket.connect를 거친다
+        return
+    original_proactor_connect = windows_events.IocpProactor.connect
+
+    def guarded_proactor_connect(self, conn, address):
+        if _blocked(address):
+            raise ConnectionRefusedError(f"{NETWORK_BLOCKED_MESSAGE}: {address!r} (asyncio)")
+        return original_proactor_connect(self, conn, address)
+
+    monkeypatch.setattr(windows_events.IocpProactor, "connect", guarded_proactor_connect)
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
