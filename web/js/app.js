@@ -49,6 +49,7 @@ import {
 } from "./batch.js";
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
 import { browserApplied, jpegOrientation, orientMatrix, orientedSize } from "./exif.js";
+import { imagePageSize, jpegInfo, makeSearchablePdf, pageTextLines } from "./pdf-writer.js";
 import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
 // ── 종류(첫 질문) — 자료별 안내는 한 줄씩만 ──────────────────────────
@@ -1993,6 +1994,77 @@ function saveZip() {
   download(`${bundleBase(items)}.zip`, new Blob([zip], { type: "application/zip" }));
 }
 
+/**
+ * 쪽 하나를 PDF에 넣을 그림으로. 출력: { image:{jpeg,width,height,components}, pxWidth, pxHeight, ptWidth, ptHeight }
+ * - 바로 선 JPEG(방향 표지 없음)은 원본 바이트를 그대로 넣는다 — 다시 압축하지 않아 화질이 그대로다.
+ * - PNG·돌린 사진·PDF 쪽은 읽을 때와 같은 그림(canvas)을 JPEG(품질 0.9)로 굳힌다. 줄 상자가 그 좌표계에 있다.
+ * - PDF 쪽은 원래 쪽 크기(pt)를 지킨다. 원본 PDF 쪽을 그대로 옮기지 않고 그림으로 다시 담는다(PDF 합치기 라이브러리 없이).
+ */
+async function pdfPageImage(it) {
+  // it.kind는 "image"|"pdf"다 — JPEG인지는 바이트 머리(jpegInfo)로 가린다
+  if (it.kind === "image" && (it.orient || 1) === 1) {
+    const jpeg = new Uint8Array(await it.file.arrayBuffer());
+    const info = jpegInfo(jpeg);
+    if (info && (info.components === 1 || info.components === 3)) {
+      const [ptW, ptH] = imagePageSize(info.width, info.height);
+      return { image: { jpeg, ...info }, pxWidth: info.width, pxHeight: info.height, ptWidth: ptW, ptHeight: ptH };
+    }
+  }
+  const canvas = await pageCanvas(it);
+  try {
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.9));
+    if (!blob) throw new Error("쪽 그림을 JPEG로 바꾸지 못했습니다.");
+    const jpeg = new Uint8Array(await blob.arrayBuffer());
+    const info = jpegInfo(jpeg) || { width: canvas.width, height: canvas.height, components: 3 };
+    let [ptW, ptH] = imagePageSize(canvas.width, canvas.height);
+    if (it.kind === "pdf") {
+      const vp = (await state.pdfs.get(it.fileKey).getPage(it.page)).getViewport({ scale: 1 });
+      ptW = Math.round(vp.width * 100) / 100;
+      ptH = Math.round(vp.height * 100) / 100;
+    }
+    return { image: { jpeg, ...info }, pxWidth: canvas.width, pxHeight: canvas.height, ptWidth: ptW, ptHeight: ptH };
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+let pdfBusy = false;
+
+/** 내보내기 ▸ 검색되는 PDF. 원본 파일이 이 창에 없는 쪽(새로 고친 뒤)은 그림을 만들 수 없어 빼고 알린다. */
+async function savePdf() {
+  if (pdfBusy) return;
+  const items = exportItems().filter((q) => q.status === "done");
+  const noFile = items.filter((q) => !q.file);
+  const use = items.filter((q) => q.file);
+  if (!use.length) {
+    setRunStatus("PDF로 만들 쪽 그림이 이 창에 없습니다. 같은 파일을 다시 올린 뒤 내보내세요.", true);
+    return;
+  }
+  pdfBusy = true;
+  const pages = [];
+  let unplaced = 0;
+  try {
+    for (let i = 0; i < use.length; i++) {
+      const it = use[i];
+      setRunStatus(`PDF 만드는 중 — ${i + 1}/${use.length}쪽`);
+      const img = await pdfPageImage(it);
+      const { lines, placed } = pageTextLines(it.text, it.lines);
+      if (!placed || lines.some((l) => !l.bbox)) unplaced += 1;
+      pages.push({ ...img, vertical: isVerticalPage(it.lines), lines });
+    }
+    const bytes = makeSearchablePdf(pages, { title: bundleBase(use) });
+    download(`${bundleBase(use)}.pdf`, new Blob([bytes], { type: "application/pdf" }));
+    const notes = [`검색되는 PDF ${pages.length}쪽(${(bytes.length / 1048576).toFixed(1)}MB)을 저장했습니다.`];
+    if (noFile.length) notes.push(`원본 파일이 없는 ${noFile.length}쪽은 뺐습니다(같은 파일을 다시 올리면 넣을 수 있습니다).`);
+    if (unplaced) notes.push(`${unplaced}쪽은 줄 자리를 몰라(줄 수를 바꿨거나 LLM 판독) 글자를 쪽 위에 고르게 놓았습니다 — 찾기·복사는 됩니다.`);
+    setRunStatus(notes.join(" "));
+  } catch (e) {
+    setRunStatus(`PDF를 만들지 못했습니다: ${e.message}`, true);
+  } finally {
+    pdfBusy = false;
+  }
+}
+
 async function resetAll() {
   if (state.running) return;
   if (!window.confirm(`읽은 ${state.queue.length}쪽의 결과를 모두 지울까요? 내보내지 않은 결과는 되살릴 수 없습니다.`)) return;
@@ -2399,6 +2471,10 @@ function wire() {
   $("ex-zip").addEventListener("click", () => {
     toggleMenu(false);
     saveZip();
+  });
+  $("ex-pdf").addEventListener("click", () => {
+    toggleMenu(false);
+    savePdf();
   });
   $("ex-copy").addEventListener("click", () => copyToClipboard(joinAll(exportItems(), exportOpts()), $("ex-copy"), "전체 복사"));
   document.addEventListener("click", (e) => {

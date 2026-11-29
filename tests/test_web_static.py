@@ -1420,3 +1420,126 @@ console.log(JSON.stringify(res));
     )
     for o in range(1, 9):
         assert out[str(o)] == want[o], o
+
+
+# ── 검색되는 PDF(pdf-writer.js) — 보이지 않는 글자 층을 PyMuPDF로 뽑아 원래 글과 맞춘다 ──
+
+
+def _make_searchable_pdf(tmp_path, pages_spec):
+    """pages_spec: [{w, h, gray, vertical, lines:[{text,bbox}]}] → (PDF 경로, 쪽 크기 pt)."""
+    pil = pytest.importorskip("PIL.Image")
+    specs = []
+    for k, sp in enumerate(pages_spec):
+        fill = 200 if sp["gray"] else (230, 220, 200)
+        img = pil.new("L" if sp["gray"] else "RGB", (sp["w"], sp["h"]), fill)
+        p = tmp_path / f"img{k}.jpg"
+        img.save(p, quality=80)
+        specs.append({**sp, "jpg": str(p)})
+    out_pdf = tmp_path / "out.pdf"
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync, writeFileSync }} from "node:fs";
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const specs = {json.dumps(specs, ensure_ascii=False)};
+const pages = specs.map((s) => {{
+  const jpeg = new Uint8Array(readFileSync(s.jpg));
+  const info = W.jpegInfo(jpeg);
+  const pt = W.imagePageSize(s.w, s.h);
+  return {{ image: {{ jpeg, ...info }}, pxWidth: s.w, pxHeight: s.h,
+    ptWidth: pt[0], ptHeight: pt[1],
+    vertical: s.vertical, lines: s.lines }};
+}});
+const bytes = W.makeSearchablePdf(pages, {{ title: "시험 文書" }});
+writeFileSync({json.dumps(str(out_pdf))}, bytes);
+const dims = (p) => [p.image.width, p.image.height,
+  p.image.components, p.ptWidth, p.ptHeight];
+console.log(JSON.stringify({{ size: bytes.length, info: pages.map(dims) }}));
+""",
+    )
+    return out_pdf, out
+
+
+def test_searchable_pdf_text_layer_extracts_horizontal_and_vertical(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    horiz = ["산모퉁이를 돌자 바다가 한눈에", "國之大事 在祀與戎 𠀀字", "짧은 줄"]
+    vert = ["天地玄黃宇宙洪荒", "日月盈昃辰宿列張", "寒來暑往"]
+    spec = [
+        {
+            "w": 1200, "h": 900, "gray": False, "vertical": False,
+            "lines": [{"text": t, "bbox": [100, 100 + 120 * i, 100 + 60 * len(t), 160 + 120 * i]}
+                      for i, t in enumerate(horiz)],
+        },
+        {
+            "w": 900, "h": 1200, "gray": True, "vertical": True,
+            "lines": [{"text": t, "bbox": [700 - 120 * i, 100, 760 - 120 * i, 100 + 110 * len(t)]}
+                      for i, t in enumerate(vert)],
+        },
+    ]
+    pdf_path, out = _make_searchable_pdf(tmp_path, spec)
+    assert out["info"][0][:3] == [1200, 900, 3] and out["info"][1][:3] == [900, 1200, 1]
+    # 300dpi로 본다: 1200px = 4인치 = 288pt
+    assert out["info"][0][3:] == [288, 216]
+    doc = fitz.open(pdf_path)
+    assert doc.page_count == 2
+    assert doc.metadata["title"] == "시험 文書"
+    for page, want, sp in zip(doc, (horiz, vert), spec):
+        assert len(page.get_images()) == 1
+        got = [ln for ln in page.get_text("text").split("\n") if ln.strip()]
+        assert got == want, (got, want)
+        # 글자 층이 줄 상자 자리에 있다: 뽑은 줄마다 가운데 점이 원래 상자(pt로 바꾼) 안
+        s = 72 / 300
+        blocks = page.get_text("dict")["blocks"]
+        spans = [sp_ for b in blocks for ln in b.get("lines", []) for sp_ in ln["spans"]]
+        for line in sp["lines"]:
+            x1, y1, x2, y2 = (v * s for v in line["bbox"])
+            hit = [
+                q for q in spans
+                if q["text"].strip() and x1 <= (q["bbox"][0] + q["bbox"][2]) / 2 <= x2
+                and y1 <= (q["bbox"][1] + q["bbox"][3]) / 2 <= y2
+            ]
+            assert "".join(q["text"] for q in hit).replace(" ", "") == line["text"].replace(" ", "")
+    # 검색: 한자·한글 모두 찾는다
+    assert doc[0].search_for("바다가") and doc[0].search_for("𠀀字")
+    assert doc[1].search_for("宇宙洪荒")
+
+
+def test_searchable_pdf_missing_boxes_and_line_direction(tmp_path):
+    """상자가 없는 줄(LLM 판독)은 쪽 위에 고르게 놓아 검색은 되게 하고,
+    줄 방향은 상자 꼴로 정한다."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const two = [{{ text: "가", bbox: null }}, {{ text: "나", bbox: null }}];
+const filled = W.fillMissingBoxes(two, 1000, 800, false);
+const half = [{{ text: "가", bbox: null }}, {{ text: "나", bbox: [1, 2, 3, 4] }}];
+const filledV = W.fillMissingBoxes(half, 1000, 800, true);
+const dir = [W.lineVertical([0, 0, 10, 100], false), W.lineVertical([0, 0, 100, 10], true),
+  W.lineVertical([0, 0, 50, 52], true), W.lineVertical([0, 0, 50, 52], false)];
+console.log(JSON.stringify({{ filled, filledV, dir }}));
+""",
+    )
+    f = out["filled"]
+    assert len(f) == 2 and all(x["bbox"] for x in f)
+    assert f[0]["bbox"][1] < f[1]["bbox"][1]  # 가로쓰기: 위에서 아래로
+    v = out["filledV"]
+    assert v[1]["bbox"] == [1, 2, 3, 4] and v[0]["bbox"][0] > 500  # 세로쓰기: 오른쪽부터
+    assert out["dir"] == [True, False, True, False]  # 정사각형에 가까우면 쪽 방향을 따른다
+
+
+def test_searchable_pdf_uses_corrected_text_on_recognizer_boxes(tmp_path):
+    """PDF 글자 층은 사람이 고친 글을 쓰고, 줄 수가 같을 때만 인식기 상자에 놓는다."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const lines = [{{ text: "天地", bbox: [0, 0, 10, 20] }}, {{ text: "玄皇", bbox: [20, 0, 30, 20] }}];
+const a = W.pageTextLines(["天地", "玄黃"].join(String.fromCharCode(10)), lines);
+const b = W.pageTextLines(["天地", "玄", "黃"].join(String.fromCharCode(10)), lines);
+console.log(JSON.stringify([a, b]));
+""",
+    )
+    same, more = out
+    assert same["placed"] and same["lines"][1] == {"text": "玄黃", "bbox": [20, 0, 30, 20]}
+    assert not more["placed"] and [x["bbox"] for x in more["lines"]] == [None, None, None]
