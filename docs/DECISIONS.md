@@ -9402,3 +9402,45 @@ onnxruntime-gpu 올리기, 브라우저 엔진. 원본 릴리스 노트의 읽�
 
 **시험.** `tests/test_path_escape.py`(모든 `/api/` 라우트의 경로·쿼리·본문에 나쁜 값, 서고 안팎 파일 불변),
 `tests/test_origin_guard.py`(판정표, 쓰기 GET 표, WebSocket 0개, 화면 fetch의 Content-Type), `tests/test_url_guard.py`.
+
+---
+
+## D-156: D-155에서 미룬 결함을 모두 고친다 — 되돌릴 수 없는 삭제를 없애고, 실패를 감추지 않는다 (2026-11-29)
+
+**상황.** D-155가 B-089~B-091로 남긴 것을 사용자가 《당연히 고쳐야 한다》고 했다. 고치다가 시험 슈트의 구멍도 하나 드러났다.
+
+**결정.**
+
+1. **해석 가져오기는 다 쓴 뒤에 제자리에 놓는다.** 임시 자리(`.ctb-import-tmp/`)에 쓰고 이름 바꾸기로 옮긴다. 실패분은
+   지우지 않고 서고 휴지통(`.trash/interpretations/`)으로 옮긴다. 커밋이 훅에 막히거나 git이 없으면 응답의 `git` 칸과
+   `X-CTB-Commit-Blocked` 머리로 알린다(COMMIT-BLOCKED-NOTICE와 같은 길).
+2. **같은 저장소의 커밋은 차례로 돈다**(`core/git_commit_guard.repo_lock`, 저장소 경로별 잠금). 고치기 전 12스레드 동시
+   커밋에서 `config.lock` 충돌을 재현했다.
+3. **백업은 세대로 남긴다.** 옛 백업은 `<이름>_prev_<UTC 시각>`으로 이름만 바꾸고 세 세대를 넘는 가장 오래된 것만 OS 휴지통으로
+   보낸다. 휴지통이 없는 드라이브(네트워크·USB)에서는 지우지 않고 그대로 둔다 — 그런 곳에서 《휴지통으로 보내기》는 영구
+   삭제가 될 수 있다(Windows 셸 동작, 실측 아님). 이 앱이 만들지 않은 폴더는 건드리지 않는다. 복원은 어느 세대에서든 된다.
+4. **지우기는 휴지통 길 하나**(`core/recycle.py::discard`). 참조 사전과 이체자 사전 지우기가 이 길을 쓴다. 경로는 명령 글자가
+   아니라 환경 변수로 넘긴다.
+5. **본문 크기 상한은 읽으면서 센다**(`request_guard.BodySizeLimit`, 순수 ASGI, 가장 바깥). 길이 머리가 없는(chunked) 본문도
+   상한을 넘으면 413이다.
+6. **쓰기를 하는 GET은 재서 안다.** 모든 GET `/api/` 라우트를 서고 사본에서 불러 파일 트리가 바뀐 것을 모으고, 그것이
+   `GET_ROUTES_THAT_WRITE` 표와 정확히 같아야 한다. 이 시험이 표에 없던 다섯을 찾았다(이체자 사전 GET 넷 — 처음 쓰는 서고에
+   기본 사전을 복사, `entities/{type}/{id}` — 옛 단위 이관). 시험으로 잴 수 없는 셋은 사유와 함께 따로 적었다
+   (`GET_WRITES_NOT_MEASURABLE_HERE`).
+7. **LLM 주소 셋(`ollama_url`·`lmstudio_url`·`openai_compat_url`)은 링크 로컬·클라우드 메타데이터 주소를 거부한다.** 내부망은
+   그대로 받는다(다른 PC의 Ollama를 쓰는 정상 사용). `ollama_url`은 그 전까지 아무 검사가 없었다(`file://`·`user:pw@` 통과).
+8. **시험의 네트워크 차단이 비동기 접속을 놓치고 있었다**(이 결정 전부터). `tests/conftest.py`는 `socket.connect`만 막았는데
+   Windows asyncio(Proactor)는 `IocpProactor.connect`로 따로 잇는다. 그 길도 같은 규칙으로 막는다. 이 구멍 때문에 작업 중
+   새 시험이 `/api/llm/accounts`를 부르자 이 PC의 Ollama(11434)에 닿았고, Ollama가 클라우드 모델로 넘긴 요청이 402(크레딧
+   없음)로 거절됐다. 유료 호출은 없었던 것으로 본다(임시 서고라 `.env`가 없고 환경 변수에도 키가 없다).
+9. **같은 PC의 다른 계정·TCP 전달을 구별하는 것(B-088)은 하지 않는다**(사용자 결정 — 이 PC는 계정이 하나다). 접속 토큰
+   설계안은 B-088에 남긴다.
+
+**바뀌는 동작.** 백업 폴더 이름(`_prev` → `_prev_<시각>`, 세 세대), 휴지통이 없는 곳에서 이체자 사전을 지울 때 남기는 이름
+(`.deleted` → `.deleted-<시각>`), 해석 가져오기 응답의 `git`·`trashed_as` 칸, `ollama_url` 검사.
+
+**남은 것.** 실제 브라우저로 다른 출처 요청 재기. 길이 머리 없는 JSON 본문은 미들웨어의 이름 칸 검사를 받지 않는다(core의
+경로 검사는 남는다). 이체자 사전 GET의 기본 사전 복사를 읽기에서 없애려면 D-104 구조를 바꿔야 한다.
+
+**시험.** `tests/test_harden_followup_20261129.py`, `tests/test_origin_guard.py`(쓰기 GET 동적 검출·주소 검사),
+`tests/conftest.py`(비동기 접속 차단 — 고치기 전 실패 확인).
