@@ -111,7 +111,7 @@ class GeminiProvider(BaseLlmProvider):
     async def list_models(self) -> list[dict]:
         """드롭다운용 모델 목록 — API(`client.aio.models.list()`)에서 받고, 못 받으면 MODELS.
 
-        google-genai(이 저장소 잠금 판 1.63.0, `google/genai/models.py` AsyncModels.list)는
+        google-genai(3.6.1에서 확인, `google/genai/models.py` AsyncModels.list)는
         `AsyncPager[types.Model]`을 돌려준다. Model의 `name`은 `models/gemini-2.5-flash` 꼴,
         `supported_actions`는 `["generateContent", "countTokens", …]` 꼴의 문자열 목록이다.
         비전 여부는 API가 주지 않는다 — 손 목록에 있으면 그 값, 없으면 gemini-*는 True(이 계열은

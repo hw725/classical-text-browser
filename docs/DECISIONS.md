@@ -9309,3 +9309,39 @@ onnxruntime-gpu 올리기, 브라우저 엔진. 원본 릴리스 노트의 읽�
 
 **시험.** `tests/test_request_credentials.py` — 원격 전부 403(화면·정적·서고·없는 경로), 로컬 판정 표, 터널 머리,
 키가 응답·로그·사용 기록에 없음, 캐시 안 섞임, create_task·to_thread·SSE까지 키 전달, 화면 머리는 같은 출처 `/api/`에만.
+
+---
+
+## D-154: OpenAI 호환 공급자 셋(OpenRouter·LM Studio·호환 주소)과 사용자가 정하는 「자동」 순서 (2026-11-29)
+
+**상황.** 설정에서 LM Studio·OpenRouter(일반 모델)·그 밖의 OpenAI 호환 서버를 쓸 수 있어야 한다. 셋은 주소와
+키만 다르고 통신 규약이 같다. 한편 「자동」의 순서는 코드에 박혀 있었는데, 사용자마다 먼저 쓰고 싶은 곳이 다르다.
+
+**결정.**
+
+1. **클래스 하나, 설정표 셋**(`llm/providers/openai_compat_provider.py`). `OpenAiCompatProvider(OpenAiProvider)`가
+   `CompatSpec`만 달리해 `openrouter`·`lmstudio`·`openai_compat`이 된다. 모델 목록은 서버가 준 대로 싣고 거르지 않는다.
+   이미지 입력 여부는 OpenRouter만 목록에서 알고 나머지는 《모름》(None)이다.
+2. **기본 모델을 앱이 정하지 않는다.** 모델을 고르지 않았으면 부르지 않고 《모델을 고르세요》로 실패한다
+   (`OPENROUTER_MODEL`·`LMSTUDIO_MODEL`·`OPENAI_COMPAT_MODEL`). 무엇이 붙을지 모르는 서버에 추측한 이름을 보내지 않는다.
+3. **새 셋은 기본으로 「자동」에 들지 않는다.** `LLM_AUTO_ORDER`(서고 `.env`, 쉼표로 나눈 id)가 없으면 순서는 예전
+   여섯 그대로다. 있으면 그 순서대로 그 목록의 것만 쓴다. 모르는 id는 무시하고 한 번 경고하며, 아는 id가 하나도 없으면
+   기본 순서로 돌아간다(비면 자동 호출이 전부 죽는다). claude_cli의 《넘칠 때만》 규칙은 순서를 바꿔도 그대로다.
+4. **OpenRouter 키는 하나다.** 일반 모델과 판정 모델(Jev)이 같은 `OPENROUTER_API_KEY`를 쓴다. 판정 경로는 자기
+   주소·자기 키 탐색 순서를 그대로 쓴다 — 이 결정으로 바뀌지 않는다.
+5. **주소는 저장할 때 검사한다**(`core/env_settings.validate_base_url`): http·https만, 사용자 정보·쿼리·조각·공백 거부.
+6. **단가를 모르면 0으로 적고 《단가 모름》을 남긴다.** OpenRouter는 목록의 단가를 쓰고, 나머지 둘은 알 길이 없다.
+   `openai_compat`의 과금 표시는 《종량》이다 — 무료로 오해되지 않는 쪽.
+7. **JSON 모드를 거부하는 서버에는 그 인자를 빼고 한 번만 다시 부른다.** OpenAI 본가 경로는 그대로다.
+8. **Gemini 모델 목록을 API에서 받는다**(5초 제한·10분 기억, 실패하면 손 목록). 손으로 적은 목록이 새 모델을 따라가지
+   못했다. 이미지 입력 여부는 API가 주지 않아 손 목록에 없는 `gemini-*`는 《된다》로 본다(추정).
+9. **고친 결함:** `OpenAiProvider.call_with_image`가 설정한 기본 모델이 아니라 클래스 상수를 쓰고 있었다.
+
+**남은 것.**
+
+- 실제 서비스(OpenRouter·LM Studio·Gemini 목록)로는 부르지 않았다 — 가짜 클라이언트 시험만.
+- 이미지 입력이 《모름》인 모델은 지금 화면의 이미지용 목록에서 빠진다(호출은 막지 않는다). 화면은 다음 PR.
+- OpenRouter 목록의 가변 단가 표기는 확인하지 않았다 — 음수면 《단가 모름》으로 둔다.
+
+**시험.** `tests/test_openai_compat_provider.py` — 셋의 주소·키·모델 목록, 모델 없으면 실패, JSON 재시도,
+자동 순서(없음·있음·모르는 id·전부 모름), 넘침 전용 규칙 유지, 주소 검증, Gemini 목록과 손 목록 폴백.
