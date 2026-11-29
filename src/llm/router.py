@@ -33,7 +33,7 @@ import shutil
 import time
 from typing import Optional
 
-from . import fallback_notice
+from . import credentials, fallback_notice
 from .config import LlmConfig
 from .providers.anthropic_provider import AnthropicProvider
 from .providers.base import (
@@ -150,6 +150,15 @@ class LlmRouter:
             짧은 TTL로 캐싱하면 첫 호출 후 거의 즉시 건너뛸 수 있다.
         """
         pid = provider.provider_id
+        # 요청 키로 판정한 가용성(또는 원격 요청의 가용성)은 공용 캐시에 넣지도, 거기서 읽지도
+        # 않는다 — 넣으면 키를 보낸 요청의 《openai 사용 가능》이 2분 동안 서버 키 없는 요청에
+        # 돌아가고, 읽으면 원격 요청이 서버 키로 낸 판정을 받는다. 키 유무 확인은 싸다
+        # (느린 것은 구독형의 HTTP 확인인데, 원격이면 구독형은 확인 없이 False다).
+        if credentials.request_scoped():
+            try:
+                return bool(await provider.is_available())
+            except Exception:
+                return False
         cached = self._avail_cache.get(pid)
         if cached:
             ok, ts = cached
@@ -187,7 +196,8 @@ class LlmRouter:
 
     def _note(self, trail: list, provider, purpose: str, err: Exception, vision: bool = False):
         """앞 순위 실패 한 건을 적는다. 오류문은 한 줄로 줄인다(머리·토스트에 실린다)."""
-        msg = " ".join(str(err).split())[:160] or type(err).__name__
+        # 자르기 전에 가린다 — 자른 뒤 가리면 160자 경계에 걸린 키 앞부분이 남는다
+        msg = " ".join(credentials.scrub(str(err)).split())[:160] or type(err).__name__
         trail.append(
             {
                 "provider": provider.provider_id,
@@ -215,7 +225,14 @@ class LlmRouter:
         model = OllamaProvider.DEFAULT_TEXT_MODEL
         if ollama is not None and hasattr(ollama, "default_text_model"):
             model = ollama.default_text_model("text")
-        return (
+        if credentials.is_remote():
+            return credentials.scrub(
+                "사용 가능한 LLM provider가 없습니다.\n"
+                + credentials.REMOTE_NO_KEY_HINT
+                + "\n\n시도 결과:\n"
+                + "\n".join(f"  - {e}" for e in errors)
+            )
+        return credentials.scrub(
             "사용 가능한 LLM provider가 없습니다.\n"
             "확인 사항:\n"
             f"  1. Ollama: ollama serve (텍스트 기본 모델 {model}"
@@ -294,6 +311,9 @@ class LlmRouter:
                 raise LlmProviderError(
                     f"provider '{force_provider}'을(를) 찾을 수 없습니다. 사용 가능: {available}"
                 )
+            blocked = credentials.subscription_blocked_reason(force_provider)
+            if blocked:
+                raise LlmProviderError(blocked)
             if not await provider.is_available():
                 raise LlmProviderError(
                     f"provider '{force_provider}'이(가) 현재 사용할 수 없습니다. "
@@ -429,6 +449,9 @@ class LlmRouter:
                 raise LlmProviderError(
                     f"provider '{force_provider}'을(를) 찾을 수 없습니다. 사용 가능: {available}"
                 )
+            blocked = credentials.subscription_blocked_reason(force_provider)
+            if blocked:
+                raise LlmProviderError(blocked)
             if not await provider.is_available():
                 raise LlmProviderError(
                     f"provider '{force_provider}'이(가) 현재 사용할 수 없습니다. "
@@ -552,6 +575,9 @@ class LlmRouter:
                 raise LlmProviderError(f"provider '{force_provider}' 없음")
             if not provider.supports_image:
                 raise LlmProviderError(f"'{force_provider}'은(는) 이미지 미지원")
+            blocked = credentials.subscription_blocked_reason(force_provider)
+            if blocked:
+                raise LlmProviderError(blocked)
             if not await provider.is_available():
                 raise LlmProviderError(f"'{force_provider}' 사용 불가")
 
@@ -604,8 +630,12 @@ class LlmRouter:
                 continue
 
         raise LlmUnavailableError(
-            "이미지 분석 가능한 provider가 없습니다.\n"
-            "시도 결과:\n" + "\n".join(f"  - {e}" for e in errors)
+            credentials.scrub(
+                "이미지 분석 가능한 provider가 없습니다.\n"
+                + (credentials.REMOTE_NO_KEY_HINT + "\n" if credentials.is_remote() else "")
+                + "시도 결과:\n"
+                + "\n".join(f"  - {e}" for e in errors)
+            )
         )
 
     async def compare(
@@ -770,6 +800,6 @@ class LlmRouter:
             except Exception as e:
                 status[provider.provider_id] = {
                     "available": False,
-                    "error": str(e),
+                    "error": credentials.scrub(str(e)),
                 }
         return status

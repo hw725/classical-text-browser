@@ -149,6 +149,19 @@ class BaseLlmProvider(ABC):
     def __init__(self, config):
         self.config = config
 
+    def _deny_remote(self) -> None:
+        """원격 요청(다른 기기·터널)이면 구독형 공급자는 여기서 멈춘다 — 한국어 사유로.
+
+        구독형(Ollama·ChatGPT OAuth 프록시·Claude Code)은 이 PC 주인의 로그인과 한도로 돈다.
+        API 키 공급자는 키가 요청에서 오므로 이 검사가 필요 없다(config.get_api_key가 가른다).
+        구독형 공급자는 호출 입구(call·call_stream·call_with_image·list_models 등)에서 부른다.
+        """
+        from .. import credentials
+
+        blocked = credentials.subscription_blocked_reason(self.provider_id)
+        if blocked:
+            raise LlmProviderError(blocked)
+
     async def account_info(self) -> dict | None:
         """로그인한 계정 정보를 돌려준다. 알 수 없으면 None.
 

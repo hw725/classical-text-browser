@@ -197,6 +197,7 @@ class OllamaProvider(BaseLlmProvider):
             (실측 2026-07-26: /api/me 응답에 사용량·잔여 한도 없음,
              응답 헤더에도 X-RateLimit-* 없음).
         """
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         try:
             async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
                 # GET이 아니라 POST다 (GET은 405를 준다).
@@ -229,6 +230,10 @@ class OllamaProvider(BaseLlmProvider):
 
     @property
     def _url(self) -> str:
+        # 원격 요청(다른 기기·터널)에는 이 PC의 Ollama(로그인한 클라우드 모델 포함)를 쓰지 않는다.
+        # 모든 HTTP 호출이 이 주소를 거치므로 마지막 그물로 여기서도 막는다(llm/credentials.py).
+        # 호출 입구(call 등)는 접속 객체를 만들기 전에 따로 막는다.
+        self._deny_remote()
         default = "http://127.0.0.1:11434"
         url = self.config.get("ollama_url", default)
         # 사람이 .env에 localhost로 적어 두어도 127.0.0.1로 부른다 — Windows의 IPv6 우선 시도가
@@ -392,7 +397,12 @@ class OllamaProvider(BaseLlmProvider):
         기본 주소(127.0.0.1)로 안 닿고 사용자가 주소를 정해 두지 않았으면 [::1]도 본다 —
         OLLAMA_HOST=localhost로 띄운 Windows에서 IPv6에만 붙는 경우가 있다(2026-09-05 보고).
         찾은 주소는 프로세스 전체가 기억한다.
+        원격 요청이면 확인하지 않고 False다(llm/credentials.py).
         """
+        from llm import credentials
+
+        if credentials.subscription_blocked_reason(self.provider_id):
+            return False
         default = "http://127.0.0.1:11434"
         configured = self.config.get("ollama_url", default).replace(
             "://localhost:", "://127.0.0.1:"
@@ -461,6 +471,7 @@ class OllamaProvider(BaseLlmProvider):
             /api/show는 GGUF 메타데이터에서 vision.block_count를 확인하므로
             모델 이름과 무관하게 정확히 판별한다.
         """
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         if not force:
             shared = self._shared_get("models")
             if shared is not None:
@@ -570,6 +581,7 @@ class OllamaProvider(BaseLlmProvider):
             텍스트로 쓴다. 예전 설명은 《기본값으로 think=False를 보낸다》고 적어 바로 아래
             코드와 정반대였다(2026-10-11 전수).
         """
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         selected_model = model or await self._resolve_text_model(purpose)
 
         payload = {
@@ -675,6 +687,7 @@ class OllamaProvider(BaseLlmProvider):
             Ollama의 stream 모드는 NDJSON(줄 구분 JSON)으로 응답하며,
             각 줄은 {"response":"토큰","done":false} 형식이다.
         """
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         import json as _json
 
         selected_model = model or await self._resolve_text_model(purpose)
@@ -806,6 +819,7 @@ class OllamaProvider(BaseLlmProvider):
 
             그래서 지정된 모델이 없으면 설치된 것 중에서 찾는다.
         """
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         selected_model = model or await self._pick_vision_model()
 
         # 사고 예산은 답변 예산에 **더한다** (D-083).

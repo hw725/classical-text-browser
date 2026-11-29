@@ -76,6 +76,11 @@ class ClaudeCliProvider(BaseLlmProvider):
         return (self.config.get("claude_cli_model") or "").strip() or self.DEFAULT_MODEL
 
     async def is_available(self) -> bool:
+        from llm import credentials
+
+        # 원격 요청(다른 기기·터널)에는 이 PC의 Claude Code 로그인을 쓰지 않는다
+        if credentials.subscription_blocked_reason(self.provider_id):
+            return False
         return find_claude() is not None
 
     async def list_models(self) -> list[dict]:
@@ -103,6 +108,7 @@ class ClaudeCliProvider(BaseLlmProvider):
         purpose: str = "text",
         **kwargs,
     ) -> LlmResponse:
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         exe = find_claude()
         if not exe:
             raise LlmProviderError(

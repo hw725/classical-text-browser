@@ -12,6 +12,7 @@ import re
 import time
 from typing import Optional
 
+from .. import credentials
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -121,7 +122,9 @@ class OpenAiProvider(BaseLlmProvider):
         날짜 접미 판(gpt-5-mini-2025-08-07)은 별칭이 따로 있으므로 뺀다.
         """
         now = time.time()
-        if self._models_cache and now - self._models_cache[0] < self._MODELS_TTL:
+        # 요청 키(또는 원격 요청)로 받은 목록은 공용 캐시와 섞지 않는다(llm/credentials.py)
+        shared = not credentials.request_scoped()
+        if shared and self._models_cache and now - self._models_cache[0] < self._MODELS_TTL:
             return self._models_cache[1]
         known = {m["name"]: m for m in self.MODELS}
         result: Optional[list[dict]] = None
@@ -153,7 +156,8 @@ class OpenAiProvider(BaseLlmProvider):
             result = [
                 {"name": m["name"], "vision": m["vision"], "cost": m["cost"]} for m in self.MODELS
             ]
-        self._models_cache = (now, result)
+        if shared:
+            self._models_cache = (now, result)
         return result
 
     def _estimate_cost(

@@ -9,6 +9,7 @@ import logging
 import time
 from typing import Optional
 
+from .. import credentials
 from .base import (
     TRUNCATED_MARK,
     BaseLlmProvider,
@@ -79,7 +80,9 @@ class AnthropicProvider(BaseLlmProvider):
         모델이 있다. 10분 동안 기억한다.
         """
         now = time.time()
-        if self._models_cache and now - self._models_cache[0] < self._MODELS_TTL:
+        # 요청 키(또는 원격 요청)로 받은 목록은 공용 캐시와 섞지 않는다(llm/credentials.py)
+        shared = not credentials.request_scoped()
+        if shared and self._models_cache and now - self._models_cache[0] < self._MODELS_TTL:
             return self._models_cache[1]
         result: Optional[list[dict]] = None
         api_key = self.config.get_api_key("anthropic")
@@ -98,7 +101,8 @@ class AnthropicProvider(BaseLlmProvider):
                 logging.getLogger(__name__).debug("Anthropic 모델 목록 조회 실패: %s", e)
         if result is None:
             result = [dict(m) for m in self.MODELS]
-        self._models_cache = (now, result)
+        if shared:
+            self._models_cache = (now, result)
         return result
 
     async def is_available(self) -> bool:

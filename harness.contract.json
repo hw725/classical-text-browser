@@ -577,11 +577,11 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-82034d11",
-    "ts": "2026-11-29T10:03:49",
+    "request": "A-5cc748be",
+    "ts": "2026-11-29T10:31:50",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "tests/conftest.py": "82b380ae3fc84c494d248d52b297081a6beec58e3a4c62db5de7be04076b0e45",
+      "tests/conftest.py": "23968f8d821b9f5cf5f7c10d14383da8684b60deaf69f22d18cce08412bdb4d0",
       "tests/fixtures/hwp/extb_pua.hwp": "71570fcd36da390bbde04f6a85fcd10d5be155b5bcd958b259ae60e596f99328",
       "tests/js_harness.py": "ea8c96cf544432a18fcdf7e2cd8b8269158a110fb7f7945fcb452d5798a355f7",
       "tests/test_add_part.py": "1d59a5b92ebdc2edf632b262b15d4937e0d174534debdcd738c295e7bfe9752f",
@@ -687,6 +687,7 @@
       "tests/test_reading_ingest_l5.py": "e694158b6c958dcfe0eaa92ef7d856daf743bf8ad936c34a825c80b2f05f2537",
       "tests/test_reading_router_part.py": "1797aaf288f142d92565add09a2776d5f5d895c01da5f6a9532856d7a40d6ae9",
       "tests/test_receipt.py": "3d3aa7b4034afc42b8bde8cb1ecf64db9c92128d23068aa9d7ad2b6821192dd5",
+      "tests/test_request_credentials.py": "d059930c856253cd7b5725034992648612a29836e112b916e2de7d52a636b1b6",
       "tests/test_rule_induction.py": "0a7f30561cee1826562b0614ea963db650e6e897a398129c56402863a535a1bb",
       "tests/test_scan_cost_and_chain_ui.py": "98586b9aa2fb9d04509bdb0517b91e859a11b507826f6b3fafdefe3825d5154f",
       "tests/test_scan_plan_and_text_join.py": "e639eb30835b05285159ba60a82a5b8086a859b6b84d05970828cf1f6d334fb4",

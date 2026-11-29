@@ -248,6 +248,7 @@ class OpenAiOAuthProvider(OpenAiProvider):
         return OAuthQuotaError(self._quota().block(why))
 
     async def call(self, prompt, **kwargs) -> LlmResponse:
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         await self._quota_gate()
         try:
             return await super().call(prompt, **kwargs)
@@ -258,6 +259,7 @@ class OpenAiOAuthProvider(OpenAiProvider):
             raise err from e
 
     async def call_stream(self, prompt, **kwargs) -> LlmResponse:
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         await self._quota_gate()
         try:
             return await super().call_stream(prompt, **kwargs)
@@ -336,7 +338,9 @@ class OpenAiOAuthProvider(OpenAiProvider):
             1. 환경변수 OPENAI_OAUTH_BASE_URL (고정)
             2. is_available()에서 자동 발견한 URL (캐시)
             3. 기본 포트 10531
+        원격 요청이면 주소를 주지 않는다 — 모든 프록시 호출이 이 주소를 거치는 마지막 그물.
         """
+        self._deny_remote()
         explicit = self.config.get("OPENAI_OAUTH_BASE_URL")
         if explicit:
             return explicit
@@ -378,7 +382,12 @@ class OpenAiOAuthProvider(OpenAiProvider):
         아니면 10531~10540 범위를 스캔하여 프록시를 자동 발견한다.
         openai-oauth는 기본 포트가 점유되어 있으면 다음 포트로 올리므로
         이 범위를 확인해야 안정적으로 연결할 수 있다.
+        원격 요청이면 확인하지 않고 False다(llm/credentials.py).
         """
+        from llm import credentials
+
+        if credentials.subscription_blocked_reason(self.provider_id):
+            return False
         explicit = self.config.get("OPENAI_OAUTH_BASE_URL")
         if explicit:
             # 고정 URL이면 해당 URL만 확인
@@ -455,6 +464,7 @@ class OpenAiOAuthProvider(OpenAiProvider):
         is_available()에서 캐싱된 목록을 사용한다.
         캐시가 없으면 다시 프록시에 질의한다.
         """
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         if not self._discovered_models:
             await self.is_available()  # 캐시 없으면 다시 확인
         # 이미지 생성 전용(gpt-image-*)은 대화·비전 호출이 안 되므로 뺀다.
@@ -470,6 +480,7 @@ class OpenAiOAuthProvider(OpenAiProvider):
 
     async def call_with_image(self, prompt, image, **kwargs) -> LlmResponse:
         """남은 사용량을 먼저 보고 _call_with_image_now 를 부른다(2026-10-27)."""
+        self._deny_remote()  # 원격 요청이면 이 PC의 구독 로그인을 쓰지 않는다
         await self._quota_gate()
         try:
             return await self._call_with_image_now(prompt, image, **kwargs)
