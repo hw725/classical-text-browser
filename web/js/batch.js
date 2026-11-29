@@ -122,7 +122,7 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** 입력: [{ name, text }], 날짜(기본 지금). 출력: zip 파일 바이트(Uint8Array) */
+/** 입력: [{ name, text } | { name, bytes: Uint8Array }], 날짜(기본 지금). 출력: zip 파일 바이트(Uint8Array). 압축 없이 담는다 */
 export function makeZip(entries, date = new Date()) {
   const enc = new TextEncoder();
   const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
@@ -132,7 +132,8 @@ export function makeZip(entries, date = new Date()) {
   let offset = 0;
   for (const e of entries) {
     const name = enc.encode(e.name);
-    const data = enc.encode(e.text);
+    // 글(text)은 UTF-8로, 그림·PDF 같은 이진 항목은 bytes(Uint8Array) 그대로 담는다
+    const data = e.bytes instanceof Uint8Array ? e.bytes : enc.encode(e.text ?? "");
     const crc = crc32(data);
     const lh = new DataView(new ArrayBuffer(30));
     lh.setUint32(0, 0x04034b50, true);

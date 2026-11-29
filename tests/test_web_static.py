@@ -90,9 +90,10 @@ def test_publish_folder_has_no_dev_files():
     ]
     assert not dev, f"배포 폴더에 개발용 파일: {dev}"
     assert not (WEB / "README.md").exists(), "설계 메모는 web-dev/README.md"
-    # 남는 .md는 출처·라이선스 안내뿐이다(배포되어도 되는 것)
+    # 남는 .md는 출처·라이선스 안내와 로컬 앱 묶음 형식 설명뿐이다(배포되어도 되는 것 —
+    # 형식 설명은 들이는 쪽이 읽는 공개 문서)
     mds = sorted(p.relative_to(WEB).as_posix() for p in WEB.rglob("*.md"))
-    assert mds == ["fonts/README.md", "vendor/README.md"], mds
+    assert mds == ["data/export-format.md", "fonts/README.md", "vendor/README.md"], mds
 
 
 def test_fonts_full_glyph_woff2_with_licenses():
@@ -335,6 +336,11 @@ def test_paddle_model_table_pinned_and_charset():
 _REF_EXT = r"(?:js|mjs|json|wasm|css|svg|html|png)"
 
 
+# 사이트 파일이 아니라 내보내는 zip 안의 이름인 글 — 파일마다 이름을 하나하나 적는다
+# (넓게 풀지 않는다)
+_ZIP_INNER_NAMES = {"js/local-export.js": {"manifest.json"}}
+
+
 def test_no_broken_same_site_links():
     """HTML·JS가 가리키는 같은 사이트 파일이 모두 web/ 안에 실제로 있다."""
     missing = []
@@ -357,6 +363,8 @@ def test_no_broken_same_site_links():
                 missing.append(f"{f.relative_to(WEB)}: 폴더 {d}")
         for m in re.finditer(rf"[\"'`]((?:\.{{0,2}}/)?[\w./-]+\.{_REF_EXT})[\"'`]", src):
             ref = m.group(1)
+            if ref in _ZIP_INNER_NAMES.get(f.relative_to(WEB).as_posix(), ()):
+                continue
             if not any((b / ref).resolve().is_file() for b in bases):
                 missing.append(f"{f.relative_to(WEB)}: {ref}")
     for ref in ("data/charset-ndlocr.json", "data/charset-koten.json", "favicon.svg"):
@@ -659,7 +667,9 @@ def test_batch_zip_opens_with_python_zipfile(tmp_path):
         tmp_path,
         f"""
 import {{ writeFileSync }} from "node:fs";
-const entries = [{{ name: "책_p001.txt", text: "一行\\n둘째 줄" }}, {{ name: "b.txt", text: "" }}];
+const bin = new Uint8Array(300).map((_, i) => (i * 37) & 255);
+const entries = [{{ name: "책_p001.txt", text: "一行\\n둘째 줄" }}, {{ name: "b.txt", text: "" }},
+  {{ name: "images/p.jpg", bytes: bin }}];
 const z = B.makeZip(entries, new Date(2026, 10, 29, 12, 0, 0));
 writeFileSync({json.dumps(str(tmp_path / "t.zip"))}, z);
 console.log(JSON.stringify(z.length));
@@ -668,7 +678,9 @@ console.log(JSON.stringify(z.length));
     assert out > 0
     with zipfile.ZipFile(tmp_path / "t.zip") as zf:
         assert zf.testzip() is None  # CRC가 맞다
-        assert zf.namelist() == ["책_p001.txt", "b.txt"]
+        assert zf.namelist() == ["책_p001.txt", "b.txt", "images/p.jpg"]
+        # 이진 항목(그림·PDF)
+        assert zf.read("images/p.jpg") == bytes((i * 37) & 255 for i in range(300))
         assert zf.read("책_p001.txt").decode("utf-8") == "一行\n둘째 줄"
         assert zf.getinfo("책_p001.txt").flag_bits & 0x800  # UTF-8 이름 표지
         assert zf.getinfo("b.txt").date_time == (2026, 11, 29, 12, 0, 0)
@@ -1543,3 +1555,102 @@ console.log(JSON.stringify([a, b]));
     same, more = out
     assert same["placed"] and same["lines"][1] == {"text": "玄黃", "bbox": [20, 0, 30, 20]}
     assert not more["placed"] and [x["bbox"] for x in more["lines"]] == [None, None, None]
+
+
+# ── 로컬 앱으로 이어 작업(local-export.js) — L2·L3는 로컬 앱 스키마로 검증한다 ──
+
+
+def _local_export(tmp_path, items):
+    return _run_node_js(
+        tmp_path,
+        f"""
+const X = await import({json.dumps((WEB / "js" / "local-export.js").as_uri())});
+const items = {json.dumps(items, ensure_ascii=False)};
+for (const it of items) if (it.file) it.file = {{ fake: true }};
+const r = X.buildExport(items, {{ created: "2026-11-29T00:00:00Z" }});
+const brief = (f) => (f.need ? {{ name: f.name, need: f.need.kind, item: f.need.item.name }}
+  : {{ name: f.name, text: f.text }});
+const files = r.files.map(brief);
+console.log(JSON.stringify({{ manifest: r.manifest, files }}));
+""",
+    )
+
+
+def _validator(name):
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads((ROOT / "schemas" / "source_repo" / name).read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(schema)
+
+
+def test_local_export_l2_l3_validate_against_local_schemas(tmp_path):
+    nl = chr(10)
+    items = [
+        {  # PDF 3쪽째 — 세로, 엔진 판독, 한 줄 고침
+            "name": "책.pdf", "kind": "pdf", "fileKey": "k1", "page": 3, "pageCount": 9,
+            "file": True,
+            "imgW": 1200, "imgH": 1600, "status": "done", "proofed": True,
+            "engine": {"id": "koten", "name": "NDL古典籍OCR-Lite 1.4.3", "version": "1.4.3"},
+            "lines": [
+                {"text": "天地玄", "bbox": [900, 100, 960, 400], "conf": [0.99, 0.5, 1.0]},
+                {"text": "𠀀字", "bbox": [800, 100, 860, 300], "conf": [0.9, 0.97]},
+            ],
+            "text": "天地玄" + nl + "𠀀子",
+            "translation": "하늘과 땅", "trMeta": "Claude · m", "trSource": "다른 원문",
+        },
+        {  # 같은 PDF 5쪽째 — 같은 권
+            "name": "책.pdf", "kind": "pdf", "fileKey": "k1", "page": 5, "pageCount": 9,
+            "file": True, "imgW": 1200, "imgH": 1600, "status": "done",
+            "engine": {"id": "koten"}, "text": "黃",
+            "lines": [{"text": "黃", "bbox": [900, 100, 960, 160]}],
+        },
+        {  # 돌린 사진 — LLM 판독(상자 없음), 줄을 하나 더함
+            "name": "사진-1.jpg", "kind": "image", "ext": "jpg", "orient": 6, "file": True,
+            "imgW": 800, "imgH": 1000, "status": "done",
+            "engine": {"id": "llm", "provider": "anthropic", "model": "m"},
+            "lines": [{"text": "가나", "bbox": None}],
+            "text": "가나" + nl + "다",
+        },
+        {  # 새로 고친 뒤(원본 파일 없음), 옛 결과라 그림 크기도 없음
+            "name": "옛.png", "kind": "image", "ext": "png", "status": "done",
+            "lines": [{"text": "라", "bbox": None}], "text": "라",
+        },
+    ]
+    out = _local_export(tmp_path, items)
+    m = out["manifest"]
+    files = {f["name"]: f for f in out["files"]}
+    assert m["format"] == "ctb-web-export" and m["format_version"] == 1
+    assert [p["part_id"] for p in m["parts"]] == ["vol1", "vol2"]
+    assert m["parts"][0]["source"] == "pdf/vol1_책.pdf"
+    assert files["pdf/vol1_책.pdf"]["need"] == "pdf"
+    got = [(p["part_id"], p["page_number"]) for p in m["pages"]]
+    assert got == [("vol1", 3), ("vol1", 5), ("vol2", 1), ("vol2", 2)]
+    p0, _, p2, p3 = m["pages"]
+    assert p0["edited_lines"] == 1 and p0["proofed"] and p0["translation_stale"]
+    assert p2["image"] == "images/vol2_p0001.jpg" and p2["exif_orientation"] == 6
+    assert p2["line_count_mismatch"]
+    assert p2["edited_lines"] is None
+    assert p3["image"] is None and p3["missing_image"] and p3["layout"] is None
+    assert files["text/vol1_p0003.txt"]["text"] == "天地玄" + nl + "𠀀子"
+    assert files["translation/vol1_p0003.txt"]["text"] == "하늘과 땅"
+    l2 = _validator("ocr_page.schema.json")
+    l3 = _validator("layout_page.schema.json")
+    n2 = n3 = 0
+    for name, f in files.items():
+        if name.startswith("ocr/"):
+            doc = json.loads(f["text"])
+            assert not list(l2.iter_errors(doc)), (name, [e.message for e in l2.iter_errors(doc)])
+            n2 += 1
+        if name.startswith("layout/"):
+            doc = json.loads(f["text"])
+            assert not list(l3.iter_errors(doc)), (name, [e.message for e in l3.iter_errors(doc)])
+            n3 += 1
+    assert (n2, n3) == (4, 3)
+    first = json.loads(files["ocr/vol1_p0003.json"]["text"])
+    assert first["ocr_engine"] == "ndlkotenocr-lite-web"
+    assert first["ocr_config"]["direction"] == "vertical_rtl"
+    line = first["ocr_results"][0]["lines"][1]
+    assert line["text"] == "𠀀字"  # L2는 인식기 원문(고친 글은 text/)
+    assert [c["char"] for c in line["characters"]] == ["𠀀", "字"]
+    assert json.loads(files["ocr/vol2_p0001.json"]["text"])["ocr_engine"] == "llm:anthropic"
+    lay = json.loads(files["layout/vol1_p0003.json"]["text"])
+    assert lay["blocks"][0]["bbox"] == [800, 100, 960, 400]

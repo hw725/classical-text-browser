@@ -49,6 +49,7 @@ import {
 } from "./batch.js";
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
 import { browserApplied, jpegOrientation, orientMatrix, orientedSize } from "./exif.js";
+import { buildExport } from "./local-export.js";
 import { imagePageSize, jpegInfo, makeSearchablePdf, pageTextLines } from "./pdf-writer.js";
 import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
@@ -666,6 +667,7 @@ async function llmRead(canvas) {
   return {
     lines: r.lines.map((text) => ({ text, bbox: null })),
     source: "llm",
+    engine: { id: "llm", provider: p.id, model },
     meta: `LLM 판독 · ${p.display_name} · ${model} · ${(r.ms / 1000).toFixed(1)}초`,
     note: notes.join(" "),
   };
@@ -1151,6 +1153,7 @@ function engineRead(canvas, onProgress) {
         resolve({
           lines: m.lines,
           source: "engine",
+          engine: { id: engine.id, name: engine.engineName, version: engine.version },
           meta: `${engine.engineName} · ${(m.timings.totalMs / 1000).toFixed(1)}초 · ${epLabel(state.readyInfo)}`,
           note: "",
         });
@@ -1170,7 +1173,9 @@ async function readItem(it, reader, onProgress) {
   const canvas = await pageCanvas(it);
   try {
     if (!it.thumb) it.thumb = makeThumb(canvas);
-    return reader === "llm" ? await llmRead(canvas) : await engineRead(canvas, onProgress);
+    const r = reader === "llm" ? await llmRead(canvas) : await engineRead(canvas, onProgress);
+    // 줄 상자의 좌표계(읽을 때 그림 크기) — 로컬 앱으로 넘길 때 image_width·image_height가 된다
+    return { ...r, imgW: canvas.width, imgH: canvas.height };
   } finally {
     releaseCanvas(canvas);
   }
@@ -1182,7 +1187,10 @@ function applyResult(it, r) {
   it.lines = r.lines.map((l) => (Array.isArray(l.conf) ? { ...l, conf: l.conf.map((p) => Math.round(p * 1000) / 1000) } : l));
   it.text = r.lines.map((l) => l.text).join("\n");
   it.source = r.source;
-  it.meta = `${r.meta} · ${r.lines.length}줄${r.note ? ` · ${r.note}` : ""}`;
+  it.engine = r.engine || null;
+  it.imgW = r.imgW || null;
+  it.imgH = r.imgH || null;
+  it.meta =`${r.meta} · ${r.lines.length}줄${r.note ? ` · ${r.note}` : ""}`;
   it.error = "";
   it.proofed = false; // 새로 읽었으면 교정도 새로 한다
 }
@@ -2065,6 +2073,57 @@ async function savePdf() {
   }
 }
 
+/**
+ * 내보내기 ▸ 로컬 앱으로 이어 작업(zip). 차림표는 local-export.js가 짜고, 그림·PDF 바이트만 여기서 채운다.
+ * - PDF는 원본 파일 그대로(권마다 한 번). 바로 선 이미지는 원본 바이트 그대로.
+ * - 돌린 사진(EXIF 방향 ≠ 1)은 읽을 때와 같이 바로 세운 JPEG로 — 줄 상자가 그 좌표계에 있다.
+ */
+async function saveLocalZip() {
+  if (pdfBusy) return;
+  const items = exportItems()
+    .filter((q) => q.status === "done")
+    .map((q) => ({ ...q, ext: q.file && /png/i.test(q.file.type || q.name) ? "png" : "jpg" }));
+  if (!items.length) return;
+  pdfBusy = true;
+  try {
+    const { files, manifest } = buildExport(items);
+    const entries = [];
+    let k = 0;
+    const needs = files.filter((f) => f.need).length;
+    for (const f of files) {
+      if (!f.need) {
+        entries.push({ name: f.name, text: f.text });
+        continue;
+      }
+      k += 1;
+      setRunStatus(`zip 만드는 중 — 그림 ${k}/${needs}`);
+      const it = f.need.item;
+      if (f.need.kind === "pdf" || (it.orient || 1) === 1) {
+        entries.push({ name: f.name, bytes: new Uint8Array(await it.file.arrayBuffer()) });
+      } else {
+        const canvas = await pageCanvas(it);
+        try {
+          const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.92));
+          entries.push({ name: f.name, bytes: new Uint8Array(await blob.arrayBuffer()) });
+        } finally {
+          releaseCanvas(canvas);
+        }
+      }
+    }
+    const zip = makeZip(entries);
+    download(`${bundleBase(items)}_로컬앱.zip`, new Blob([zip], { type: "application/zip" }));
+    const missing = manifest.pages.filter((p) => p.missing_image).length;
+    setRunStatus(
+      `로컬 앱용 zip(${manifest.pages.length}쪽, ${(zip.length / 1048576).toFixed(1)}MB)을 저장했습니다.` +
+        (missing ? ` 원본 파일이 이 창에 없는 ${missing}쪽은 그림 없이 글·줄 상자만 넣었습니다.` : ""),
+    );
+  } catch (e) {
+    setRunStatus(`zip을 만들지 못했습니다: ${e.message}`, true);
+  } finally {
+    pdfBusy = false;
+  }
+}
+
 async function resetAll() {
   if (state.running) return;
   if (!window.confirm(`읽은 ${state.queue.length}쪽의 결과를 모두 지울까요? 내보내지 않은 결과는 되살릴 수 없습니다.`)) return;
@@ -2130,7 +2189,10 @@ async function llmButton() {
 function runLlm(targets) {
   for (const q of targets) {
     // 다시 읽기가 실패해도(키·한도·CORS) 앞서 읽은 결과를 잃지 않게 쥐고 있는다 — 실패하면 되돌린다
-    q.prev = q.status === "done" ? { text: q.text, lines: q.lines, source: q.source, meta: q.meta } : null;
+    q.prev =
+      q.status === "done"
+        ? { text: q.text, lines: q.lines, source: q.source, meta: q.meta, engine: q.engine, imgW: q.imgW, imgH: q.imgH, proofed: q.proofed }
+        : null;
     q.lastError = "";
     q.status = "pending";
     q.error = "";
@@ -2475,6 +2537,10 @@ function wire() {
   $("ex-pdf").addEventListener("click", () => {
     toggleMenu(false);
     savePdf();
+  });
+  $("ex-local").addEventListener("click", () => {
+    toggleMenu(false);
+    saveLocalZip();
   });
   $("ex-copy").addEventListener("click", () => copyToClipboard(joinAll(exportItems(), exportOpts()), $("ex-copy"), "전체 복사"));
   document.addEventListener("click", (e) => {

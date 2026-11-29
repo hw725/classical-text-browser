@@ -51,6 +51,10 @@ export function persistable(it) {
     lines: it.lines || [],
     proofed: !!it.proofed, // 「이 쪽 교정 끝」
     source: it.source || "",
+    // 어느 엔진·판으로 읽었는가, 줄 상자의 좌표계(그림 크기) — 로컬 앱으로 넘길 때 쓴다
+    engine: it.engine || null,
+    imgW: it.imgW || null,
+    imgH: it.imgH || null,
     meta: it.meta || "",
     error: it.error || "",
     // 번역(LLM) — 원문을 다시 읽으면 낡을 수 있으므로 어느 원문을 옮긴 것인지(trSource)도 둔다
