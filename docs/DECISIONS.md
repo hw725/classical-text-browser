@@ -9577,3 +9577,29 @@ Sonnet 5.5 → `thinking: {"type": "between_tools"}`("disabled"는 400, 맨 앞 
 
 **시험.** `tests/test_anthropic_thinking_off.py`(표의 이름마다 기대 인자, 날짜 접미, 모르는 이름, 비전·텍스트 경로 —
 고치기 전 72 실패·2 통과 확인).
+
+## D-161: 웹 판 Anthropic 호출 — 사고를 모델별로 끄고 API 판을 2026-10-21로 (2026-11-30)
+
+**상황.** 웹 판(`web/js/llm.js`)은 Anthropic 요청에 thinking 필드를 보내지 않았다. 공식 문서(thinking 「Configuring
+thinking」 표)상 현행 모델은 필드가 없으면 adaptive 사고가 켜진다(기본 effort high) — 사고 토큰이 max_tokens·요금을 먹어
+판독 글이 잘릴 수 있다. 로컬 앱은 D-160이 같은 표로 고쳤다.
+
+**결정.**
+
+1. `anthropicThinkingOff(model)`: Sonnet 5.5 → `thinking: {type: "between_tools"}`(disabled는 400), Haiku 5.5·Opus 5·
+   Sonnet 5·Opus 4.8/4.7/4.6/4.5·Sonnet 4.6/4.5·Haiku 4.5 → `{type: "disabled"}`, Opus 5.5·Fable·Mythos(끌 수 없음) →
+   `output_config: {effort: "low"}`, 모르는 이름 → 아무것도 보내지 않는다. 이름은 날짜 꼬리를 떼고 세대·판이 정확히 같을 때만
+   (접두어로 고르면 `claude-sonnet-5`가 sonnet-5-5를 잡는다).
+2. **API 판 `anthropic-version`을 2023-06-01 → 2026-10-21로**(SDK 2.14.0과 같게). versioning 문서상 2026-10-21에서 Messages가
+   바뀐 것은 assistant의 document 블록·user text의 citations·temperature/top_p/top_k가 400이 된 것뿐이고, 웹 판은 셋 다 보내지
+   않으며 응답 모양은 같다. 사고 끄기 필드가 옛 판에서 받아들여지는지는 문서로 확인되지 않았다.
+
+3. **표는 로컬 정본(`src/llm/anthropic_thinking_off.json`, D-160)과 같은 이름 목록을 옮겨 둔다.** 처음에는 세대 규칙(정규식)으로
+   골라 표에 없는 `claude-mythos-1`·`claude-fable-6`에도 effort low를 보냈고 앞뒤 공백을 정리하지 않았다 — 대조 시험이
+   이것을 잡아(고치기 전 실패 확인) 로컬과 같은 정확 일치로 바꿨다. 웹 판은 정적 배포라 그 JSON을 읽지 못한다.
+
+**미검증.** 실호출은 하지 않았다(요청 모양만 시험).
+
+**시험.** `tests/test_web_static.py::test_anthropic_request_turns_thinking_off_per_model`(고치기 전 실패 확인 — 함수 없음,
+판 2023-06-01), `::test_web_anthropic_thinking_off_matches_local_table`(표의 19개 이름 × 그대로·날짜 꼬리·대문자·공백,
+표에 없는 가까운 이름 15개 — 로컬 `thinking_off_config`와 같은 값).

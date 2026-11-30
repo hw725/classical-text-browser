@@ -404,6 +404,21 @@ a { color: var(--accent); }
 .legend .l3::before { border-bottom: 2px solid var(--warn); }
 .st-proofed { color: var(--accent); font-weight: 600; }
 
+/* ── 마크다운: AI 결과가 글자를 바꿨을 때 고르는 창 ─────────────── */
+
+.md-choice {
+  width: min(460px, calc(100vw - 32px));
+  padding: 16px 18px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.md-choice::backdrop { background: rgba(0, 0, 0, 0.35); }
+.md-choice h2 { margin: 0 0 8px; font-size: 1rem; }
+.md-choice p { margin: 0 0 14px; font-size: 0.9rem; line-height: 1.55; }
+.md-choice-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+
 /* ── 설정(톱니) — 오른쪽 위에 떠 있는 판 ─────────────────────── */
 
 .sheet {

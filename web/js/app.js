@@ -24,6 +24,7 @@ import {
   getModel,
   listModels,
   maskKey,
+  polishMarkdown,
   readImage,
   setKey,
   setModel,
@@ -50,6 +51,7 @@ import {
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
 import { browserApplied, jpegOrientation, orientMatrix, orientedSize } from "./exif.js";
 import { buildExport, withHashes } from "./local-export.js";
+import { buildCleanMarkdown, compareMarkdown, splitForPolish } from "./mdclean.js";
 import { imagePageSize, jpegInfo, makeSearchablePdf, pageTextLines } from "./pdf-writer.js";
 import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
@@ -2082,6 +2084,132 @@ async function savePdf() {
  * - PDF는 원본 파일 그대로(권마다 한 번). 바로 선 이미지는 원본 바이트 그대로.
  * - 돌린 사진(EXIF 방향 ≠ 1)은 읽을 때와 같이 바로 세운 JPEG로 — 줄 상자가 그 좌표계에 있다.
  */
+// ── 깔끔한 마크다운 ─────────────────────────────────────────────
+//
+// 규칙(mdclean.js — 줄 상자만 보고 판정)으로 만든다. 「AI로 다듬기」를 켜면 그 결과를 내 키 연결로 보내 문단·제목만
+// 고치게 하고, 돌아온 글자열이 규칙 결과와 다르면 몇 자 다른지 알리고 사람이 고르게 한다(무료 중계는 하지 않는다).
+
+/** 내보낼 쪽들 → mdclean 입력. 파일 쪽 번호는 PDF면 원래 쪽, 이미지면 넣은 차례. */
+function mdPages(items) {
+  return items
+    .filter((q) => q.status === "done")
+    .map((q, i) => ({
+      pageNo: q.kind === "pdf" ? q.page : i + 1,
+      imgW: q.imgW || null,
+      imgH: q.imgH || null,
+      lines: q.lines || [],
+      text: q.text ?? null,
+    }));
+}
+
+/** 규칙 결과 보고를 한두 줄로. */
+function mdSummary(rep, mode) {
+  const pn = { remove: "지웠습니다", mark: "[p.N] 표지로 바꿨습니다", keep: "그대로 두었습니다" }[mode];
+  const parts = [
+    `머리말·꼬리말 ${rep.headers.length}줄을 지웠고 쪽 번호 ${rep.pageNumbers.length}개를 ${pn}.`,
+    `제목 ${rep.headings.length}개, 문단 ${rep.paragraphs}개.`,
+  ];
+  if (rep.keptBreaks.length) {
+    const list = rep.keptBreaks.map((k) => `p.${k.page}(${k.reason})`).join(", ");
+    parts.push(`줄을 잇지 못하고 줄바꿈을 그대로 둔 쪽: ${list}.`);
+  }
+  return parts.join(" ");
+}
+
+/** AI 결과가 글자를 바꿨을 때 어느 쪽을 저장할지 묻는다. 출력: "rule" | "ai" */
+function chooseMdVersion(diff) {
+  return new Promise((resolve) => {
+    let picked = "rule";
+    const many = diff >= 5000 ? "5,000자 넘게" : `${diff}자`;
+    const pick = (v) => () => {
+      picked = v;
+      dlg.close();
+    };
+    const dlg = h(
+      "dialog",
+      { class: "md-choice", "aria-labelledby": "md-choice-t" },
+      h("h2", { id: "md-choice-t" }, "AI가 글자를 바꿨습니다"),
+      h(
+        "p",
+        {},
+        `AI로 다듬은 결과가 규칙 결과와 글자 ${many} 다릅니다(공백·제목 표지·[p.N] 표지는 세지 않음). ` +
+          "글자를 바꾸지 말라고 지시했지만 모델이 지키지 않았습니다. 어느 쪽을 저장할까요?",
+      ),
+      h(
+        "div",
+        { class: "md-choice-row" },
+        h("button", { type: "button", class: "primary", onclick: pick("rule") }, "규칙 결과(글자 그대로)"),
+        h("button", { type: "button", onclick: pick("ai") }, "AI 결과"),
+      ),
+    );
+    dlg.addEventListener("close", () => {
+      dlg.remove();
+      resolve(picked);
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+async function saveCleanMd() {
+  const items = exportItems();
+  const pages = mdPages(items);
+  if (!pages.length) return;
+  const mode = document.querySelector('input[name="ex-pn"]:checked')?.value || "remove";
+  const { markdown, report } = buildCleanMarkdown(pages, { pageNumbers: mode });
+  const name = `${bundleBase(items)}.md`;
+  const save = (md) => download(name, new Blob([md], { type: "text/markdown;charset=utf-8" }));
+  const summary = mdSummary(report, mode);
+  if (!$("ex-md-ai").checked) {
+    save(markdown);
+    setRunStatus(`정리본(.md)을 저장했습니다. ${summary}`);
+    return;
+  }
+  try {
+    await loadLlmData();
+  } catch {
+    setRunStatus("연결 목록을 읽지 못했습니다. 페이지를 새로 고쳐 주세요.", true);
+    return;
+  }
+  if (!llmReady()) {
+    save(markdown);
+    setRunStatus(`AI로 다듬으려면 ⚙ 설정에서 내 키 연결을 먼저 해 주세요. 규칙 결과만 저장했습니다. ${summary}`, true);
+    return;
+  }
+  const p = currentProvider();
+  const model = llmModel(p);
+  const chunks = splitForPolish(markdown);
+  const ask =
+    `규칙으로 만든 정리본을 ${p.display_name}(${model})로 ${chunks.length}번 나눠 보내 문단·제목만 다듬습니다. ` +
+    "그 회사 요금이 듭니다. 글자가 바뀌면 알려 드리고 고르게 합니다.";
+  if (!window.confirm(ask)) return;
+  const out = [];
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      setRunStatus(`정리본 다듬는 중 ${i + 1} / ${chunks.length}`);
+      const r = await polishMarkdown(p, { key: getKey(p.id), model, markdown: chunks[i] });
+      if (r.truncated || r.status !== "ok") throw new Error("답이 잘렸거나 약속한 형식(JSON)이 아닙니다");
+      out.push(r.markdown.replace(/\s+$/, ""));
+    }
+  } catch (e) {
+    save(markdown);
+    setRunStatus(`AI로 다듬지 못해 규칙 결과를 저장했습니다(${e && e.message ? e.message : e}). ${summary}`, true);
+    return;
+  }
+  const ai = `${out.join("\n\n")}\n`;
+  const cmp = compareMarkdown(markdown, ai);
+  if (cmp.same) {
+    save(ai);
+    setRunStatus(`AI로 다듬은 정리본을 저장했습니다 — 글자는 규칙 결과와 같습니다. ${summary}`);
+    return;
+  }
+  const which = await chooseMdVersion(cmp.diff);
+  save(which === "ai" ? ai : markdown);
+  setRunStatus(
+    `${which === "ai" ? "AI 결과" : "규칙 결과"}를 저장했습니다(AI 결과는 글자가 ${cmp.diff}자 달랐습니다). ${summary}`,
+  );
+}
+
 /** 바이트의 sha256(16진 소문자) */
 async function sha256Hex(bytes) {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -2558,6 +2686,10 @@ function wire() {
   $("ex-local").addEventListener("click", () => {
     toggleMenu(false);
     saveLocalZip();
+  });
+  $("ex-md").addEventListener("click", () => {
+    toggleMenu(false);
+    saveCleanMd();
   });
   $("ex-copy").addEventListener("click", () => copyToClipboard(joinAll(exportItems(), exportOpts()), $("ex-copy"), "전체 복사"));
   document.addEventListener("click", (e) => {

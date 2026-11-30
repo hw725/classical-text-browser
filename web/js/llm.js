@@ -80,6 +80,13 @@ export function buildUserPrompt(prompt, direction, language) {
 
 const MAX_TOKENS = 8192;
 
+// Anthropic API 판(anthropic-version 머리). 공식 SDK(2.14.0)가 보내는 판과 맞춘다(2026-11-30, D-161).
+// 근거: platform.claude.com/docs/en/api/versioning — 2026-10-21에서 Messages가 바뀐 것은 셋뿐이다
+// (assistant 메시지의 document 블록 400, user text의 citations 400, temperature·top_p·top_k 제거 400).
+// 웹 판은 셋 다 보내지 않고 응답 모양은 그대로다. 사고 끄기 필드(thinking.between_tools·output_config.effort)는
+// 문서가 현행 판 기준으로 적고 있어 옛 판(2023-06-01)에서 받아들여지는지 확인할 길이 없었다.
+const ANTHROPIC_VERSION = "2026-10-21";
+
 /**
  * Gemini 사고를 끄는 설정(REST generationConfig.thinkingConfig). 로컬 앱
  * `gemini_provider._build_thinking_config(think=False)`(D-159)와 같은 규칙 — 시험이 둘을 대조한다.
@@ -98,6 +105,41 @@ export function geminiThinkingConfig(model) {
   if (atLeast(3, 0)) return { thinkingLevel: !atLeast(3, 8) && !pro ? "minimal" : "low" };
   if (pro) return null;
   return { thinkingBudget: 0 };
+}
+
+/**
+ * Anthropic 사고를 끄는 요청 필드. 현행 모델은 thinking 필드가 없으면 adaptive 사고가 켜지고(기본 effort high),
+ * 사고 토큰이 max_tokens·요금에 들어가 판독 글이 잘릴 수 있다. 끄는 방법이 모델마다 다르다(공식 문서 thinking
+ * 「Configuring thinking」 표, 2026-11-30 확인 — 실호출로 재지 않았다):
+ *   - Sonnet 5.5: {type:"between_tools"} — disabled는 400
+ *   - Haiku 5.5·Opus 5·Sonnet 5·Opus 4.8/4.7/4.6/4.5·Sonnet 4.6/4.5·Haiku 4.5: {type:"disabled"}
+ *   - Opus 5.5·Fable·Mythos: 끌 수 없다(둘 다 400) → output_config.effort "low"로 줄인다
+ *   - 모르는 이름: 아무것도 보내지 않는다(틀린 필드는 400이 된다)
+ * 표의 정본은 로컬 앱의 `src/llm/anthropic_thinking_off.json`(D-160)이다. 웹 판은 정적 배포라 그 파일을
+ * 읽지 못해 이름 목록을 여기 옮겨 두고, `tests/test_web_static.py::test_web_anthropic_thinking_off_matches_local_table`이
+ * 표의 이름 전부로 두 쪽이 같은지 본다(D-161). 이름은 앞뒤 공백·대소문자·날짜 꼬리(-20251001)를 정리한 뒤
+ * **정확히** 맞춘다 — 접두어나 세대 규칙으로 맞추면 claude-sonnet-5가 sonnet-5-5를 잡거나, 표에 없는
+ * 새 판(fable-6 등)에 값을 보내 400이 난다.
+ * 입력: 모델 이름(날짜 꼬리 허용). 출력: 요청 본문에 섞을 새 객체({} 가능)
+ */
+const ANTHROPIC_THINKING_OFF = {
+  between_tools: ["claude-sonnet-5-5"],
+  disabled: [
+    "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7",
+    "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5",
+  ],
+  effort_low: [
+    "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+    "claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5", "claude-mythos-preview",
+  ],
+};
+export function anthropicThinkingOff(model) {
+  const name = String(model || "").trim().toLowerCase().replace(/-\d{8}$/, "");
+  const has = (k) => ANTHROPIC_THINKING_OFF[k].includes(name);
+  if (has("between_tools")) return { thinking: { type: "between_tools" } };
+  if (has("disabled")) return { thinking: { type: "disabled" } };
+  if (has("effort_low")) return { output_config: { effort: "low" } };
+  return {};
 }
 
 /**
@@ -123,13 +165,14 @@ export function buildRequest(provider, { key, model, system, user, image = null,
         init: json(
           {
             "x-api-key": key,
-            "anthropic-version": "2023-06-01",
+            "anthropic-version": ANTHROPIC_VERSION,
             // 브라우저에서 바로 부를 때 필요하다(공식 문서). 없으면 CORS로 막힌다.
             "anthropic-dangerous-direct-browser-access": "true",
           },
           {
             model,
             max_tokens: limit,
+            ...anthropicThinkingOff(model),
             system,
             messages: [
               {
@@ -202,7 +245,7 @@ export function buildModelsRequest(provider, key) {
   const base = provider.api_base.replace(/\/+$/, "");
   const init = { method: "GET", headers: {}, credentials: "omit", referrerPolicy: "no-referrer" };
   if (provider.id === "anthropic") {
-    init.headers = { "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" };
+    init.headers = { "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION, "anthropic-dangerous-direct-browser-access": "true" };
     return { url: `${base}/models?limit=1000`, init };
   }
   if (provider.id === "gemini") {
@@ -456,6 +499,58 @@ export async function translateText(provider, { key, model, prompt, text }, env 
     env,
   );
   return { ...parseTranslation(r.text), truncated: r.truncated, ms: r.ms };
+}
+
+// ── 마크다운 다듬기(「깔끔한 마크다운」의 선택 단계) ─────────────────────
+//
+// 규칙(mdclean.js)이 만든 마크다운을 보내 문단 잇기·제목 수준만 고치게 한다. 글자를 바꾸지 말라고 지시하지만
+// 모델이 지킨다는 보장은 없으므로, 호출부가 compareMarkdown()으로 글자열을 견주어 사람에게 고르게 한다.
+
+export const POLISH_SYSTEM = [
+  "너는 OCR로 읽은 글을 옮긴 마크다운의 모양만 정리한다.",
+  "할 일: 쪽 조판 때문에 끊긴 줄을 이어 문단을 바로잡고, 문단을 알맞게 나누고, 제목(#·##·###) 수준을 고친다.",
+  "글자는 한 자도 더하거나 빼거나 바꾸지 마라 — 오탈자·OCR 오류도 고치지 마라. 띄어쓰기만 고쳐도 된다.",
+  // 규칙 판(mdclean)이 줄을 이을 때 문서 안 증거·조사 목록으로 붙이거나 띄우지만 틀리는 자리가 남는다.
+  // 공백만 바꾼 답은 글자 대조(plainOf가 공백을 뺀다)에서 「같음」이라 고르기 창 없이 저장된다
+  "특히 줄을 이은 자리의 띄어쓰기를 바로잡아라 — 한 낱말이 줄 끝에서 갈려 「아 직」「문인 들의」처럼 띄어졌으면 붙이고, 두 낱말이 붙었으면 띄운다.",
+  "[p.12] 같은 쪽 표지는 그 자리에 그대로 둔다. 설명을 붙이지 마라.",
+  '답은 JSON 하나: {"markdown": "정리한 마크다운 전체"}',
+].join("\n");
+
+/** 다듬기 답 길이 상한 — 보낸 글만큼 돌아온다(한국어·한자는 한 자가 한 토큰 안팎) */
+export function polishMaxTokens(markdown) {
+  return Math.min(16000, 1200 + Array.from(String(markdown || "")).length * 2);
+}
+
+/** 다듬기 답 읽기: JSON {"markdown"} → ```markdown 울타리 → 그냥 글. 출력: { markdown, status } */
+export function parsePolish(raw) {
+  const s = String(raw || "").trim();
+  const a = s.indexOf("{");
+  const b = s.lastIndexOf("}");
+  if (a >= 0 && b > a) {
+    try {
+      const obj = JSON.parse(s.slice(a, b + 1));
+      if (obj && typeof obj.markdown === "string") return { markdown: obj.markdown, status: "ok" };
+    } catch {
+      /* 아래로 */
+    }
+  }
+  const fence = s.match(/```(?:markdown|md)?\s*([\s\S]*?)(?:```|$)/i);
+  if (fence) return { markdown: fence[1], status: "plain" };
+  return { markdown: s, status: s ? "plain" : "empty" };
+}
+
+/**
+ * 마크다운 한 조각 다듬기. 입력: provider, { key, model, markdown }. 출력: { markdown, status, truncated, ms }.
+ * 실패하면 한국어 안내를 담은 Error.
+ */
+export async function polishMarkdown(provider, { key, model, markdown }, env = {}) {
+  const r = await callLlm(
+    provider,
+    { key, model, system: POLISH_SYSTEM, user: markdown, maxTokens: polishMaxTokens(markdown) },
+    env,
+  );
+  return { ...parsePolish(r.text), truncated: r.truncated, ms: r.ms };
 }
 
 /** 모델 목록. 실패하면 null(그때는 직접 적는다). */

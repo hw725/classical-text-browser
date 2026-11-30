@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-62ff01b9",
-    "ts": "2026-11-30T18:55:26",
+    "request": "A-5c67f6ff",
+    "ts": "2026-12-01T02:55:01",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -719,7 +719,7 @@
       "tests/test_validation_panel.py": "024163768c6c6adc507e77b0430a39521696f8f5086358687926ec1cbae92602",
       "tests/test_variant_tiers.py": "55030247fe2432ea7439a739bc8ca1544a40104e5468588367fe4bef0ee7b0b8",
       "tests/test_vision_default_20261018.py": "286ca4b2c0aca64dc4f1c50c4644bcd01fcd14d9fc87386420a2958b3191d8e5",
-      "tests/test_web_static.py": "d756a7ec55d6ba213090a5ffb894777f6508427593f04dc3faba5f7e7e56705f"
+      "tests/test_web_static.py": "29aea73b403c200af2bed3cf9691512e2631878f4643fa7d7788e59f3328f775"
     }
   }
 }
