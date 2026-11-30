@@ -2523,3 +2523,289 @@ console.log(JSON.stringify(reps.map((r) => M.summarizeReport(r, "remove"))));
     assert t["text"].startswith("줄 상자 없이 글 길이로 문단을 나눈 쪽: p.1, p.2")
     app = (WEB / "js" / "app.js").read_text(encoding="utf-8")
     assert "summarizeReport(" in app and "function mdSummary" not in app
+
+
+# ── 정리본 쓸기(2026-12-01, 표본 A~I 9개): 원인 묶음 G1~G10 ──
+# 모든 시험은 세 모드(지우기·표지·그대로)에서 글자 보존을 함께 본다(보장 ①):
+# 정리본의 글자 + 지운 머리말·쪽 번호 = 원래 글자(다중집합).
+# 「# 각주」 묶음 머리와 [p.N] 표지는 plainOf()가 뺀다.
+
+
+def _md_modes(tmp_path, pages, opts=None):
+    """세 모드로 정리하고 글자 보존을 단언한다.
+
+    출력: {mode: {markdown, report, plain, kept}}
+    """
+    js_opts = json.dumps(opts or {})
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const pages = {json.dumps(pages, ensure_ascii=False)};
+const res = {{}};
+const lines = pages.flatMap((p) => (p.text != null ? String(p.text).split("\\n")
+  : p.lines.map((l) => l.text)));
+const src = M.plainOf(lines.join(""));
+for (const mode of ["remove", "mark", "keep"]) {{
+  const o = {{ ...{js_opts}, pageNumbers: mode }};
+  const r = M.buildCleanMarkdown(structuredClone(pages), o);
+  const pn = r.report.pageNumbers.filter((p) => mode !== "keep" && !p.inHeader);
+  const gone = r.report.headers.map((h) => h.text).join("") +
+    pn.map((p) => p.text).join("");
+  const a = [...M.plainOf(r.markdown) + M.plainOf(gone)].sort().join("");
+  const kept = a === [...src].sort().join("");
+  res[mode] = {{ ...r, plain: M.plainOf(r.markdown), kept }};
+}}
+console.log(JSON.stringify(res));
+""",
+    )
+    for mode, r in out.items():
+        assert r["kept"], (mode, r["markdown"])
+    return out
+
+
+def _pg(no, lines):
+    return {"pageNo": no, "imgW": 1000, "imgH": 1400, "text": None, "lines": lines}
+
+
+def _rows(rows, y0=200, step=40):
+    """[(글, x0, x1)] → 줄 상자들(위에서부터 step 간격)."""
+    return [_md_line(t, x0, y0 + step * i, x1) for i, (t, x0, x1) in enumerate(rows)]
+
+
+def _summary(tmp_path, rep):
+    return _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const rep = {json.dumps(rep, ensure_ascii=False)};
+console.log(JSON.stringify(M.summarizeReport(rep, "remove")));
+""",
+    )
+
+
+def test_mdclean_right_edge_from_justified_lines_when_whole_page_is_indented(tmp_path):
+    """G1: 단 오른쪽 끝을 「쪽 왼쪽 끝 + 문서 단 폭」으로만 잡으면, 쪽 전체가
+    들여 쓴 인용일 때 끝이 판면 밖으로 나가 꽉 찬 줄이 하나도 없게 된다 —
+    줄마다 문단이 됐다(钱玄 校勘学 14~15쪽, 2026-12-01). 여러 줄이 같은
+    오른쪽 끝에 가지런히 닿으면 그 끝이 단의 끝이다."""
+    a = "先秦古籍中同音通借特別多両辺著述里通借字也不少"
+    p1 = _pg(1, [_md_line(a + str(i), 150, 200 + 40 * i, 900) for i in range(6)])
+    rows = [("(9)" + a, 300, 860), (a, 250, 860), (a, 250, 860),
+            ("弊邑之君所謂也。", 250, 500),
+            ("(10)" + a, 300, 860), (a, 250, 860), ("正也。", 250, 380)]
+    out = _md_modes(tmp_path, [p1, _pg(2, _rows(rows))])["remove"]
+    paras = out["markdown"].strip().split("\n\n")
+    assert paras[-2] == "(9)" + a + a + a + "弊邑之君所謂也。", paras
+    assert paras[-1] == "(10)" + a + a + "正也。"
+
+
+def test_mdclean_hanging_indent_after_numbered_line_continues(tmp_path):
+    """G2: 번호 줄(「①」「7)」) 다음 줄이 번호 폭만큼 들어가 있는 것은
+    내어쓰기다 — 새 문단이 아니다. 전에는 들여쓰기로 보아 각주·목록 항목이
+    첫 줄에서 끊겼다(정구복 1996 각주, 묶음스캔 ①~④)."""
+    a = "政治の目的は安民にあるが日韓併合より十年民を安じたとは"
+    head = "本文の段落が始まり右端まで続いていて次の行へ流れる"
+    rows = [(head + a, 150, 900), ("ここで本文の段落が終わる。", 150, 500),
+            ("①" + a, 150, 900), (a, 172, 900), ("言えない。", 172, 400),
+            ("②" + a, 150, 900), ("根本が解決されない。", 172, 450),
+            ("　新しい段落は一字下げで始まり右端まで続いて次の行へ", 172, 900),
+            ("ここで終わる。", 150, 400)]
+    out = _md_modes(tmp_path, [_pg(1, _rows(rows))])["remove"]
+    paras = out["markdown"].strip().split("\n\n")
+    assert paras[1] == "①" + a + a + "言えない。", paras
+    assert paras[2] == "②" + a + "根本が解決されない。"
+    # 번호 없는 줄 다음의 들여 쓴 줄은 그대로 새 문단이다
+    assert paras[3].lstrip("　").startswith("新しい段落")
+    assert "新しい" not in paras[2]
+
+
+def test_mdclean_footnote_zone_goes_after_body_with_page_marks(tmp_path):
+    """G3: 쪽 아래 작은 글씨 각주 구역(번호 줄부터 쪽 끝까지, 본문보다 작은
+    글자)은 본문에서 빼서 본문 뒤 「각주」 묶음에 쪽 표지와 함께 둔다 —
+    어느 쪽 각주인지 잃지 않게. 본문은 각주를 건너 다음 쪽 본문과 잇는다.
+    전에는 각주가 본문 사이에 끼어 쪽을 넘는 문단이 끊겼다
+    (정구복 1996·송재용 1996)."""
+    full = "조선 후기 일기는 개인의 생활을 자세히 적은 기록으로서 사료 가치가"
+    last = "16세기 이후 개인의 일기가 보편화된 것은 역사기록을 중시하는 분위기가 조성"
+    n7a = "7) 이는 문집에도 실려 있으나 문집의 일기는 편집 시에 일상생활의"
+    n7b = "구체적 기록이 많이 생략되어 사료로서의 가치가 없다."
+    p1 = [_md_line(full, 150, 200, 900), _md_line(full, 150, 240, 900),
+          _md_line(last, 150, 280, 900),
+          _md_line(n7a, 150, 900, 900, h=16), _md_line(n7b, 172, 925, 600, h=16),
+          _md_line("8) 이는 초고본과 다르다.", 150, 950, 500, h=16),
+          _md_line("5", 490, 1300, 510)]
+    p2 = [_md_line("되었기 때문이다. 일기는 우선 쓰여진 글에 따라 나눌 수 있다.", 150, 200, 700),
+          _md_line(full, 172, 240, 900), _md_line("끝났다.", 150, 280, 300),
+          _md_line("9) 국사편찬위원회에서 출판된 판본이 있다.", 150, 900, 700, h=16),
+          _md_line("6", 490, 1300, 510)]
+    out = _md_modes(tmp_path, [_pg(1, p1), _pg(2, p2)])
+    md = out["remove"]["markdown"]
+    body, _, notes = md.partition("# 각주")
+    assert notes, md
+    assert "분위기가 조성 되었기 때문이다" in body or "분위기가 조성되었기 때문이다" in body
+    assert "7)" not in body and "9)" not in body
+    # 각주: 쪽 표지 → 그 쪽 각주들. 내어쓴 둘째 줄은 첫 줄에 잇는다
+    order = ["[p.5]", "7\\) 이는", "8\\) 이는", "[p.6]", "9\\)"]
+    assert [notes.index(s) for s in order] == sorted(notes.index(s) for s in order)
+    assert "일상생활의 구체적 기록이" in notes
+    mk = out["mark"]["markdown"]
+    # 본문 표지 하나 + 각주 표지 하나
+    assert mk.count("[p.5]") == 2 and mk.count("[p.6]") == 2
+    assert out["remove"]["report"]["footnotes"] == 3
+
+
+def test_mdclean_speck_above_band_does_not_hide_page_number(tmp_path):
+    """G4: 맨 위에 글자 없는 티끌 상자(「:」, 높이가 본문의 절반도 안 됨)가
+    있으면 그것이 맨 윗줄이 되어 머리말·쪽 번호를 놓쳤다(권오돈 1960 43·44쪽).
+    티끌은 띠 줄 고르기에서 뺀다(글은 본문에 남는다)."""
+    body = "이 글은 근조의 한문학을 살핀 것으로서 창강과 운양을 중심으로 한다"
+    pages = []
+    for i, n in enumerate(["[42]", "[43]", "[44]"]):
+        ls = [_md_line(n, 100, 120, 170), _md_line("人文科學", 420, 120, 580)]
+        if i:
+            ls.insert(0, _md_line(":", 600, 95, 606, h=8))
+        for k in range(6):
+            t = body + "갑을병"[i] + "가나다라마바"[k]
+            ls.append(_md_line(t, 150, 200 + 40 * k, 900))
+        pages.append(_pg(i + 1, ls))
+    rep = _md_modes(tmp_path, pages)["remove"]["report"]
+    assert [p["value"] for p in rep["pageNumbers"]] == ["42", "43", "44"]
+    assert len(rep["headers"]) == 3
+
+
+def test_mdclean_page_number_fused_with_running_head(tmp_path):
+    """G5: 머리말과 쪽 번호가 한 상자로 읽힌 줄(「6 정신문화연구 1996」
+    「의 [43]」)에서 줄 머리·꼬리의 숫자 토막을 쪽 번호로 읽는다 — 앞뒤 쪽
+    번호와 차례가 맞을 때만. 전에는 머리말과 함께 지워져 [p.1]로 표시됐다."""
+    body = "일기는 무엇인가를 기록하고자 하는 인간의 근원적 욕구에서 비롯된 것"
+
+    def page(no, head, x0, x1):
+        ls = [_md_line(head, x0, 120, x1)]
+        ls += [_md_line(body, 150, 200 + 40 * k, 900) for k in range(6)]
+        return _pg(no, ls)
+
+    pages = [page(1, "6 정신문화연구 1996", 150, 600), page(2, "7", 490, 510),
+             page(3, "8정신문화연구1996", 150, 600)]
+    out = _md_modes(tmp_path, pages)
+    nums = [p["value"] for p in out["remove"]["report"]["pageNumbers"]]
+    assert nums == ["6", "7", "8"]
+    mk = out["mark"]["markdown"]
+    assert "[p.6]" in mk and "[p.8]" in mk and "[p.1]" not in mk
+    # 되풀이되지 않는 머리말에 붙은 번호: 번호만 떼고 남은 글은 본문에 둔다
+    pages2 = [page(i + 1, hd, 100, 220) for i, hd in enumerate(["[42]", "의 [43]", "[44]"])]
+    out2 = _md_modes(tmp_path, pages2)
+    nums2 = [p["value"] for p in out2["remove"]["report"]["pageNumbers"]]
+    assert nums2 == ["42", "43", "44"]
+    assert "[43]" not in out2["remove"]["markdown"]
+    assert "[43]" in out2["keep"]["markdown"]
+    # 차례가 맞지 않는 숫자(쪽마다 같은 「1996년」)는 쪽 번호가 아니다
+    pages3 = [page(i + 1, "1996년 연구", 150, 400) for i in range(3)]
+    assert _md_modes(tmp_path, pages3)["remove"]["report"]["pageNumbers"] == []
+
+
+def test_mdclean_numbered_lone_line_with_gap_above_is_heading(tmp_path):
+    """G6: 제목 놓침 넷.
+    (a) 번호 꼴 + 홀로 줄 + 위 간격이 줄 높이 이상이면 글자 크기가 본문과
+        같아도 제목(묶음스캔 「二、独立請願書の提出」). 셋 중 하나라도 없으면
+        제목이 아니다 — 번호 없는 짧은 줄, 위가 붙은 번호 줄.
+    (b) 「第二章」「第一節」(일·중 표기).
+    (c) 「Ⅲ」은 글자다(Nl) — 「Ⅲ.의」(한자가 빠진 제목)도 글자 둘.
+    (d) 글만 있는 쪽: 문단이 끝난 뒤 홀로 선 한자 숫자 줄(「一」「二」)은 절 제목."""
+    a = "金允植の胸中には常に愛国の至情が流れていたのであり右端まで続く"
+    rows = [(a, 150, 900, 200), ("限界を乗り越えたのである。", 150, 500, 240),
+            ("二、独立請願書の提出", 200, 450, 310),
+            (a, 172, 900, 380), ("ここで終わる。", 150, 400, 420),
+            ("短い一行だけの段落", 150, 400, 490),
+            (a, 172, 900, 530), ("終わる。", 150, 300, 570),
+            ("1. 위가 붙은 번호 줄", 150, 400, 600),
+            ("第二章 伊藤博文の詩", 200, 500, 680),
+            (a, 172, 900, 750), ("終わる。", 150, 300, 790),
+            ("Ⅲ.의", 470, 530, 860),
+            (a, 172, 900, 930), ("終わる。", 150, 300, 970)]
+    page = _pg(1, [_md_line(t, x0, y, x1) for t, x0, x1, y in rows])
+    rep = _md_modes(tmp_path, [page])["remove"]["report"]
+    heads = [h["text"] for h in rep["headings"]]
+    assert heads == ["二、独立請願書の提出", "第二章 伊藤博文の詩", "Ⅲ.의"], heads
+    t = "千字文は梁の周興嗣の編著であって我国には古くから伝わっている"
+    tp = _md_text_page(1, [t, t, "見を述べることとしたい。", "二", t, t, "終わる。"])
+    out = _md_modes(tmp_path, [tp])["remove"]
+    assert [h["text"] for h in out["report"]["headings"]] == ["二"]
+    assert "\n二" + t not in out["markdown"]
+
+
+def test_mdclean_wide_punct_and_half_bracket_join_without_space(tmp_path):
+    """G7: 한쪽이 한자·가나·전각 부호이고 다른 쪽이 반각 괄호·숫자면 붙인다 —
+    일본어·중국어 조판은 띄우지 않는다. 「「胡粛注」 (年代不詳)」처럼 공백이
+    끼었다(사용자 파일). 한글·라틴끼리는 그대로."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const j = M.makeJoiner([]);
+console.log(JSON.stringify([
+  j.join("「胡粛注」", "(年代不詳)").text, j.join("巻十一)", "天平").text,
+  j.join("大日本古文書", "11").text, j.join("see", "(1994)").text,
+  M.joinText("「胡粛注」", "(年代")]));
+""",
+    )
+    assert out == ["「胡粛注」(年代不詳)", "巻十一)天平", "大日本古文書11",
+                   "see (1994)", "「胡粛注」(年代"]
+
+
+def test_mdclean_text_only_note_number_after_sentence_end_starts_paragraph(tmp_path):
+    """G8: 글만 있는 쪽에서 「。」로 끝난 줄 다음 「(6)」「(18)」로 시작하는
+    줄은 각주·항목 머리다 — 새 문단. 줄 길이만 보면 둘 다 꽉 차서 앞 문단에
+    붙었다(사용자 파일 4곳)."""
+    t = "千字文は梁の周興嗣の編著であって我国には古くから伝わって"
+    n6 = "(6)蕭梁の世に千字文を撰ぶことが流行った。南史"
+    tp = _md_text_page(1, [t, t + "いる。", n6, t, "終わる。"])
+    paras = _md_modes(tmp_path, [tp])["remove"]["markdown"].strip().split("\n\n")
+    assert paras[0] == t + t + "いる。"
+    assert paras[1].startswith("(6)蕭梁"), paras
+
+
+def test_mdclean_vertical_tiers_split_despite_thick_spine_title(tmp_path):
+    """G9: 책등 큰 세로 제목 상자 하나(열 폭의 두 배)가 위·아래 단 사이 골을
+    가로질러 단을 못 나눴다 — 두 단의 열이 섞였다(木下隆男 2023 67쪽).
+    골은 굵기가 튀는 상자를 빼고 찾고, 그 상자는 따로 한 문단으로 둔다."""
+    lines = []
+    for i in range(8):
+        n = "一二三四五六七八"[i]
+        lines.append(_vcol(f"上段{n}の列が下まで続く", 850 - i * 40, 150, 650))
+        lines.append(_vcol(f"下段{n}の列が下まで続く", 850 - i * 40, 760, 1260))
+    lines.append(_vcol("近代朝鮮史における日記", 60, 150, 1260, w=62))
+    out = _md_modes(tmp_path, [_pg(1, lines)])
+    md = out["remove"]["markdown"]
+    assert md.index("上段八") < md.index("下段一"), md
+    assert out["remove"]["report"]["tiers"] == [1]
+    assert "\n\n近代朝鮮史における日記\n" in md
+    assert out["mark"]["markdown"].count("[p.1]") == 1
+
+
+def test_mdclean_paragraph_trailing_spaces_are_not_hard_breaks(tmp_path):
+    """G10: 문단 끝 공백(한자가 빠진 줄에 남은 공백)이 마크다운 강제 개행
+    「  \\n」이 됐다(권오돈 1960)."""
+    rows = [("이 글은 창강과 운양을 중심으로 근조의 한문학을 살핀다", 150, 900),
+            ("라 하였다.    ", 150, 400), ("다음 문단이 이어진다.", 172, 600)]
+    for r in _md_modes(tmp_path, [_pg(1, _rows(rows))]).values():
+        assert "  \n" not in r["markdown"] and " \n" not in r["markdown"]
+
+
+def test_mdclean_sparse_pages_get_upfront_warning_with_ai_suggestion(tmp_path):
+    """보장 ②: 판정하지 못하거나 글이 거의 빈 쪽(넓은 상자에 글자가 몇 없다 —
+    국한문을 순한글 카드로 읽어 한자 줄이 빈 권오돈 1960)은 조용히 두지
+    않는다. 알림 맨 앞에 쪽 번호와 「AI로 다듬기」 권유를 둔다."""
+    ls = []
+    for k in range(10):
+        t = "이 글은 근조의 한문학을 살핀 것으로서 창강과 운양" if k % 2 else "( )  ()"
+        ls.append(_md_line(t, 150, 200 + 40 * k, 900))
+    rep = _md_modes(tmp_path, [_pg(1, ls)])["remove"]["report"]
+    assert [s["page"] for s in rep["sparse"]] == [1]
+    out = _summary(tmp_path, rep)
+    assert out["warn"] is True
+    assert out["text"].startswith("글이 거의 빈 줄이 많은 쪽: p.1")
+    assert "AI로 다듬기" in out["head"]
+    kept = dict(rep, sparse=[],
+                keptBreaks=[{"page": 4, "reason": "세로쓰기 — 열 좌표를 돌리지 못함"}])
+    assert "AI로 다듬기" in _summary(tmp_path, kept)["head"]
