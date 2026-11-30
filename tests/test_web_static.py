@@ -2277,3 +2277,78 @@ def test_web_anthropic_thinking_off_matches_local_table(tmp_path):
     assert not bad, bad
     assert len(table) == 19
     assert all(AnthropicProvider.thinking_off_config(n) == {} for n in near)
+
+
+def test_mdclean_two_page_spread_is_split_at_a_clear_gutter(tmp_path):
+    """두 쪽 펼침 스캔(한 장에 왼쪽·오른쪽 쪽)은 가운데 세로 골이 분명할 때만
+    두 쪽으로 나눠 왼쪽 쪽을 다 읽고 오른쪽으로 간다. 줄 상자는 OCR이 높이 순으로
+    섞어 내놓는다(위경천전 교감 실측: L R L R …). 쪽 번호·머리말 판정도 쪽마다 한다.
+    골이 없는 한 단 쪽은 나누지 않는다."""
+    def sheet(no, left_no, right_no):
+        lines = []
+        for i in range(8):
+            y = 200 + i * 40
+            nth = "갑을병정무기경신"[i]
+            jang = "가나다라"[no - 1]
+            lines.append(_md_line(f"{jang}장 왼쪽 {nth}째 줄이 끝까지 찬다", 100, y, 900, 24))
+            lines.append(_md_line(f"{jang}장 오른쪽 {nth}째 줄이 끝까지 찬다", 1100, y, 1900, 24))
+        lines.insert(0, _md_line(str(left_no), 100, 100, 160, 22))
+        lines.insert(1, _md_line(str(right_no), 1840, 100, 1900, 22))
+        return {"pageNo": no, "imgW": 2000, "imgH": 1400, "text": None, "lines": lines}
+
+    out = _mdclean(tmp_path, [sheet(1, 270, 271), sheet(2, 272, 273), sheet(3, 274, 275)])
+    md = out["markdown"]
+    assert md.index("가장 왼쪽 신째") < md.index("가장 오른쪽 갑째")
+    assert md.index("가장 오른쪽 신째") < md.index("나장 왼쪽 갑째")
+    assert "왼쪽 갑째" not in md[md.index("가장 오른쪽 갑째"):md.index("나장 왼쪽 갑째")]
+    values = [p["value"] for p in out["report"]["pageNumbers"]]
+    assert values == ["270", "271", "272", "273", "274", "275"]
+    assert out["report"]["spreads"] == [1, 2, 3]
+
+
+def test_mdclean_page_number_edges_separator_bar_and_unbalanced_bracket(tmp_path):
+    """쪽 번호 옆의 구분 막대(「266 | 書名」에서 한자 書名이 엔진에서 빠진
+    「266|」)는 떼고 읽는다. 짝 없는 닫는 괄호(「1994)」 — 인용 꼬리, 「14)」 —
+    각주 번호)는 쪽 번호가 아니다(위경천전 교감 실측, 2026-11-30: 글이 쪽
+    가운데서 끝난 왼쪽 쪽의 맨 아래 줄 「1994)」가 쪽 번호로 잡혔다)."""
+    names = ["266|", "｜ 12", "| 270", "1994)", "14)", "(12)", "- 93 -", "[3]", "iv", "(7", "12|3"]
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+console.log(JSON.stringify({json.dumps(names, ensure_ascii=False)}.map((t) => M.pageNumberOf(t))));
+""",
+    )
+    assert dict(zip(names, out)) == {
+        "266|": "266", "｜ 12": "12", "| 270": "270", "1994)": None, "14)": None, "(12)": "12",
+        "- 93 -": "93", "[3]": "3", "iv": "iv", "(7": None, "12|3": None,
+    }
+
+
+def test_mdclean_punctuation_only_big_line_is_not_a_document_title(tmp_path):
+    """글자가 없는 큰 줄(한자 원문 줄에서 한자가 엔진에서 빠지고 문장부호만 남은
+    「“ —?」)은 문서 제목이 아니다."""
+    rows = [("“ —?", 100, 200, 300, 40)]
+    rows += [(f"본문 {'가나다라마바사아자차'[i]}째 줄이 여기 끝까지 이어진다",
+              100, 260 + i * 34, 900, 22) for i in range(10)]
+    out = _mdclean(tmp_path, [_md_free_page(1, rows)])
+    assert out["report"]["headings"] == []
+    assert not out["markdown"].lstrip().startswith("#")
+
+
+def test_mdclean_full_width_big_lines_are_not_a_title_block_and_never_lost(tmp_path):
+    """단 끝까지 찬 큰 줄(한자가 빠져 상자만 큰 본문 줄)은 문서 제목 덩어리가 아니다.
+    덩어리 첫 줄이 앞 쪽 문단에 이어 붙으면 나머지 줄(덩어리 둘째 줄부터)이 통째로
+    사라졌다(위경천전 교감 268쪽 8줄, 2026-11-30)."""
+    first = [(f"앞쪽 {'가나다라마바사아자차'[i]}째 본문 줄이 단 끝까지 이어진다",
+              100, 200 + i * 34, 900, 22) for i in range(10)]
+    # 둘째 큰 줄은 들여 쓴 새 문단 첫 줄이다
+    # (이어 붙지 않으므로 덩어리 둘째 줄 건너뛰기에 걸린다)
+    big = [(f"큰 상자 {'갑을병정'[i]}째 줄이 단 끝까지 이어진다",
+            140 if i == 1 else 100, 200 + i * 38, 900, 30) for i in range(4)]
+    rest = [(f"뒤쪽 {'가나다라마바'[i]}째 본문 줄이 단 끝까지 이어진다",
+             100, 360 + i * 34, 900, 22) for i in range(6)]
+    out = _mdclean(tmp_path, [_md_free_page(1, first), _md_free_page(2, big + rest)])
+    for k in "갑을병정":
+        assert f"큰상자{k}째줄이" in out["plain"], k
+    assert out["report"]["headings"] == []

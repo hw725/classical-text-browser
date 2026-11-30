@@ -28,9 +28,17 @@ const median = (vals) => quantile(vals, 0.5);
  * 쪽 번호 줄이면 그 번호(글자 그대로), 아니면 null. 「- 93 -」「— 103 —」「(12)」「iv」
  * 번호는 한 덩어리여야 한다 — 「42 30」(「42 漢文古典硏究第30輯」 머리말에서 한자가 빠진 꼴)은 쪽 번호가 아니다.
  * 그런 줄은 되풀이 판정(숫자를 #로)에서 머리말로 빠진다.
+ * 끝의 구분 막대(「|」「｜」)는 뗀다 — 「266 | 書名」 꼴 머리줄에서 한자가 엔진에서 빠지면 「266|」만 남는다(위경천전 교감).
+ * 괄호는 짝이 맞아야 한다 — 짝 없는 닫는 괄호(「1994)」 인용 꼬리, 「14)」 각주 번호)는 쪽 번호가 아니다.
  */
 export function pageNumberOf(text) {
-  const core = String(text || "").replace(/^[\s\-–—―‐~·・.([〔]+|[\s\-–—―‐~·・.)\]〕]+$/g, "");
+  const s = String(text || "");
+  const lead = (/^[\s\-–—―‐~·・.([〔|｜]+/.exec(s) || [""])[0];
+  const tail = (/[\s\-–—―‐~·・.)\]〕|｜]+$/.exec(s) || [""])[0];
+  const opens = (lead.match(/[([〔]/g) || []).length;
+  const closes = (tail.match(/[)\]〕]/g) || []).length;
+  if (opens !== closes) return null;
+  const core = s.slice(lead.length, Math.max(lead.length, s.length - tail.length));
   if (/\s/.test(core)) return null;
   const t = core;
   if (/^\d{1,4}$/.test(t)) return t;
@@ -190,6 +198,68 @@ function classifyPage(page) {
 }
 
 /**
+ * 두 쪽 펼침 스캔(한 장에 왼쪽·오른쪽 쪽)을 가운데 세로 골에서 두 쪽으로 나눈다.
+ * 입력: 쪽 하나. 출력: [쪽] 그대로, 또는 [왼쪽 반, 오른쪽 반](같은 pageNo, spreadHalf "L"·"R").
+ * 왜: OCR 엔진은 줄 상자를 높이 순으로 내놓아 펼친 두 쪽의 줄이 L R L R로 섞인다(위경천전 교감 8장 실측,
+ *     2026-11-30). 쪽 번호·머리말도 쪽마다 하나씩이라 한 장을 한 쪽으로 보면 하나만 잡힌다.
+ * 나누는 조건(근거 없이 나누지 않는다 — 골이 분명할 때만):
+ *   - 가로쓰기 줄 상자가 6개 이상이고 모두 상자를 가진다
+ *   - 가로 35~65% 안에 **어떤 상자도 걸치지 않는** 세로 띠가 그림 폭의 1.5% 이상 있다
+ *     (한 단 판면은 본문 줄이 가운데를 가로지르므로 이 띠가 생기지 않는다)
+ *   - 골 양쪽에 각각 상자가 3개 이상, 전체의 25% 이상
+ *   - 고친 글이 있으면 줄 수가 줄 상자 수와 같다(아니면 줄을 어느 쪽에 줄지 모른다)
+ */
+function splitSpread(page) {
+  const lines = page.lines || [];
+  if (lines.length < 6 || !lines.every((l) => Array.isArray(l.bbox) && l.bbox.length === 4)) return [page];
+  const texts = page.text != null ? String(page.text).split("\n") : null;
+  if (texts && texts.length !== lines.length) return [page];
+  const hs = lines.map((l) => l.bbox[3] - l.bbox[1]);
+  const ws = lines.map((l) => l.bbox[2] - l.bbox[0]);
+  if (median(hs) > median(ws) * 1.5) return [page];
+  const W = page.imgW || Math.max(...lines.map((l) => l.bbox[2]));
+  const BINS = 400;
+  const cover = new Array(BINS).fill(0);
+  for (const l of lines) {
+    const a = Math.max(0, Math.floor((l.bbox[0] / W) * BINS));
+    const b = Math.min(BINS - 1, Math.ceil((l.bbox[2] / W) * BINS) - 1);
+    for (let i = a; i <= b; i++) cover[i]++;
+  }
+  // 35~65% 안에서 가장 넓은 빈 띠
+  let best = null;
+  let run = null;
+  for (let i = Math.ceil(0.35 * BINS); i <= Math.floor(0.65 * BINS); i++) {
+    if (cover[i] === 0) {
+      run = run ? { a: run.a, b: i } : { a: i, b: i };
+      if (!best || run.b - run.a > best.b - best.a) best = { ...run };
+    } else run = null;
+  }
+  if (!best || (best.b - best.a + 1) / BINS < 0.015) return [page];
+  const cut = (((best.a + best.b + 1) / 2) * W) / BINS;
+  const side = lines.map((l) => ((l.bbox[0] + l.bbox[2]) / 2 < cut ? "L" : "R"));
+  const nL = side.filter((s) => s === "L").length;
+  const nR = lines.length - nL;
+  if (Math.min(nL, nR) < 3 || Math.min(nL, nR) < 0.25 * lines.length) return [page];
+  const half = (s) => {
+    const idx = side.map((v, i) => (v === s ? i : -1)).filter((i) => i >= 0);
+    const ls = idx.map((i) => {
+      const [x0, y0, x1, y1] = lines[i].bbox;
+      // 오른쪽 반은 골 자리를 0으로 옮긴다 — 반쪽 그림 폭(imgW)과 좌표계를 맞춘다
+      const dx = s === "R" ? cut : 0;
+      return { ...lines[i], bbox: [x0 - dx, y0, x1 - dx, y1] };
+    });
+    return {
+      ...page,
+      lines: ls,
+      text: texts ? idx.map((i) => texts[i]).join("\n") : page.text,
+      imgW: s === "L" ? cut : W - cut,
+      spreadHalf: s,
+    };
+  };
+  return [half("L"), half("R")];
+}
+
+/**
  * 읽은 쪽들 → 마크다운.
  * 입력: pages [{ pageNo(파일 쪽 번호), imgW, imgH, lines, text }], opts { pageNumbers: "remove"(기본) | "mark" | "keep" }
  * 출력: { markdown, report: { headers:[{page,text}], pageNumbers:[{page,text,value}], headings:[{level,text,page}],
@@ -197,8 +267,14 @@ function classifyPage(page) {
  */
 export function buildCleanMarkdown(pages, opts = {}) {
   const mode = opts.pageNumbers || "remove";
-  const report = { headers: [], pageNumbers: [], headings: [], paragraphs: 0, keptBreaks: [] };
-  const info = pages.map((p) => ({ page: p, ...classifyPage(p) }));
+  const report = { headers: [], pageNumbers: [], headings: [], paragraphs: 0, keptBreaks: [], spreads: [] };
+  // 두 쪽 펼침은 먼저 쪽 둘로 나눈다 — 아래 판정(띠·쪽 번호·머리말 되풀이·문단)은 모두 쪽 단위다
+  const split = pages.flatMap((p) => {
+    const parts = splitSpread(p);
+    if (parts.length > 1) report.spreads.push(p.pageNo);
+    return parts;
+  });
+  const info = split.map((p) => ({ page: p, ...classifyPage(p) }));
   const flow = info.filter((x) => x.mode === "flow");
 
   // ── 띠(맨 위·맨 아래 줄): 쪽 번호부터 가리고, 남은 것은 되풀이되면 머리말·꼬리말 ──
@@ -328,9 +404,12 @@ export function buildCleanMarkdown(pages, opts = {}) {
     // 한 덩어리로 본다 — 두세 줄로 꺾인 제목은 「가운데 줄이 잇달음(옮긴 시구)」에 걸려 제목이 못 됐다.
     // 번호 붙은 줄·절 이름은 장 제목이지 문서 제목이 아니다.
     const top = b.filter((r) => r.y0 < 0.4 * H && !r.toc && !r.foot);
-    const isTitleLike = (r) => numberingOf(r.text) === "none" && !SECTION_NAME.test(r.text) && !CAPTION.test(r.text);
+    // 글자가 둘 이상 있어야 한다 — 한자 원문 줄에서 한자가 엔진에서 빠지면 큰 상자에 문장부호만 남는다(위경천전 교감)
+    const isTitleLike = (r) => numberingOf(r.text) === "none" && !SECTION_NAME.test(r.text) && !CAPTION.test(r.text) &&
+      (r.text.match(/[\p{L}]/gu) || []).length >= 2;
     const mx = top.filter(isTitleLike).reduce((a, r) => (!a || r.h > a.h ? r : a), null);
-    if (mx && mx.h >= 1.25 * hMed && b.every((r) => r === mx || r.h <= mx.h)) {
+    // 단 끝까지 찬 줄은 제목이 아니다 — 문단 중간 줄이다(한자가 엔진에서 빠져 상자만 큰 본문 줄, 위경천전 교감 268쪽)
+    if (mx && !mx.full && mx.h >= 1.25 * hMed && b.every((r) => r === mx || r.h <= mx.h)) {
       let s = b.indexOf(mx);
       let e = s;
       const fits = (r) => r && isTitleLike(r) && !r.toc && r.h >= 1.15 * hMed;
@@ -356,7 +435,8 @@ export function buildCleanMarkdown(pages, opts = {}) {
       L: x.L, R: x.R, hMed, gapBreak,
       rows: (x.body || []).map((r) => {
         const { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot } = r;
-        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot };
+        const title = r.titleText != null ? "first" : r.titleMember ? "member" : null;
+        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot, title };
       }),
     }));
   }
@@ -401,7 +481,9 @@ export function buildCleanMarkdown(pages, opts = {}) {
       const isPnumKept = mode === "keep" && x.pnum && r === x.pnum.row;
       let cont = false;
       let sameRow = false;
-      if (cur && prev && !r.heading && !prev.heading && !isPnumKept && cur.kind === "p") {
+      // 문서 제목 덩어리의 첫 줄은 앞 문단에 잇지 않는다 — 이으면 제목이 나가지 않고, 덩어리 둘째 줄부터는 아래에서
+      // 「첫 줄이 모아 냈다」고 건너뛰므로 글이 통째로 사라진다
+      if (cur && prev && !r.heading && !prev.heading && !isPnumKept && cur.kind === "p" && r.titleText == null) {
         if (i === 0) {
           // 쪽이 바뀐 자리: 앞 쪽 끝줄이 찼고 이 쪽 첫 줄이 들여 쓰이지 않았으면 잇는다
           cont = prev.full && !(r.x0 > x.L + 0.6 * hMed) && !r.foot;
