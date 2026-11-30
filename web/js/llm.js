@@ -80,6 +80,13 @@ export function buildUserPrompt(prompt, direction, language) {
 
 const MAX_TOKENS = 8192;
 
+// Anthropic API 판(anthropic-version 머리). 공식 SDK(2.14.0)가 보내는 판과 맞춘다(2026-11-30, D-161).
+// 근거: platform.claude.com/docs/en/api/versioning — 2026-10-21에서 Messages가 바뀐 것은 셋뿐이다
+// (assistant 메시지의 document 블록 400, user text의 citations 400, temperature·top_p·top_k 제거 400).
+// 웹 판은 셋 다 보내지 않고 응답 모양은 그대로다. 사고 끄기 필드(thinking.between_tools·output_config.effort)는
+// 문서가 현행 판 기준으로 적고 있어 옛 판(2023-06-01)에서 받아들여지는지 확인할 길이 없었다.
+const ANTHROPIC_VERSION = "2026-10-21";
+
 /**
  * Gemini 사고를 끄는 설정(REST generationConfig.thinkingConfig). 로컬 앱
  * `gemini_provider._build_thinking_config(think=False)`(D-159)와 같은 규칙 — 시험이 둘을 대조한다.
@@ -98,6 +105,32 @@ export function geminiThinkingConfig(model) {
   if (atLeast(3, 0)) return { thinkingLevel: !atLeast(3, 8) && !pro ? "minimal" : "low" };
   if (pro) return null;
   return { thinkingBudget: 0 };
+}
+
+/**
+ * Anthropic 사고를 끄는 요청 필드. 현행 모델은 thinking 필드가 없으면 adaptive 사고가 켜지고(기본 effort high),
+ * 사고 토큰이 max_tokens·요금에 들어가 판독 글이 잘릴 수 있다. 끄는 방법이 모델마다 다르다(공식 문서 thinking
+ * 「Configuring thinking」 표, 2026-11-30 확인 — 실호출로 재지 않았다):
+ *   - Sonnet 5.5: {type:"between_tools"} — disabled는 400
+ *   - Haiku 5.5·Opus 5·Sonnet 5·Opus 4.8/4.7/4.6/4.5·Sonnet 4.6/4.5·Haiku 4.5: {type:"disabled"}
+ *   - Opus 5.5·Fable·Mythos: 끌 수 없다(둘 다 400) → output_config.effort "low"로 줄인다
+ *   - 모르는 이름: 아무것도 보내지 않는다(틀린 필드는 400이 된다)
+ * 입력: 모델 이름(날짜 꼬리 허용). 출력: 요청 본문에 섞을 객체({} 가능)
+ */
+export function anthropicThinkingOff(model) {
+  const name = String(model || "").toLowerCase();
+  const m = /^claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?!\d)/.exec(name);
+  if (!m) return {};
+  const [, fam, major, minor] = m;
+  const v = major ? `${major}.${minor || 0}` : "";
+  if (fam === "fable" || fam === "mythos" || (fam === "opus" && v === "5.5")) return { output_config: { effort: "low" } };
+  if (fam === "sonnet" && v === "5.5") return { thinking: { type: "between_tools" } };
+  const disabled = {
+    haiku: ["5.5", "4.5"],
+    opus: ["5.0", "4.8", "4.7", "4.6", "4.5"],
+    sonnet: ["5.0", "4.6", "4.5"],
+  };
+  return (disabled[fam] || []).includes(v) ? { thinking: { type: "disabled" } } : {};
 }
 
 /**
@@ -123,13 +156,14 @@ export function buildRequest(provider, { key, model, system, user, image = null,
         init: json(
           {
             "x-api-key": key,
-            "anthropic-version": "2023-06-01",
+            "anthropic-version": ANTHROPIC_VERSION,
             // 브라우저에서 바로 부를 때 필요하다(공식 문서). 없으면 CORS로 막힌다.
             "anthropic-dangerous-direct-browser-access": "true",
           },
           {
             model,
             max_tokens: limit,
+            ...anthropicThinkingOff(model),
             system,
             messages: [
               {
@@ -202,7 +236,7 @@ export function buildModelsRequest(provider, key) {
   const base = provider.api_base.replace(/\/+$/, "");
   const init = { method: "GET", headers: {}, credentials: "omit", referrerPolicy: "no-referrer" };
   if (provider.id === "anthropic") {
-    init.headers = { "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" };
+    init.headers = { "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION, "anthropic-dangerous-direct-browser-access": "true" };
     return { url: `${base}/models?limit=1000`, init };
   }
   if (provider.id === "gemini") {

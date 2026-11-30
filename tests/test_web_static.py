@@ -1843,7 +1843,7 @@ def _md_book():
             ("검토되지 않았다. 이 글은 그의 시세계를 살핀다.", 150, 640, 10),
             ("그는 젊어서 과거에 여러 번 응시했으나 낙방하고", 170, _FULL, 10),
             ("문학에 전념하게 된다. 그 과정을 차례로 본다", 150, _FULL, 10),
-        ], foot="- 9 3 -"),
+        ], foot="- 93 -"),
         _md_page(2, [
             ("면 다음과 같다.", 150, 400, 0),
             ("1. 생애", 440, 560, 30),
@@ -1879,7 +1879,7 @@ def test_mdclean_removes_running_heads_and_page_numbers(tmp_path):
     # 「면」은 조사·어미 조각이라 앞 줄에 붙고, 쪽 표지는 낱말을 가르지 않게 그 낱말 뒤에 선다
     assert "차례로 본다면 [p.94] 다음과 같다." in mk
     keep = _mdclean(tmp_path, _md_book(), {"pageNumbers": "keep"})["markdown"]
-    assert "- 9 3 -" in keep and "玄同" not in keep  # 쪽 번호만 남기고 머리말은 지운다
+    assert "- 93 -" in keep and "玄同" not in keep  # 쪽 번호만 남기고 머리말은 지운다
 
 
 def test_mdclean_paragraphs_join_and_split_by_geometry(tmp_path):
@@ -2067,3 +2067,176 @@ console.log(JSON.stringify({{ sys: L.POLISH_SYSTEM, cmp: M.compareMarkdown(a, b)
     )
     assert "줄을 이은 자리" in out["sys"] and "띄어쓰기" in out["sys"]
     assert out["cmp"]["same"] is True
+
+
+def test_anthropic_request_turns_thinking_off_per_model(tmp_path):
+    """Anthropic 현행 모델은 thinking 필드가 없으면 adaptive 사고가 켜진다(기본 effort high).
+    사고 토큰이 max_tokens·요금을 먹어 판독 글이 잘릴 수 있다. 모델마다 끄는 방법이 달라
+    (공식 문서 thinking 「Configuring thinking」 표, 2026-11-30 team-lead 전달) 이름으로 고른다.
+    모르는 이름에는 아무것도 보내지 않는다(400 방지)."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const names = [
+  "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8",
+  "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-sonnet-4-5",
+  "claude-haiku-4-5-20251001", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-1",
+  "claude-3-5-sonnet-20241022", "something-else",
+];
+const off = Object.fromEntries(names.map((n) => [n, L.anthropicThinkingOff(n)]));
+const prov = { id: "anthropic", api_base: "https://api.anthropic.com/v1" };
+const body = (m) => JSON.parse(
+  L.buildRequest(prov, { key: "k", model: m, system: "s", user: "u" }).init.body,
+);
+const req = L.buildRequest(prov, { key: "k", model: "claude-sonnet-5-5", system: "s", user: "u" });
+console.log(JSON.stringify({ off, s55: body("claude-sonnet-5-5"), o55: body("claude-opus-5-5"),
+  unk: body("something-else"), ver: req.init.headers["anthropic-version"] }));
+""",
+    )
+    off = out["off"]
+    assert off["claude-sonnet-5-5"] == {"thinking": {"type": "between_tools"}}
+    for n in ("claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8",
+              "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5",
+              "claude-sonnet-4-5", "claude-haiku-4-5-20251001"):
+        assert off[n] == {"thinking": {"type": "disabled"}}, n
+    for n in ("claude-opus-5-5", "claude-fable-5-2", "claude-mythos-1"):
+        assert off[n] == {"output_config": {"effort": "low"}}, n
+    assert off["claude-3-5-sonnet-20241022"] == {} and off["something-else"] == {}
+    assert out["s55"]["thinking"] == {"type": "between_tools"}
+    assert out["o55"]["output_config"] == {"effort": "low"} and "thinking" not in out["o55"]
+    assert "thinking" not in out["unk"] and "output_config" not in out["unk"]
+    # SDK(2.14.0)와 같은 API 판. 2026-10-21에서 Messages가 막는 것(temperature·top_p·top_k,
+    # assistant의 document, 인용 달린 user text)은 웹 판이 보내지 않는다 — 본문에 없음을 함께 본다
+    assert out["ver"] == "2026-10-21"
+    for k in ("temperature", "top_p", "top_k"):
+        assert k not in out["s55"]
+
+
+def _md_free_page(page_no, rows, w=1000, h=1400):
+    """줄마다 높이를 주는 쪽: rows = [(글, x0, y0, x1, 높이)]."""
+    return {"pageNo": page_no, "imgW": w, "imgH": h, "text": None,
+            "lines": [_md_line(t, x0, y0, x1, hh) for t, x0, y0, x1, hh in rows]}
+
+
+def _md_body(y, n, text="본문 줄이 끝까지 차서 다음 줄로 이어진다 본문 줄이 끝까지 차서 이어진다"):
+    """y부터 끝까지 찬 본문 줄 n개(높이 22, 간격 10)."""
+    return [(text, 150, y + i * 32, _FULL, 22) for i in range(n)]
+
+
+def test_mdclean_heading_rules_title_block_numbered_caption_toc(tmp_path):
+    """제목 보강(일반 조판 관례) — 2026-11-30 한컴 자료집·김미선(개발용)에서 놓치거나 잘못 잡은 꼴:
+    ① 1쪽 위쪽 가장 큰 줄 덩어리(두 줄로 꺾인 가운데 제목)는 문서 제목 # 하나,
+       장·절은 한 단계 내려간다
+    ② 제목 바로 아래 짧은 줄(지은이)은 제목이 아니다
+    ③ 번호 꼴 + 위아래 벌어짐 + 짧은 홀로 줄이면 왼쪽 정렬·1.2배여도 제목
+    ④ 「<표 n>」 캡션은 가운데 놓여도 제목이 아니다 ⑤ 「<목차>」와 그 아래 붙은 줄은 제목이 아니다
+    ⑥ 「[참고문헌]」은 홀로 서 있으면 본문 크기여도 제목이다."""
+    p1 = _md_free_page(1, [
+        ("양적 분석 방법을 통한 한국 문학", 300, 120, 700, 34),
+        # 둘째 줄이 조금 더 크다 — 가장 큰 줄에서 위로도 덩어리를 넓혀야 한다
+        ("연구의 확장과 과제", 360, 162, 640, 36),
+        ("홍길동", 470, 230, 530, 22),
+        ("<목차>", 470, 300, 530, 22),
+        ("1. 머리말", 420, 332, 580, 22),
+        ("2. 맺음말", 420, 364, 580, 22),
+        ("1. 머리말", 150, 440, 300, 27),
+        *_md_body(500, 3),
+        ("<표 1> 분석 대상", 400, 640, 600, 22),
+        *_md_body(700, 3),
+        ("2. 맺음말", 150, 840, 300, 27),
+        *_md_body(900, 3),
+        ("[참고문헌]", 440, 1040, 560, 22),
+        *_md_body(1100, 3),
+    ])
+    out = _mdclean(tmp_path, [p1])
+    heads = [(h["level"], h["text"]) for h in out["report"]["headings"]]
+    assert heads == [
+        (1, "양적 분석 방법을 통한 한국 문학 연구의 확장과 과제"),
+        (2, "1. 머리말"),
+        (2, "2. 맺음말"),
+        (2, "[참고문헌]"),
+    ], heads
+    assert "홍길동" in out["markdown"] and "<목차>" in out["markdown"]
+
+
+def test_mdclean_running_heads_on_wide_margins_and_split_digits_are_not_page_numbers(tmp_path):
+    """(a) 여백이 넓은 판면(머리말이 쪽 높이 30% 자리, 쪽 번호가 75% 자리)도 쪽의 맨 위·맨 아래
+    줄로 띠를 잡는다 — 쪽 높이 고정 비율(22%/80%)로는 놓쳤다(2026-11-30 신상후: 짝수 쪽 6/9 남음).
+    (b) 쪽 번호는 한 덩어리 숫자(「- 12 -」·로마 숫자 허용)만이다.
+    「42 30」(「42 漢文古典硏究第30輯」에서 한자가 빠진 꼴)은 쪽 번호가 아니라
+    되풀이되는 머리말로 빠진다."""
+    def page(no, head, foot):
+        rows = [(head, 300, 420, 700, 22)]
+        # 본문은 쪽·줄마다 다르다(띠 둘째 줄로 잡혀도 되풀이가 아니므로 남아야 한다).
+        # 머리말 열쇠는 숫자를 #로 바꾸므로 숫자가 아니라 글자로 다르게 한다
+        for i in range(8):
+            text = f"{'가나다라마바'[no - 1]}쪽 {'갑을병정무기경신'[i]}째 본문 줄이 이어진다"
+            rows.append((text, 150, 480 + i * 32, _FULL, 22))
+        rows.append((foot, 480, 1050, 520, 20))
+        return _md_free_page(no, rows)
+
+    # 짝수·홀수 쪽 머리말이 번갈아 — 각각 세 번씩 되풀이된다
+    pages = [page(1, "42 30", "12"), page(2, "論文 제목 43", "- 13 -"), page(3, "44 30", "14"),
+             page(4, "論文 제목 45", "15"), page(5, "46 30", "XVI"), page(6, "論文 제목 47", "17")]
+    out = _mdclean(tmp_path, pages)
+    rep = out["report"]
+    assert [p["value"] for p in rep["pageNumbers"]] == ["12", "13", "14", "15", "XVI", "17"]
+    assert sorted(h["page"] for h in rep["headers"]) == [1, 2, 3, 4, 5, 6]
+    assert "42 30" not in out["markdown"] and "제목 43" not in out["markdown"]
+    assert "가쪽 갑째" in out["markdown"] and "바쪽 신째" in out["markdown"]
+    nums = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const cases = ["42 30", "- 12 -", "(7)", "Ⅻ", "4 2", "93"];
+console.log(JSON.stringify(cases.map((t) => M.pageNumberOf(t))));
+""",
+    )
+    assert nums == [None, "12", "7", "Ⅻ", None, "93"]
+
+
+def test_mdclean_table_row_at_page_bottom_is_not_a_page_number(tmp_path):
+    """맨 아래 줄이 표의 한 행(상자 셋 이상이 같은 높이)이면 그 안의 숫자 칸은 쪽 번호가 아니다.
+    띠를 맨 아래 1~2줄로 넓힌 뒤 김미선 12쪽에서 표 칸 「101」을 쪽 번호로 지웠다(2026-11-30)."""
+    rows = [(f"{'갑을병정무기'[i]}째 본문 줄이 끝까지 차서 이어진다", 150, 300 + i * 32, _FULL, 22)
+            for i in range(6)]
+    rows += [("4급", 150, 560, 250, 22), ("101", 400, 560, 450, 22), ("271", 600, 560, 650, 22)]
+    out = _mdclean(tmp_path, [_md_free_page(1, rows)])
+    assert out["report"]["pageNumbers"] == []
+    assert "101" in out["markdown"]
+
+
+def test_mdclean_footnote_above_page_number_is_not_a_running_head(tmp_path):
+    """띠는 맨 아래 「줄」(가장 바깥 상자와 같은 높이) 하나다. 쪽 번호 바로 위 각주
+    (「14) 같은 책.」)는 숫자를 #로 바꾸면 쪽마다 같은 꼴이라, 띠를 둘째 줄까지 넓혔을 때
+    머리말로 지워졌다(현동 실측)."""
+    def page(no):
+        rows = []
+        for i in range(6):
+            text = f"{'갑을병정'[no - 1]}쪽 {'가나다라마바'[i]}째 본문 줄이 이어진다"
+            rows.append((text, 150, 300 + i * 32, _FULL, 22))
+        rows.append((f"{10 + no}) 같은 책.", 150, 1000, 400, 20))
+        rows.append((f"- {90 + no} -", 470, 1100, 530, 20))
+        return _md_free_page(no, rows)
+
+    out = _mdclean(tmp_path, [page(n) for n in (1, 2, 3, 4)])
+    assert [p["value"] for p in out["report"]["pageNumbers"]] == ["91", "92", "93", "94"]
+    assert out["report"]["headers"] == []
+    for n in (11, 12, 13, 14):
+        assert f"{n}" in out["markdown"]
+
+
+def test_mdclean_punctuation_only_edge_line_is_not_a_running_head(tmp_path):
+    """글자·숫자가 없는 맨 아래 줄(인용 끝 「.”」)이 세 쪽에 우연히 되풀이돼도 머리말이 아니다
+    (2026-11-30 신상후 실측 — 띠를 맨 아래 줄로 잡은 뒤 본문 끝 줄이 지워졌다)."""
+    def page(no):
+        rows = []
+        for i in range(6):
+            text = f"{'갑을병정'[no - 1]}쪽 {'가나다라마바'[i]}째 본문 줄이 이어진다"
+            rows.append((text, 150, 300 + i * 32, _FULL, 22))
+        rows.append((".”", 150, 500, 180, 22))
+        return _md_free_page(no, rows)
+
+    out = _mdclean(tmp_path, [page(n) for n in (1, 2, 3)])
+    assert out["report"]["headers"] == []
+    assert out["markdown"].count(".”") == 3

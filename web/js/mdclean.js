@@ -24,9 +24,15 @@ function quantile(vals, q) {
 }
 const median = (vals) => quantile(vals, 0.5);
 
-/** 쪽 번호 줄이면 그 번호(글자 그대로), 아니면 null. 「- 9 3 -」「— 103 —」「(12)」「iv」 */
+/**
+ * 쪽 번호 줄이면 그 번호(글자 그대로), 아니면 null. 「- 93 -」「— 103 —」「(12)」「iv」
+ * 번호는 한 덩어리여야 한다 — 「42 30」(「42 漢文古典硏究第30輯」 머리말에서 한자가 빠진 꼴)은 쪽 번호가 아니다.
+ * 그런 줄은 되풀이 판정(숫자를 #로)에서 머리말로 빠진다.
+ */
 export function pageNumberOf(text) {
-  const t = String(text || "").replace(/[\s\-–—―‐~·・.]/g, "").replace(/^[([〔]|[)\]〕]$/g, "");
+  const core = String(text || "").replace(/^[\s\-–—―‐~·・.([〔]+|[\s\-–—―‐~·・.)\]〕]+$/g, "");
+  if (/\s/.test(core)) return null;
+  const t = core;
   if (/^\d{1,4}$/.test(t)) return t;
   if (ROMAN.test(t) && t.length <= 6) return t;
   return null;
@@ -130,6 +136,13 @@ const NUMBERING = [
 const numberingOf = (text) => (NUMBERING.find(([, re]) => re.test(text.trim())) || ["none"])[0];
 
 const FOOTNOTE = /^\(?\d{1,3}\)/;
+// 목차 머리(「<목차>」「목 차」「차례」「Contents」)
+const TOC_HEAD = /^\s*[<[〈(]?\s*(?:목\s*차|차\s*례|contents)\s*[>\]〉)]?\s*$/i;
+// 실제 절 이름 — 글자 크기가 본문과 같아도 홀로 서 있으면 제목이다
+const SECTION_NAME =
+  /^\s*[[<〈(]?\s*(?:참\s*고\s*문\s*헌|국\s*문\s*초\s*록|초\s*록|국문\s*요약|요\s*약|abstract|references|bibliography)\s*[\]>〉)]?\s*$/i;
+// 표·그림 캡션 머리(「<표 1>」「[표 1]」「<그림 2>」「표 3.」「Table 4」)
+const CAPTION = /^\s*[<[〈(]?\s*(?:표|그림|도표|사진|table|fig(?:ure)?\.?)\s*\d+/i;
 
 /** 마크다운 기호로 읽힐 문단 머리를 막는다(글자는 그대로, 앞에 \ 하나). plainOf()가 되돌린다. */
 function escapeStart(text) {
@@ -189,31 +202,43 @@ export function buildCleanMarkdown(pages, opts = {}) {
   const flow = info.filter((x) => x.mode === "flow");
 
   // ── 띠(맨 위·맨 아래 줄): 쪽 번호부터 가리고, 남은 것은 되풀이되면 머리말·꼬리말 ──
+  // 띠는 쪽 높이의 고정 비율이 아니라 그 쪽의 맨 위 줄·맨 아래 줄이다 — 여백이 넓은 판면은 머리말이 쪽 높이 20%를 넘는
+  // 자리에 있다(2026-11-30 신상후 실측). 「줄」은 가장 바깥 상자와 같은 높이에 선 상자 모두(머리말 글과 쪽 번호가 나란히
+  // 따로 읽히는 판면). 둘째 줄까지 넓히면 맨 아래 쪽 번호 위의 각주(「14) …」 — 숫자를 #로 바꾸면 쪽마다 같아진다)가
+  // 머리말로 빠졌다(현동 실측). 본문 줄이 띠로 잡혀도 되풀이 기준(여러 쪽에 같은 내용)을 넘지 못하면 빠지지 않는다.
+  const sameRow = (a, b) => Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.5 * Math.min(a.h, b.h);
   for (const x of flow) {
-    const H = x.page.imgH || Math.max(...x.rows.map((r) => r.y1));
-    const top = x.rows.reduce((a, r) => (r.y0 < a.y0 ? r : a));
-    const bot = x.rows.reduce((a, r) => (r.y1 > a.y1 ? r : a));
-    x.top = top.y1 < H * 0.22 ? top : null;
-    x.bot = bot !== top && bot.y0 > H * 0.8 ? bot : null;
+    const t0 = x.rows.reduce((a, r) => (r.y0 < a.y0 ? r : a));
+    const b0 = x.rows.reduce((a, r) => (r.y1 > a.y1 ? r : a));
+    x.top = x.rows.filter((r) => sameRow(r, t0));
+    x.bot = sameRow(b0, t0) ? [] : x.rows.filter((r) => sameRow(r, b0));
     x.drop = new Set();
     x.pnum = null;
-    for (const r of [x.bot, x.top]) {
-      if (!r || x.pnum) continue;
+    // 같은 높이에 상자가 셋 이상 늘어선 줄은 표의 한 행이다 — 그 안의 숫자 칸은 쪽 번호가 아니다
+    // (쪽 번호는 홀로 서거나 머리말 한 줄과 나란히 선다). 김미선 12쪽 표 칸 「101」(2026-11-30)
+    const tableRow = (r) => x.rows.filter((o) => sameRow(o, r)).length >= 3;
+    for (const r of [...x.bot, ...x.top]) {
+      if (x.pnum || tableRow(r)) continue;
       const v = pageNumberOf(r.text);
-      if (v) {
-        x.pnum = { row: r, value: v };
-        if (r === x.top) x.top = null;
-        else x.bot = null;
-      }
+      if (v) x.pnum = { row: r, value: v };
+    }
+    if (x.pnum) {
+      x.top = x.top.filter((r) => r !== x.pnum.row);
+      x.bot = x.bot.filter((r) => r !== x.pnum.row);
     }
   }
   const need = (n) => n >= 3 || (n >= 2 && n >= flow.length / 2);
   for (const side of ["top", "bot"]) {
     const count = new Map();
-    for (const x of flow) if (x[side]) count.set(headKey(x[side].text), (count.get(headKey(x[side].text)) || 0) + 1);
+    // 쪽 수로 센다 — 한 쪽의 같은 줄에 숫자 칸이 여럿이면(표 행) 상자 수로 세어 「되풀이」가 되어 버린다
     for (const x of flow) {
-      const r = x[side];
-      if (r && need(count.get(headKey(r.text)))) {
+      // 글자·숫자가 하나도 없는 줄(「.”」 — 인용 끝 줄 따위)은 우연히 같은 꼴이 되풀이되므로 머리말 후보에서 뺀다.
+      // 빈 줄(한자만 있던 머리말이 엔진에서 빠진 것)은 그대로 둔다
+      x[side] = x[side].filter((r) => !r.text.trim() || /[\p{L}\p{N}]/u.test(r.text));
+      for (const key of new Set(x[side].map((r) => headKey(r.text)))) count.set(key, (count.get(key) || 0) + 1);
+    }
+    for (const x of flow) for (const r of x[side]) {
+      if (need(count.get(headKey(r.text)))) {
         x.drop.add(r);
         if (r.text.trim()) report.headers.push({ page: x.page.pageNo, text: r.text });
         else report.headers.push({ page: x.page.pageNo, text: "" });
@@ -273,7 +298,67 @@ export function buildCleanMarkdown(pages, opts = {}) {
       const openDn = !dn || dn.y0 - r.y1 > gapBreak;
       const run = (up && up.cand && !openUp) || (dn && dn.cand && !openDn);
       r.heading = r.cand && openUp && openDn && !run;
+      Object.assign(r, { openUp, openDn, run });
     });
+  }
+  // ── 제목 보강: 크기·가운데만으로 못 잡거나 잘못 잡는 자리(일반 조판 관례) ──
+  for (const x of flow) {
+    const b = x.body;
+    if (!b.length) continue;
+    const H = x.page.imgH || Math.max(...x.rows.map((r) => r.y1));
+    // 목차 덩어리: 「목차」 머리와 그 뒤에 붙어 이어지는 줄들은 제목이 아니다(본문의 같은 제목과 두 번 나오지 않게)
+    for (let i = 0; i < b.length; i++) {
+      if (!TOC_HEAD.test(b[i].text)) continue;
+      b[i].toc = true;
+      for (let k = i + 1; k < b.length && b[k].y0 - b[k - 1].y1 <= gapBreak; k++) b[k].toc = true;
+    }
+    for (const r of b) {
+      const cls = numberingOf(r.text);
+      const letters = (r.text.match(/[\p{L}]/gu) || []).length;
+      // 번호 꼴 + 위아래 벌어짐 + 짧은 홀로 줄 + 본문보다 조금이라도 큰 글자 — 장·절 제목은 왼쪽 정렬·1.2배 안팎이 흔하다
+      if (!r.heading && cls !== "none" && cls !== "paren" && !r.foot && !r.full && letters >= 2 &&
+          r.openUp && r.openDn && r.w < 0.7 * x.W && r.h >= 1.08 * hMed) r.heading = true;
+      // 「참고문헌」「국문초록」「Abstract」 따위 실제 절 이름은 홀로 서 있으면 제목이다
+      if (SECTION_NAME.test(r.text) && r.openUp && r.openDn) r.heading = true;
+      // 표·그림 캡션은 가운데 놓여도 제목이 아니다
+      if (CAPTION.test(r.text)) r.heading = false;
+      if (r.toc) r.heading = false;
+    }
+    // 문서 제목: 쪽 위쪽(40%)에서 그 쪽 가장 큰 글자 줄이 본문보다 확연히 크면(1.25배), 그 줄과 맞붙은 큰 줄(1.15배)을
+    // 한 덩어리로 본다 — 두세 줄로 꺾인 제목은 「가운데 줄이 잇달음(옮긴 시구)」에 걸려 제목이 못 됐다.
+    // 번호 붙은 줄·절 이름은 장 제목이지 문서 제목이 아니다.
+    const top = b.filter((r) => r.y0 < 0.4 * H && !r.toc && !r.foot);
+    const isTitleLike = (r) => numberingOf(r.text) === "none" && !SECTION_NAME.test(r.text) && !CAPTION.test(r.text);
+    const mx = top.filter(isTitleLike).reduce((a, r) => (!a || r.h > a.h ? r : a), null);
+    if (mx && mx.h >= 1.25 * hMed && b.every((r) => r === mx || r.h <= mx.h)) {
+      let s = b.indexOf(mx);
+      let e = s;
+      const fits = (r) => r && isTitleLike(r) && !r.toc && r.h >= 1.15 * hMed;
+      while (s > 0 && fits(b[s - 1]) && b[s].y0 - b[s - 1].y1 <= gapBreak) s--;
+      while (e < b.length - 1 && fits(b[e + 1]) && b[e + 1].y0 - b[e].y1 <= gapBreak) e++;
+      const block = b.slice(s, e + 1);
+      block.forEach((r, k) => {
+        r.heading = false;
+        r.titleMember = k > 0;
+      });
+      block[0].titleText = block.map((r) => r.text.trim()).join(" ");
+      // 제목 바로 아래 짧은 줄(지은이·소속)은 제목이 아니다
+      for (let k = e + 1; k < Math.min(b.length, e + 4); k++) {
+        const n = Array.from(b[k].text.replace(/\s/g, "")).length;
+        if (n <= 20 && numberingOf(b[k].text) === "none" && !SECTION_NAME.test(b[k].text)) b[k].heading = false;
+      }
+    }
+  }
+  if (opts.debug) {
+    // 진단용(시험·실측) — 줄마다 판정 재료
+    report.rowFlags = flow.map((x) => ({
+      page: x.page.pageNo,
+      L: x.L, R: x.R, hMed, gapBreak,
+      rows: (x.body || []).map((r) => {
+        const { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot } = r;
+        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot };
+      }),
+    }));
   }
 
   // ── 이음 판정기: 문서 전체의 본문 줄이 증거다 ──
@@ -358,6 +443,11 @@ export function buildCleanMarkdown(pages, opts = {}) {
         blocks.push({ kind: "mark", text: markPending });
         markPending = null;
       }
+      if (r.titleMember) continue; // 문서 제목 덩어리의 둘째 줄부터 — 첫 줄이 모아 냈다
+      if (r.titleText && !isPnumKept) {
+        blocks.push({ kind: "h", text: r.titleText, cls: "title", page: x.page.pageNo });
+        continue;
+      }
       if (r.heading && !isPnumKept) {
         blocks.push({ kind: "h", text: r.text.trim(), cls: numberingOf(r.text), big: r.big, page: x.page.pageNo });
         continue;
@@ -374,11 +464,16 @@ export function buildCleanMarkdown(pages, opts = {}) {
 
   // ── 제목 수준: 번호 꼴이 처음 나온 차례(최대 ###). 번호 없는 제목(「목차」·「맺음말」 따위)은 # ──
   const order = [];
-  for (const bl of blocks) if (bl.kind === "h" && bl.cls !== "none" && !order.includes(bl.cls)) order.push(bl.cls);
+  for (const bl of blocks) {
+    if (bl.kind === "h" && bl.cls !== "none" && bl.cls !== "title" && !order.includes(bl.cls)) order.push(bl.cls);
+  }
+  // 문서 제목이 있으면 그것이 #이고 장·절은 한 단계씩 내려간다
+  const shift = blocks.some((bl) => bl.kind === "h" && bl.cls === "title") ? 1 : 0;
   const out = [];
   for (const bl of blocks) {
     if (bl.kind === "h") {
-      const level = bl.cls === "none" ? 1 : Math.min(3, order.indexOf(bl.cls) + 1);
+      const level =
+        bl.cls === "title" ? 1 : bl.cls === "none" ? 1 + shift : Math.min(3, order.indexOf(bl.cls) + 1) + shift;
       report.headings.push({ level, text: bl.text, page: bl.page });
       out.push(`${"#".repeat(level)} ${bl.text}`);
     } else if (bl.kind === "p") {
