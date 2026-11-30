@@ -87,9 +87,16 @@
           <button type="button" role="menuitem" class="mi" id="ex-zip">쪽마다 .txt (zip)</button>
           <button type="button" role="menuitem" class="mi" id="ex-pdf">검색되는 PDF<small>쪽 그림 위에 보이지 않는 글자 — 찾기·복사가 됩니다. PDF·PNG 쪽은 그림을 JPEG로 다시 담습니다</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-local">로컬 앱으로 이어 작업 (zip)<small>쪽 그림·줄 상자·고친 글·번역을 함께 — 고전서지 통합 브라우저에서 엽니다</small></button>
+          <button type="button" role="menuitem" class="mi" id="ex-md">정리본 (.md)<small>레이아웃 개행·머리말·쪽 번호를 걷고 제목은 살린 마크다운</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-copy">전체 복사</button>
           <div class="menu-opt" id="ex-scope"></div>
           <label class="menu-opt menu-check" id="ex-tr-row" hidden><input type="checkbox" id="ex-tr"> 번역도 넣기(원문 뒤 「--- 번역 ---」 아래)</label>
+          <div class="menu-opt" id="ex-md-opts" role="radiogroup" aria-label="정리본의 쪽 번호">정리본 쪽 번호:
+            <label class="ex-opt"><input type="radio" name="ex-pn" value="remove" checked> 지우기</label>
+            <label class="ex-opt"><input type="radio" name="ex-pn" value="mark"> [p.N] 표지</label>
+            <label class="ex-opt"><input type="radio" name="ex-pn" value="keep"> 그대로</label>
+          </div>
+          <label class="menu-opt menu-check"><input type="checkbox" id="ex-md-ai"> 정리본을 AI로 다듬기(⚙ 설정의 내 키 연결 · 그 회사 요금)</label>
         </div>
       </div>
     </div>

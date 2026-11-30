@@ -1791,3 +1791,205 @@ def test_hangul_kind_warns_hanja_is_dropped():
     assert m, "순한글 카드 정의를 찾지 못했다"
     assert "한자는 읽지 못하고 빠집니다 — 한자가 섞이면 「한자가 섞인 논문·그 밖」" in m.group(1)
     assert 'title: "한자가 섞인 논문·그 밖"' in src
+
+
+# ── 깔끔한 마크다운(js/mdclean.js) — 줄 상자로만 판정한다(AI 없음) ──
+
+
+def _md_line(text, x0, y0, x1, h=22):
+    return {"text": text, "bbox": [x0, y0, x1, y0 + h]}
+
+
+def _md_page(page_no, body, head="玄同 李安中硏究", foot=None, w=1000, h=1400):
+    """머리말·꼬리(쪽 번호)·본문 줄로 쪽 하나.
+
+    body: [(글, x0, x1, 위쪽 띄움)] — 띄움은 앞 줄 아래와의 간격.
+    """
+    lines = []
+    if head is not None:
+        lines.append(_md_line(head, 420, 200, 580, 20))
+    y = 260
+    for text, x0, x1, gap in body:
+        y += gap
+        lines.append(_md_line(text, x0, y, x1))
+        y += 22
+    if foot is not None:
+        lines.append(_md_line(foot, 460, 1290, 540, 20))
+    return {"pageNo": page_no, "imgW": w, "imgH": h, "lines": lines, "text": None}
+
+
+def _mdclean(tmp_path, pages, opts=None):
+    return _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const pages = {json.dumps(pages, ensure_ascii=False)};
+const r = M.buildCleanMarkdown(pages, {json.dumps(opts or {})});
+console.log(JSON.stringify({{ ...r, plain: M.plainOf(r.markdown) }}));
+""",
+    )
+
+
+_FULL, _L, _R = 900, 150, 900  # 본문 단: 왼쪽 150, 오른쪽 끝 900
+
+
+def _md_book():
+    """4쪽: 매 쪽 머리말, 꼬리에 「- 93 -」 꼴 쪽 번호, 2쪽 첫머리 가운데 제목,
+    쪽을 넘어 이어지는 문단."""
+    return [
+        _md_page(1, [
+            ("Ⅰ. 머리말", 400, 600, 20),
+            ("이안중은 조선 후기의 문인으로 그 문학은 아직 충분히", 170, _FULL, 30),
+            ("검토되지 않았다. 이 글은 그의 시세계를 살핀다.", 150, 640, 10),
+            ("그는 젊어서 과거에 여러 번 응시했으나 낙방하고", 170, _FULL, 10),
+            ("문학에 전념하게 된다. 그 과정을 차례로 본다", 150, _FULL, 10),
+        ], foot="- 9 3 -"),
+        _md_page(2, [
+            ("면 다음과 같다.", 150, 400, 0),
+            ("1. 생애", 440, 560, 30),
+            ("天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬", 150, _FULL, 30),
+            ("藏閏餘成歲", 150, _FULL, 10),  # 끝까지 찼지만 다음 줄과 간격이 벌어져 문단이 끝난다
+            ("그의 집안은 명문이었지만 점차 몰락하여 벼슬길이", 150, _FULL, 40),
+            ("막히게 된다.", 150, 330, 10),
+        ], foot="— 94 —"),
+        _md_page(3, [
+            ("2. 교유", 440, 560, 0),
+            ("그는 김려와 가까이 지냈다. 함께 시를 짓고 술을 마시며", 170, _FULL, 30),
+            ("세월을 보냈다.", 150, 400, 10),
+            ("3) 김려, 같은 책.", 160, 420, 400),
+        ], foot="--95-"),
+        _md_page(4, [
+            ("Ⅱ. 시세계", 410, 590, 0),
+            ("마지막 문단이다. 그의 시는 현실을 비판하고 서민의 삶을", 170, _FULL, 30),
+            ("그렸다.", 150, 300, 10),
+        ], foot="- 96 -"),
+    ]
+
+
+def test_mdclean_removes_running_heads_and_page_numbers(tmp_path):
+    out = _mdclean(tmp_path, _md_book())
+    rep = out["report"]
+    assert [h["page"] for h in rep["headers"]] == [1, 2, 3, 4]
+    assert [p["value"] for p in rep["pageNumbers"]] == ["93", "94", "95", "96"]
+    md = out["markdown"]
+    assert "玄同" not in md and "93" not in md and "96" not in md
+    # [p.N] 표지: 읽은 쪽 번호를 쓴다. 쪽을 넘어 이어지는 문단 안에서는 글 사이에 들어간다
+    mk = _mdclean(tmp_path, _md_book(), {"pageNumbers": "mark"})["markdown"]
+    assert "[p.93]" in mk and "[p.96]" in mk
+    assert "차례로 본다 [p.94] 면 다음과 같다." in mk
+    keep = _mdclean(tmp_path, _md_book(), {"pageNumbers": "keep"})["markdown"]
+    assert "- 9 3 -" in keep and "玄同" not in keep  # 쪽 번호만 남기고 머리말은 지운다
+
+
+def test_mdclean_paragraphs_join_and_split_by_geometry(tmp_path):
+    md = _mdclean(tmp_path, _md_book())["markdown"]
+    paras = md.split("\n\n")
+    # 끝까지 찬 줄은 다음 줄과 잇는다 — 한글끼리는 공백, 한자끼리는 붙인다
+    assert (
+        "이안중은 조선 후기의 문인으로 그 문학은 아직 충분히 검토되지 않았다. "
+        "이 글은 그의 시세계를 살핀다."
+    ) in paras
+    assert "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲" in paras
+    # 짧게 끝난 줄 뒤는 새 문단, 들여쓴 줄도 새 문단. 쪽을 넘어 이어진다(쪽 번호·머리말은 빠진 채)
+    assert (
+        "그는 젊어서 과거에 여러 번 응시했으나 낙방하고 문학에 전념하게 된다. "
+        "그 과정을 차례로 본다 면 다음과 같다."
+    ) in paras
+    # 줄 간격이 벌어진 자리도 새 문단
+    assert "그의 집안은 명문이었지만 점차 몰락하여 벼슬길이 막히게 된다." in paras
+    # 각주는 본문으로 두되 문단은 나눈다(마크다운 목록으로 읽히지 않게 막는다)
+    assert "3\\) 김려, 같은 책." in paras
+
+
+def test_mdclean_headings_by_position_and_numbering(tmp_path):
+    out = _mdclean(tmp_path, _md_book())
+    heads = [(h["level"], h["text"]) for h in out["report"]["headings"]]
+    assert heads == [(1, "Ⅰ. 머리말"), (2, "1. 생애"), (2, "2. 교유"), (1, "Ⅱ. 시세계")]
+    assert "# Ⅰ. 머리말" in out["markdown"].split("\n")
+    assert "## 1. 생애" in out["markdown"].split("\n")
+    assert out["report"]["paragraphs"] == 7
+
+
+def test_mdclean_keeps_breaks_when_it_cannot_judge(tmp_path):
+    """세로쓰기·줄 상자 없음(LLM 판독)·교정으로 줄 수가 바뀐 쪽은
+    잇지 않고 줄바꿈을 그대로 두고 알린다."""
+    vert = {"pageNo": 1, "imgW": 1000, "imgH": 1400, "text": None, "lines": [
+        {"text": "天地玄黃", "bbox": [800, 100, 840, 600]},
+        {"text": "宇宙洪荒", "bbox": [740, 100, 780, 600]},
+    ]}
+    llm = {"pageNo": 2, "imgW": 1000, "imgH": 1400, "text": None,
+           "lines": [{"text": "가나", "bbox": None}, {"text": "다라", "bbox": None}]}
+    edited = _md_page(3, [("첫 줄", 150, _FULL, 0), ("둘째 줄", 150, 400, 10)], head=None)
+    edited["text"] = "첫 줄\n끼운 줄\n둘째 줄"  # 사람이 줄을 하나 더했다
+    proofed = _md_page(4, [("오타 있는 줄", 150, _FULL, 0), ("끝.", 150, 300, 10)], head=None)
+    proofed["text"] = "오타 고친 줄\n끝."  # 줄 수가 같으면 고친 글로 잇는다
+    out = _mdclean(tmp_path, [vert, llm, edited, proofed])
+    md = out["markdown"]
+    assert "天地玄黃  \n宇宙洪荒" in md and "가나  \n다라" in md
+    assert "첫 줄  \n끼운 줄  \n둘째 줄" in md
+    assert "오타 고친 줄 끝." in md
+    kept = {k["page"]: k["reason"] for k in out["report"]["keptBreaks"]}
+    assert set(kept) == {1, 2, 3}
+    assert "세로" in kept[1] and "줄 상자" in kept[2] and "줄 수" in kept[3]
+
+
+def test_mdclean_plain_text_is_unchanged(tmp_path):
+    """규칙 결과의 글자열(공백·마크다운 기호 빼고)은 지운 머리말·쪽 번호만 뺀
+    원래 글과 같다 — 글자를 바꾸지 않는다."""
+    pages = _md_book()
+    out = _mdclean(tmp_path, pages, {"pageNumbers": "mark"})
+    rep = out["report"]
+    removed = {(h["page"], h["text"]) for h in rep["headers"] + rep["pageNumbers"]}
+    want = "".join(
+        ln["text"] for p in pages for ln in p["lines"] if (p["pageNo"], ln["text"]) not in removed
+    )
+    assert out["plain"] == re.sub(r"\s+", "", want)
+
+
+def test_mdclean_ai_polish_diff_and_request(tmp_path):
+    """「AI로 다듬기」: 글자를 바꾸지 말라는 지시를 보내고,
+    돌아온 글자열을 규칙 결과와 견준다(가짜 응답)."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const rule = "# 제목\\n\\n가나다 라마\\n\\n바사 [p.3] 아자";
+const good = "# 제목\\n\\n가나다 라마 바사 [p.3] 아자";
+const bad = "## 제목\\n\\n가나 라마바사 아자차";
+const sent = [];
+const fakeFetch = async (url, init) => {{
+  sent.push(JSON.parse(init.body));
+  const body = sent.length === 1 ? good : bad;
+  const text = JSON.stringify({{ markdown: body }});
+  const reply = {{ content: [{{ type: "text", text }}], stop_reason: "end_turn" }};
+  return {{ ok: true, status: 200, json: async () => reply }};
+}};
+const prov = {{ id: "anthropic", display_name: "Claude", api_base: "https://a.example/v1" }};
+const req = {{ key: "k", model: "m", markdown: rule }};
+const ask = () => L.polishMarkdown(prov, req, {{ fetchImpl: fakeFetch }});
+const a = await ask();
+const b = await ask();
+console.log(JSON.stringify({{
+  a: a.markdown, b: b.markdown,
+  da: M.compareMarkdown(rule, a.markdown), db: M.compareMarkdown(rule, b.markdown),
+  system: sent[0].system, user: sent[0].messages[0].content.at(-1).text,
+  chunks: M.splitForPolish(["가".repeat(50), "나".repeat(50), "다".repeat(10)].join("\\n\\n"), 70),
+}}));
+""",
+    )
+    assert out["a"].startswith("# 제목")
+    assert out["da"] == {"same": True, "diff": 0}
+    # 「다」가 빠지고 「차」가 붙었다 — 2자. 제목 수준·공백·[p.3] 표지는 견주지 않는다
+    assert out["db"]["same"] is False and out["db"]["diff"] == 2
+    assert "글자" in out["system"] and "바꾸지" in out["system"]
+    assert "가나다 라마" in out["user"]
+    assert [len(c) for c in out["chunks"]] == [50, 62]
+
+
+def test_clean_md_menu_name():
+    """내보내기 메뉴의 정리본 항목 이름·설명(사용자가 정한 말)."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'id="ex-md">([^<]*)<small>([^<]*)</small>', html)
+    assert m and m.group(1) == "정리본 (.md)"
+    assert m.group(2) == "레이아웃 개행·머리말·쪽 번호를 걷고 제목은 살린 마크다운"
+    assert "AI로 다듬기" in html

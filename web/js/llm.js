@@ -458,6 +458,55 @@ export async function translateText(provider, { key, model, prompt, text }, env 
   return { ...parseTranslation(r.text), truncated: r.truncated, ms: r.ms };
 }
 
+// ── 마크다운 다듬기(「깔끔한 마크다운」의 선택 단계) ─────────────────────
+//
+// 규칙(mdclean.js)이 만든 마크다운을 보내 문단 잇기·제목 수준만 고치게 한다. 글자를 바꾸지 말라고 지시하지만
+// 모델이 지킨다는 보장은 없으므로, 호출부가 compareMarkdown()으로 글자열을 견주어 사람에게 고르게 한다.
+
+export const POLISH_SYSTEM = [
+  "너는 OCR로 읽은 글을 옮긴 마크다운의 모양만 정리한다.",
+  "할 일: 쪽 조판 때문에 끊긴 줄을 이어 문단을 바로잡고, 문단을 알맞게 나누고, 제목(#·##·###) 수준을 고친다.",
+  "글자는 한 자도 더하거나 빼거나 바꾸지 마라 — 오탈자·OCR 오류도 고치지 마라. 띄어쓰기만 고쳐도 된다.",
+  "[p.12] 같은 쪽 표지는 그 자리에 그대로 둔다. 설명을 붙이지 마라.",
+  '답은 JSON 하나: {"markdown": "정리한 마크다운 전체"}',
+].join("\n");
+
+/** 다듬기 답 길이 상한 — 보낸 글만큼 돌아온다(한국어·한자는 한 자가 한 토큰 안팎) */
+export function polishMaxTokens(markdown) {
+  return Math.min(16000, 1200 + Array.from(String(markdown || "")).length * 2);
+}
+
+/** 다듬기 답 읽기: JSON {"markdown"} → ```markdown 울타리 → 그냥 글. 출력: { markdown, status } */
+export function parsePolish(raw) {
+  const s = String(raw || "").trim();
+  const a = s.indexOf("{");
+  const b = s.lastIndexOf("}");
+  if (a >= 0 && b > a) {
+    try {
+      const obj = JSON.parse(s.slice(a, b + 1));
+      if (obj && typeof obj.markdown === "string") return { markdown: obj.markdown, status: "ok" };
+    } catch {
+      /* 아래로 */
+    }
+  }
+  const fence = s.match(/```(?:markdown|md)?\s*([\s\S]*?)(?:```|$)/i);
+  if (fence) return { markdown: fence[1], status: "plain" };
+  return { markdown: s, status: s ? "plain" : "empty" };
+}
+
+/**
+ * 마크다운 한 조각 다듬기. 입력: provider, { key, model, markdown }. 출력: { markdown, status, truncated, ms }.
+ * 실패하면 한국어 안내를 담은 Error.
+ */
+export async function polishMarkdown(provider, { key, model, markdown }, env = {}) {
+  const r = await callLlm(
+    provider,
+    { key, model, system: POLISH_SYSTEM, user: markdown, maxTokens: polishMaxTokens(markdown) },
+    env,
+  );
+  return { ...parsePolish(r.text), truncated: r.truncated, ms: r.ms };
+}
+
 /** 모델 목록. 실패하면 null(그때는 직접 적는다). */
 export async function listModels(provider, key, { fetchImpl = globalThis.fetch } = {}) {
   try {
