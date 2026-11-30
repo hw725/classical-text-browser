@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-3e08d493",
-    "ts": "2026-11-30T14:23:30",
+    "request": "A-62ff01b9",
+    "ts": "2026-11-30T18:55:26",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -598,6 +598,7 @@
       "tests/test_annotation_editor_js.py": "90163871cc81dbe00752ae11018dd6b0e22578837ad720da62cb2287d29ff407",
       "tests/test_annotation_router_merge.py": "ba2cf4f379519e7601e80368532a5b25920c7da94e8f585aae02ea3e18762e09",
       "tests/test_annotation_router_part_and_type.py": "9946658d3b1a4f5d251d8db0c8fa14caedda603c396230afd3c0fd184f1a2931",
+      "tests/test_anthropic_thinking_off.py": "c936e0e9077f88ed5c30a275ec437cf07c580da8a3c9cbe9657211d96cdfcf0c",
       "tests/test_asset_detector.py": "6cc93862873d60ab79e36bf2178a4768233207d04abeebd8a6b5e2e22c0d87b6",
       "tests/test_atomic_write.py": "c849f851f2084763584adb1cdca85cce71e3577731b35b12cdbe44d6693b0dce",
       "tests/test_b085_1_line_detection_gpu.py": "9b607448bd99d495f9c08e8d1afe14702094d837b62fa6f36c2116125471cca8",

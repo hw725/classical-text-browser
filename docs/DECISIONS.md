@@ -9549,3 +9549,31 @@ SSE·원격 403·전달 머리 403·다른 출처 403·무타입 415·`%5C`·`%2
 `TestOpenAiVisionKwargs`(gpt-6 세대 강도)·`TestAnthropicVision`(haiku-5-5 adaptive),
 `tests/test_openai_compat_provider.py::test_openai_list_keeps_gpt6_generation`(고치기 전 실패 확인),
 `tests/test_llm_provider_catalog.py::test_vendor_defaults_are_current_generation_and_in_hand_lists`.
+
+## D-160: Anthropic 《사고 끔》을 모델마다 맞게 보낸다 — 필드를 빼는 것은 끄기가 아니다 (2026-11-30)
+
+**상황.** D-159 5항은 《Anthropic은 고칠 분기가 없었다》고 적었지만, 그것은 사고 **켬**만 본 판단이었다.
+`_vision_create_kwargs`는 think=False/None이면 사고 설정을 아무것도 보내지 않았고, 텍스트 `call`은 아예 보내지 않았다.
+공식 사고 문서(platform.claude.com/docs/en/build-with-claude/thinking 「Configuring thinking」 표, 2026-11-30 확인)상
+5 세대 이후 모델은 `thinking` 필드가 없으면 adaptive 사고가 켜지고, 사고 토큰은 max_tokens와 요금에 들어간다.
+새 기본 `claude-sonnet-5-5`(D-159)에서 OCR 기본 경로(사고 끔, D-074)가 실제로는 사고를 하고 있었고, max_tokens가
+빠듯하면 글이 잘리거나 빈 답이 될 자리였다.
+
+**결정.** 《사고 끔》(think가 None/False)일 때 보낼 값을 표 하나(`src/llm/anthropic_thinking_off.json`)로 두고
+`AnthropicProvider.thinking_off_config(model)`이 읽는다. 비전·텍스트 두 경로가 같이 쓴다.
+Sonnet 5.5 → `thinking: {"type": "between_tools"}`("disabled"는 400, 맨 앞 사고만 끈다 — effort high 이하에서만 받는데
+이 앱은 Anthropic에 effort를 올려 보내지 않는다). Haiku 5.5·Opus 5·Sonnet 5·Opus 4.8/4.7/4.6·Sonnet 4.6·Opus/Sonnet/Haiku 4.5
+→ `{"type": "disabled"}`. Opus 5.5·Fable 5/5.1/5.2·Mythos 5/5.1/5.2/Preview는 끌 수 없어(between_tools·disabled 모두 400)
+`output_config: {"effort": "low"}`로 깊이만 낮춘다(effort 문서). 표에 없는 이름에는 아무것도 보내지 않는다 — 틀린 값은
+400으로 호출이 통째로 죽는다. 이름은 날짜 접미를 떼고 **정확히** 맞춘다(`claude-sonnet-5`가 `claude-sonnet-5-5`의 머리라
+접두어로 맞추면 Sonnet 5.5에 400이 간다). 표를 파일로 둔 것은 웹 판(`web/js/llm.js`)도 같은 표로 고치고 대조 시험이
+같은 파일을 읽게 하려는 것이다. think=True 경로(adaptive·옛 세대 budget)는 바꾸지 않았다.
+
+**API 판.** 서버 쪽은 SDK `anthropic` 2.14.0(uv.lock)이 `anthropic-version: 2026-10-21`을 보내고, effort 문서의 예시도 그 판이다.
+`2023-06-01`(웹 판이 직접 보내는 머리)에서 `output_config`를 받는다는 명시 문장은 찾지 못했다 — 판 문서는 《기존 판에도
+선택 입력을 더할 수 있다》고 하고 2026-10-21의 바뀐 점에 output_config가 없으므로 받을 것으로 **추정**한다(미검증).
+
+**미검증.** 실제 호출은 하지 않았다(가짜 클라이언트로 인자만 쟀다).
+
+**시험.** `tests/test_anthropic_thinking_off.py`(표의 이름마다 기대 인자, 날짜 접미, 모르는 이름, 비전·텍스트 경로 —
+고치기 전 72 실패·2 통과 확인).

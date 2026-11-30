@@ -5,8 +5,13 @@ Anthropic Claude API 직접 호출. 최후 수단.
 """
 
 import base64
+import copy
+import json
 import logging
+import re
 import time
+from functools import lru_cache
+from pathlib import Path
 from typing import Optional
 
 from .. import credentials, provider_catalog
@@ -30,6 +35,28 @@ _BUDGET_THINKING_MODELS = (
     "claude-opus-4-2025",
     "claude-sonnet-4-2025",
 )
+
+# 《사고 끔》을 모델마다 어떻게 보내는가 — 표는 JSON 한 곳(D-160).
+# 왜 파일인가: 웹 판(web/js/llm.js)도 같은 표로 고쳐야 하고, 대조 시험이 같은 파일을 읽게 하려고.
+_THINKING_OFF_PATH = Path(__file__).resolve().parent.parent / "anthropic_thinking_off.json"
+# 날짜 접미(claude-haiku-4-5-20251001의 -20251001). 떼고 나서 표와 정확히 맞춘다.
+_DATE_SUFFIX = re.compile(r"-\d{8}$")
+
+
+@lru_cache(maxsize=1)
+def _thinking_off_table() -> dict[str, dict]:
+    """JSON 표를 {모델 이름: 보낼 인자} 한 겹 dict로 펴서 돌려준다(한 번만 읽는다).
+
+    입력: 없음(파일 `src/llm/anthropic_thinking_off.json`).
+    출력: {"claude-sonnet-5-5": {"thinking": {"type": "between_tools"}}, ...}
+    """
+    raw = json.loads(_THINKING_OFF_PATH.read_text(encoding="utf-8"))
+    table: dict[str, dict] = {}
+    for send_key, names in raw["models"].items():
+        for name in names:
+            table[name] = raw["send"][send_key]
+    return table
+
 
 class AnthropicProvider(BaseLlmProvider):
     """Anthropic Claude API 직접 호출."""
@@ -156,13 +183,21 @@ class AnthropicProvider(BaseLlmProvider):
 
         messages = [{"role": "user", "content": prompt}]
 
+        create_kwargs = {
+            "model": selected_model,
+            "max_tokens": max_tokens,
+            "system": system or "",
+            "messages": messages,
+        }
+        # 사고를 켜라고 하지 않았으면(think=None/False) 모델에 맞게 끈다(D-074·D-160).
+        # 아무것도 안 보내면 현행 모델은 adaptive 사고가 켜져 max_tokens와 요금을 먹는다.
+        # think=True의 텍스트 경로는 예전대로 사고 설정을 따로 보내지 않는다(모델 기본 = adaptive).
+        think, _ = thinking_options(kwargs)
+        if not think:
+            create_kwargs.update(self.thinking_off_config(selected_model))
+
         t0 = time.monotonic()
-        response = await client.messages.create(
-            model=selected_model,
-            max_tokens=max_tokens,
-            system=system or "",
-            messages=messages,
-        )
+        response = await client.messages.create(**create_kwargs)
         elapsed = time.monotonic() - t0
 
         # 현행 모델은 사고가 기본으로 켜져 있어 첫 블록이 thinking일 수 있다 — text 블록만 고른다.
@@ -295,9 +330,9 @@ class AnthropicProvider(BaseLlmProvider):
           - 현행 모델(4.6 이후): thinking={"type":"adaptive"} — 깊이는 모델이 정한다.
             budget_tokens를 보내면 400이다.
           - 앞 세대(Haiku 4.5 등): thinking={"type":"enabled","budget_tokens":N}, 최소 1024.
-        think=False/None이면 사고 설정을 보내지 않는다. 현행 모델은 그때도 스스로 사고할 수
-        있다(기본이 adaptive) — 끄는 방법이 모델마다 달라(disabled가 400인 모델이 있다)
-        여기서는 건드리지 않는다.
+        think=False/None이면 `thinking_off_config(model)`로 모델에 맞게 끈다(D-160) —
+        현행 모델은 필드가 없으면 adaptive 사고가 켜지기 때문이다. 끄는 방법은 모델마다 달라
+        (disabled가 400인 모델, 아예 못 끄는 모델이 있다) 표 하나로 가린다.
         """
         # 실제로 보내는 예산(최소 1024)을 상한에도 더한다. 원값을 더하면 예산이
         # 1024 미만일 때 max_tokens ≤ budget_tokens가 되어 400이 난다.
@@ -313,4 +348,29 @@ class AnthropicProvider(BaseLlmProvider):
                 kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
             else:
                 kwargs["thinking"] = {"type": "adaptive"}
+        else:
+            kwargs.update(AnthropicProvider.thinking_off_config(model))
         return kwargs
+
+    @staticmethod
+    def thinking_off_config(model: Optional[str]) -> dict:
+        """《사고 끔》일 때 messages.create에 더할 인자. 표는 `src/llm/anthropic_thinking_off.json`.
+
+        입력: 모델 id(날짜 접미·대소문자·앞뒤 공백은 정리한다).
+        출력: 더할 인자 dict — 다음 넷 중 하나(돌려준 dict는 사본이라 고쳐도 표가 안 바뀐다):
+          - {"thinking": {"type": "between_tools"}} — Sonnet 5.5. "disabled"는 400이고, 이것이
+            가장 낮은 단계(맨 앞 사고를 끈다). effort high 이하에서만 받는다 — 이 앱은 Anthropic에
+            effort를 따로 올려 보내지 않으므로(기본 high) 언제나 성립한다.
+          - {"thinking": {"type": "disabled"}} — Haiku 5.5·Opus 5·Sonnet 5·4.x 세대.
+            4.6 이하는 필드가 없어도 꺼져 있지만, 보내도 같은 뜻이라 표를 단순하게 둔다.
+          - {"output_config": {"effort": "low"}} — Opus 5.5·Fable·Mythos. 사고를 끌 수 없다
+            (between_tools·disabled 모두 400). 깊이만 가장 낮게 줄인다.
+          - {} — 표에 없는 이름. 끄는 값을 잘못 보내면 400으로 호출이 통째로 죽으므로,
+            모르는 새 모델에는 모델 기본(대개 adaptive)을 그대로 두는 쪽이 덜 위험하다.
+
+        왜 접두어가 아니라 정확히 맞추는가:
+            `claude-sonnet-5`는 `claude-sonnet-5-5`의 머리다. 접두어로 맞추면 Sonnet 5.5에
+            "disabled"가 가서 400이 난다.
+        """
+        m = _DATE_SUFFIX.sub("", (model or "").strip().lower())
+        return copy.deepcopy(_thinking_off_table().get(m, {}))
