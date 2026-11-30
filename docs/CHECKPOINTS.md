@@ -1,6 +1,6 @@
 # 체크포인트 — 결정의 지금 결론
 
-> `DECISIONS.md`(약 9,070줄, 결정 157개 — D-001~D-159, 번호만 있는 D-008·D-011 제외)를 처음부터 다 읽지 않아도 되게 만든 요약이다.
+> `DECISIONS.md`(약 9,070줄, 결정 158개 — D-001~D-160, 번호만 있는 D-008·D-011 제외)를 처음부터 다 읽지 않아도 되게 만든 요약이다.
 > **고치기 전에 이 문서를 읽고, 건드리는 자리의 D 번호만 원문에서 찾아 읽는다.**
 > 원문은 근거이고 이 문서는 색인이다 — 둘이 다르면 원문과 코드가 이긴다. 이 문서를 고친다.
 > 2026-10-11 작성: DECISIONS.md 1~8,678행 전부를 읽고(D-001~D-138, 번호만 있고 본문 머리가 없는
@@ -100,7 +100,7 @@
 - **`LlmRouter`가 단일 진입점**, `force_provider`는 인자로(D-010·D-069). 판정 모델은 라우터에 넣지 않는다(《프롬프트 → 글》 계약이 아니다)(D-129).
 - **조용한 폴백을 드러낸다** — 과금 방식 표시, 구독 한도를 《무료》로 보이지 않음, 쓴 모델·비용을 결과에(D-056), 닿는가·인증됐는가를 따로(D-058).
 - **로컬 서비스는 `127.0.0.1`**(D-109). Ollama 기본 비전은 `kimi-k3:cloud`(글 기본과 같음, D-143), 고르게 한다(D-114).
-- **《자동》 기본 모델**: Ollama 텍스트 `kimi-k3:cloud`, ChatGPT 계정 `gpt-6.1-sol`·추론 medium(think=False는 low), 서고 .env `OLLAMA_TEXT_MODEL`·`OPENAI_OAUTH_MODEL`·`OPENAI_OAUTH_EFFORT`와 설정 카드에서 고른다. 기본 모델이 설치·프록시 목록에 없으면 부르지 않는다. 앞 순위 실패는 `LlmResponse.fallback`·서버 경고·응답 머리 `X-CTB-LLM-Fallback`·화면 토스트로(스트리밍·배치는 기록만)(D-143). API 키 세 회사 기본은 `claude-sonnet-5-5`·`gpt-6.1-terra`·`gemini-4-hydrogen`(.env `ANTHROPIC_MODEL`·`OPENAI_MODEL`·`GEMINI_MODEL`이 이긴다), 옛 이름은 손 목록에 남긴다. Gemini 3 이후는 사고를 `thinking_level`로 보낸다 — 예산(`thinking_budget`)은 3.5부터 오류(D-159).
+- **《자동》 기본 모델**: Ollama 텍스트 `kimi-k3:cloud`, ChatGPT 계정 `gpt-6.1-sol`·추론 medium(think=False는 low), 서고 .env `OLLAMA_TEXT_MODEL`·`OPENAI_OAUTH_MODEL`·`OPENAI_OAUTH_EFFORT`와 설정 카드에서 고른다. 기본 모델이 설치·프록시 목록에 없으면 부르지 않는다. 앞 순위 실패는 `LlmResponse.fallback`·서버 경고·응답 머리 `X-CTB-LLM-Fallback`·화면 토스트로(스트리밍·배치는 기록만)(D-143). API 키 세 회사 기본은 `claude-sonnet-5-5`·`gpt-6.1-terra`·`gemini-4-hydrogen`(.env `ANTHROPIC_MODEL`·`OPENAI_MODEL`·`GEMINI_MODEL`이 이긴다), 옛 이름은 손 목록에 남긴다. Gemini 3 이후는 사고를 `thinking_level`로 보낸다 — 예산(`thinking_budget`)은 3.5부터 오류(D-159). Anthropic 《사고 끔》은 필드를 빼는 것이 아니다(현행 모델은 없으면 adaptive가 켜진다) — `src/llm/anthropic_thinking_off.json` 표대로 Sonnet 5.5 `between_tools`, Haiku 5.5·Opus 5·Sonnet 5·4.x `disabled`, Opus 5.5·Fable·Mythos는 못 끄니 `output_config.effort: low`, 모르는 이름은 보내지 않는다(D-160).
 - **OpenAI OAuth는 부르기 전에 남은 사용량을 본다**(D-146) — `codex app-server`의 `account/rateLimits/read`(`llm/oauth_quota.py`, 정본은 yoon 사본), 문지기 `OAuthQuotaGuard`(20회·5분마다 재조회, 예비 10%). 예비분 이하·조회 실패·한도 오류(401·402·403·429)·`codex` 없음이면 OAuth를 부르지 않고 남은 순서에서 Claude 쪽(`claude_cli` → `anthropic`)을 맨 앞으로 당긴다(`router.ProviderQueue`). `claude_cli`(`claude -p`, 도구 끔, 텍스트만)는 넘침 전용(`OVERFLOW_ONLY`)이라 평소 순서에 끼지 않는다. Ollama 1순위는 그대로.
 - **사고 예산은 답변 예산에 더한다**, JSON은 강제, 잘림은 예외(D-083). Ollama JSON 호출이 사고를 끈 채 JSON이 아니면 사고를 켜 1회 재시도(D-118).
 - **판정 모델 클라이언트는 `JevClient` 한 벌을 물려받는다**(Decider·clef·OpenRouter). 키는 제 업체 주소로만 — `KEY_NAMES`·`VENDOR_HOSTS`, 재정의 주소가 다른 업체면 키를 싣지 않는다(D-134·D-136). 상한은 묻기 수로, 상한에 닿으면 폴백(유료)으로 넘기지 않고 멈춘다 — 자동 스캔·편성 본문 판정 둘 다(D-135·D-142).
