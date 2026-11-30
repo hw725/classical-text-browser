@@ -9,11 +9,20 @@
 //   4. 제목: 짧고 단 가운데 놓인 줄, 또는 본문 줄보다 뚜렷이 큰 짧은 줄. 수준은 번호 꼴(Ⅰ. / 1. / 가. …)이
 //      처음 나온 차례로 정한다.
 //   5. 각주는 본문으로 둔다(쪽 아래쪽에서 「3)」으로 시작하는 줄은 문단만 나눈다).
-//   6. 판정할 수 없는 쪽(세로쓰기·줄 상자 없음·교정으로 줄 수가 바뀜)은 잇지 않고 줄바꿈을 그대로 두고 알린다.
+//   6. 세로쓰기 쪽은 열 좌표를 90° 돌려(오른쪽 열 = 맨 위 줄) 위 규칙을 그대로 쓴다 — 펼침은 오른쪽 쪽부터, 2단 조판은
+//      위 단부터. 줄 상자가 없거나(LLM 판독) 교정으로 줄 수가 바뀐 쪽은 글 길이로 판정한다(이웃 줄보다 짧게 끝난 줄 뒤가
+//      문단 끝, 들여 쓴 줄은 새 문단). 어느 쪽으로도 못 하는 쪽만 줄바꿈을 그대로 두고 알린다.
 // 글자는 한 자도 바꾸지 않는다 — plainOf()로 견주면 지운 머리말·쪽 번호만 빠진다(시험이 본다).
 
 const ROMAN = /^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|[IVXLC]+|[ivxlc]+)$/;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+// 전각 문장부호·기호(「。」「、」「「」」「・」「　」 따위 — 유니코드로는 Common 문자라 CJK에 안 걸린다)까지 넣은 꼴.
+// 줄 이음에서 앞뒤가 모두 이 꼴이면 붙인다 — 일본어·한문 조판은 줄 끝 「。」 뒤 「「」에도 공백을 두지 않는다
+const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}　-〿・！-｠]/u;
+
+/** 줄 길이 재기용 폭 — 전각(한자·가나·한글·전각 부호)은 1, 반각(라틴·숫자·반각 부호)은 0.5 */
+const textWidth = (s) =>
+  Array.from(String(s || "")).reduce((a, c) => a + (WIDE.test(c) || /[가-힣]/.test(c) ? 1 : 0.5), 0);
 
 /** 값 목록의 분위수(작은 목록에서도 끝 값을 고르게: 아래쪽은 내림, 위쪽은 올림) */
 function quantile(vals, q) {
@@ -57,7 +66,7 @@ export function joinText(a, b) {
   if (!y) return x;
   const last = Array.from(x).pop();
   const first = Array.from(y)[0];
-  return CJK.test(last) || CJK.test(first) ? x + y : `${x} ${y}`;
+  return CJK.test(last) || CJK.test(first) || (WIDE.test(last) && WIDE.test(first)) ? x + y : `${x} ${y}`;
 }
 
 // ── 줄 이음 자리의 띄어쓰기(한글끼리) ──
@@ -122,7 +131,9 @@ export function makeJoiner(rows, { defaultJoin = false } = {}) {
     const last = Array.from(x).pop();
     const first = Array.from(y)[0];
     let r;
-    if (CJK.test(last) || CJK.test(first)) r = { joined: true, kind: "cjk" };
+    // 한자·가나가 맞닿거나, 앞뒤가 모두 전각(「。」+「「」)이면 붙인다. 한글이 끼면 아래 한글 규칙,
+    // 라틴·숫자·반각 부호끼리는 띄운다 — 일본어·한문 문서에는 한글 규칙이 끼지 않는다(한글 글자가 없으므로)
+    if (CJK.test(last) || CJK.test(first) || (WIDE.test(last) && WIDE.test(first))) r = { joined: true, kind: "cjk" };
     else if (!HANGUL.test(last) || !HANGUL.test(first)) r = { joined: false, kind: "other" };
     else r = decide(x.split(/\s+/).pop(), y.split(/\s+/)[0]);
     counts[r.kind]++;
@@ -175,26 +186,88 @@ export function plainOf(md) {
 
 /**
  * 쪽 하나를 판정한다. 입력: { pageNo, imgW, imgH, lines: [{text, bbox}], text: 고친 글 | null }
- * 출력: { mode: "flow" | "keep", reason, rows: [{text, x0,y0,x1,y1,h}] }
+ * 출력: { mode: "flow" | "text" | "keep", reason, rows: [{text, x0,y0,x1,y1,h}], texts }
+ *   flow — 줄 상자로 판정. text — 상자 없이 글만으로 판정(줄 상자 없음·교정으로 줄 수가 바뀜).
+ *   keep — 잇지 않고 줄바꿈을 그대로 둔다(세로쓰기인데 돌리지 못한 쪽 — 상자가 일부만 있는 따위).
  * 고친 글이 있으면 그 글을 쓴다 — 줄 수가 같을 때만 줄 상자와 짝지을 수 있다.
+ * 세로쓰기 쪽은 buildCleanMarkdown이 먼저 좌표를 돌려(rotateVertical) 가로 쪽으로 만들어 넘긴다.
  */
 function classifyPage(page) {
   const lines = page.lines || [];
   const texts = page.text != null ? String(page.text).split("\n") : lines.map((l) => l.text || "");
   if (page.text != null && texts.length !== lines.length) {
-    return { mode: "keep", reason: "교정으로 줄 수가 바뀌어 줄 상자와 짝지을 수 없음", texts };
+    return { mode: "text", reason: "교정으로 줄 수가 바뀌어 줄 상자와 짝지을 수 없음 — 글 길이로 판정", texts };
   }
   if (!lines.length || !lines.every((l) => Array.isArray(l.bbox) && l.bbox.length === 4)) {
-    return { mode: "keep", reason: "줄 상자 없음(LLM 판독)", texts };
+    return { mode: "text", reason: "줄 상자 없음(LLM 판독) — 글 길이로 판정", texts };
   }
   const rows = lines.map((l, i) => {
     const [x0, y0, x1, y1] = l.bbox;
     return { text: texts[i], x0, y0, x1, y1, h: y1 - y0, w: x1 - x0, idx: i };
   });
-  if (median(rows.map((r) => r.h)) > median(rows.map((r) => r.w)) * 1.5) {
-    return { mode: "keep", reason: "세로쓰기 — 열을 잇는 규칙은 아직 없음", texts };
+  if (isVerticalLines(lines)) {
+    return { mode: "keep", reason: "세로쓰기 — 열 좌표를 돌리지 못함", texts };
   }
   return { mode: "flow", rows, texts };
+}
+
+/** 줄 상자 대부분이 세로로 길면(높이 중앙값 > 폭 중앙값 × 1.5) 세로쓰기 쪽이다 */
+function isVerticalLines(lines) {
+  const hs = lines.map((l) => l.bbox[3] - l.bbox[1]);
+  const ws = lines.map((l) => l.bbox[2] - l.bbox[0]);
+  return median(hs) > median(ws) * 1.5;
+}
+
+/**
+ * 세로쓰기 쪽의 좌표를 90° 돌려 가로쓰기 쪽처럼 만든다 — 그러면 가로 규칙(꽉 참·들여쓰기·띠·제목·골)이 그대로 맞는다.
+ * 오른쪽 열이 맨 위 줄이 되고, 열 위 끝이 줄 머리, 열 아래 끝이 줄 끝이 된다:
+ *   열 [x0, y0, x1, y1] → 줄 [y0, W − x1, y1, W − x0]   (W = 그림 폭). 새 그림은 폭 H·높이 W.
+ *   - 「열 위 끝이 본문 열보다 한 글자쯤 아래」 = 줄 머리가 들여 쓰임 → 새 문단(가로 규칙 그대로)
+ *   - 「열이 본문 아래 끝보다 위에서 끝남」 = 짧게 끝난 줄 → 문단 끝
+ *   - 2단 조판(위 단·아래 단)은 돌린 공간에서 왼쪽·오른쪽 단이 되어 가운데 골로 나뉜다(위 단 먼저)
+ * 본문 열 바깥(가장 위 열 머리보다 위, 가장 아래 열 끝보다 아래)에 가로로 누운 상자(머리말·쪽 번호)는 돌리지 않고
+ * 돌린 공간의 맨 위·맨 아래 줄 자리에 둔다 — 머리말·쪽 번호 띠 판정이 같은 원리로 그것을 본다.
+ * 줄은 돌린 공간의 위→아래(같은 높이면 왼쪽→오른쪽)로 다시 늘어놓는다(고친 글도 줄과 함께 옮긴다).
+ * 입력: 줄 상자가 모두 있고 세로쓰기인 쪽. 출력: 돌린 쪽(vertical: true).
+ */
+function rotateVertical(page) {
+  const lines = page.lines;
+  const texts = page.text != null ? String(page.text).split("\n") : null;
+  const W = page.imgW || Math.max(...lines.map((l) => l.bbox[2]));
+  const H = page.imgH || Math.max(...lines.map((l) => l.bbox[3]));
+  const isCross = (l) => l.bbox[2] - l.bbox[0] > 1.5 * (l.bbox[3] - l.bbox[1]);
+  const cols = lines.filter((l) => !isCross(l));
+  const colTop = Math.min(...cols.map((l) => l.bbox[1]));
+  const colBot = Math.max(...cols.map((l) => l.bbox[3]));
+  const rot = cols.map((l) => [l.bbox[1], W - l.bbox[2], l.bbox[3], W - l.bbox[0]]);
+  const yMin = Math.min(...rot.map((b) => b[1]));
+  const yMax = Math.max(...rot.map((b) => b[3]));
+  const items = lines.map((l, i) => {
+    const [x0, y0, x1, y1] = l.bbox;
+    const t = texts ? texts[i] : l.text;
+    if (isCross(l) && (y1 <= colTop || y0 >= colBot)) {
+      const hh = y1 - y0;
+      const top = y1 <= colTop;
+      // 본문 줄과 두 줄 높이만큼 떨어뜨려 둔다(본문 줄과 「같은 줄」로 섞이지 않게). 길이는 원래 가로 길이 그대로
+      const yy = top ? yMin - 3 * hh : yMax + 2 * hh;
+      return { line: { ...l, text: t, bbox: [colTop, yy, colTop + (x1 - x0), yy + hh] }, text: t };
+    }
+    return { line: { ...l, text: t, bbox: [y0, W - x1, y1, W - x0] }, text: t };
+  });
+  const sameRow = (a, b) => {
+    const [, ay0, , ay1] = a.line.bbox;
+    const [, by0, , by1] = b.line.bbox;
+    return Math.min(ay1, by1) - Math.max(ay0, by0) > 0.5 * Math.min(ay1 - ay0, by1 - by0);
+  };
+  items.sort((a, b) => (sameRow(a, b) ? a.line.bbox[0] - b.line.bbox[0] : a.line.bbox[1] - b.line.bbox[1]));
+  return {
+    ...page,
+    lines: items.map((it) => it.line),
+    text: texts ? items.map((it) => it.text).join("\n") : page.text,
+    imgW: H,
+    imgH: W,
+    vertical: true,
+  };
 }
 
 /**
@@ -209,14 +282,16 @@ function classifyPage(page) {
  *   - 골 양쪽에 각각 상자가 3개 이상, 전체의 25% 이상
  *   - 고친 글이 있으면 줄 수가 줄 상자 수와 같다(아니면 줄을 어느 쪽에 줄지 모른다)
  */
-function splitSpread(page) {
+function splitSpread(page, { vertical = false } = {}) {
   const lines = page.lines || [];
   if (lines.length < 6 || !lines.every((l) => Array.isArray(l.bbox) && l.bbox.length === 4)) return [page];
   const texts = page.text != null ? String(page.text).split("\n") : null;
   if (texts && texts.length !== lines.length) return [page];
-  const hs = lines.map((l) => l.bbox[3] - l.bbox[1]);
+  if (isVerticalLines(lines) !== vertical) return [page];
   const ws = lines.map((l) => l.bbox[2] - l.bbox[0]);
-  if (median(hs) > median(ws) * 1.5) return [page];
+  // 세로쓰기는 열 사이 보통 간격도 세로 빈 띠다(中丸貴史 2023: 열 폭 37px·간격 22px = 그림 폭의 1.4%) —
+  // 골은 열 폭의 두 배 이상이어야 한다(펼친 두 쪽 사이는 여백 둘이 맞붙어 훨씬 넓다)
+  const minGap = vertical ? 2 * median(ws) : 0;
   const W = page.imgW || Math.max(...lines.map((l) => l.bbox[2]));
   const BINS = 400;
   const cover = new Array(BINS).fill(0);
@@ -234,7 +309,7 @@ function splitSpread(page) {
       if (!best || run.b - run.a > best.b - best.a) best = { ...run };
     } else run = null;
   }
-  if (!best || (best.b - best.a + 1) / BINS < 0.015) return [page];
+  if (!best || (best.b - best.a + 1) / BINS < 0.015 || ((best.b - best.a + 1) * W) / BINS < minGap) return [page];
   const cut = (((best.a + best.b + 1) / 2) * W) / BINS;
   const side = lines.map((l) => ((l.bbox[0] + l.bbox[2]) / 2 < cut ? "L" : "R"));
   const nL = side.filter((s) => s === "L").length;
@@ -256,7 +331,8 @@ function splitSpread(page) {
       spreadHalf: s,
     };
   };
-  return [half("L"), half("R")];
+  // 세로쓰기 책은 오른쪽 쪽부터 읽는다
+  return vertical ? [half("R"), half("L")] : [half("L"), half("R")];
 }
 
 /**
@@ -267,9 +343,31 @@ function splitSpread(page) {
  */
 export function buildCleanMarkdown(pages, opts = {}) {
   const mode = opts.pageNumbers || "remove";
-  const report = { headers: [], pageNumbers: [], headings: [], paragraphs: 0, keptBreaks: [], spreads: [] };
-  // 두 쪽 펼침은 먼저 쪽 둘로 나눈다 — 아래 판정(띠·쪽 번호·머리말 되풀이·문단)은 모두 쪽 단위다
+  const report = {
+    headers: [], pageNumbers: [], headings: [], paragraphs: 0, keptBreaks: [], spreads: [], vertical: [], tiers: [],
+    textOnly: [],
+  };
+  // 두 쪽 펼침은 먼저 쪽 둘로 나눈다 — 아래 판정(띠·쪽 번호·머리말 되풀이·문단)은 모두 쪽 단위다.
+  // 세로쓰기 쪽은 펼침을 먼저 나누고(오른쪽 쪽부터) 좌표를 돌린 뒤, 돌린 공간에서 단(위 단·아래 단)을 같은 골 규칙으로 나눈다
+  const canRotate = (p) => {
+    const ls = p.lines || [];
+    if (!ls.length || !ls.every((l) => Array.isArray(l.bbox) && l.bbox.length === 4)) return false;
+    if (p.text != null && String(p.text).split("\n").length !== ls.length) return false;
+    return isVerticalLines(ls);
+  };
   const split = pages.flatMap((p) => {
+    if (canRotate(p)) {
+      report.vertical.push(p.pageNo);
+      const halves = splitSpread(p, { vertical: true });
+      if (halves.length > 1) report.spreads.push(p.pageNo);
+      return halves.flatMap((h) => {
+        const tiers = splitSpread(rotateVertical(h));
+        if (tiers.length === 1) return tiers;
+        if (!report.tiers.includes(p.pageNo)) report.tiers.push(p.pageNo);
+        // 아래 단은 같은 쪽의 이어짐이다 — [p.N] 표지를 다시 넣지 않는다
+        return [tiers[0], { ...tiers[1], tierCont: true }];
+      });
+    }
     const parts = splitSpread(p);
     if (parts.length > 1) report.spreads.push(p.pageNo);
     return parts;
@@ -326,6 +424,70 @@ export function buildCleanMarkdown(pages, opts = {}) {
     report.pageNumbers.push({ page: x.page.pageNo, text: x.pnum.row.text, value: x.pnum.value });
     if (mode !== "keep") x.drop.add(x.pnum.row);
   }
+
+  // ── 글만 있는 쪽(줄 상자 없음·교정으로 줄 수가 바뀜): 같은 원리 — 첫 줄·끝 줄이 띠다 ──
+  // 숫자 한 덩어리면 쪽 번호, 여러 쪽에 되풀이되면(숫자를 #로) 머리말·꼬리말. 되풀이 기준은 상자 쪽과 같다.
+  const textPages = info.filter((x) => x.mode === "text");
+  for (const x of textPages) {
+    const idx = x.texts.map((t, i) => (t.trim() ? i : -1)).filter((i) => i >= 0);
+    x.tdrop = new Set();
+    x.pnum = null;
+    x.tTop = idx.length ? idx[0] : -1;
+    x.tBot = idx.length > 1 ? idx[idx.length - 1] : -1;
+    for (const i of [x.tBot, x.tTop]) {
+      if (i < 0 || x.pnum) continue;
+      const v = pageNumberOf(x.texts[i]);
+      if (v) x.pnum = { row: { text: x.texts[i] }, i, value: v };
+    }
+    report.textOnly.push({ page: x.page.pageNo, reason: x.reason });
+  }
+  const needT = (n) => n >= 3 || (n >= 2 && n >= textPages.length / 2);
+  for (const side of ["tTop", "tBot"]) {
+    const cand = (x) => x[side] >= 0 && !(x.pnum && x.pnum.i === x[side]) && /[\p{L}\p{N}]/u.test(x.texts[x[side]]);
+    const count = new Map();
+    for (const x of textPages) {
+      if (cand(x)) count.set(headKey(x.texts[x[side]]), (count.get(headKey(x.texts[x[side]])) || 0) + 1);
+    }
+    for (const x of textPages) {
+      if (!cand(x) || !needT(count.get(headKey(x.texts[x[side]])))) continue;
+      x.tdrop.add(x[side]);
+      report.headers.push({ page: x.page.pageNo, text: x.texts[x[side]] });
+    }
+  }
+  for (const x of textPages) {
+    if (!x.pnum) continue;
+    report.pageNumbers.push({ page: x.page.pageNo, text: x.pnum.row.text, value: x.pnum.value });
+    if (mode !== "keep") x.tdrop.add(x.pnum.i);
+  }
+  // 줄 끝 판정: 짧게 끝난 줄 뒤는 문단 끝. 「짧다」는 이웃 줄(앞뒤 3줄, 쪽을 넘어)의 위쪽 사분위 폭의 85% 미만이다.
+  // 왜 이웃인가: 문서 전체 중앙값을 기준으로 하면 좁게 짠 인용 블록(한문 인용 15~18자 — 본문은 28~30자)의 줄이 모두
+  // 「짧은 줄」이 되어 줄마다 문단이 되었다(사용자 파일 「本邦旧伝注千字文攷」 실측, 2026-12-01). 위쪽 사분위는 이웃에 짧은
+  // 줄이 하나 끼어도 기준이 내려가지 않게 하려는 것이고, 85%는 줄 끝 금칙(「。」「、」를 줄 머리에 두지 않으려 한 자 덜
+  // 채우는 조판)과 반각 문자 섞임으로 꽉 찬 줄도 한두 자 짧아지는 것을 견디는 여유다. 폭은 전각 1·반각 0.5로 잰다.
+  // 다음 줄이 공백·전각 공백으로 시작하면(들여쓰기) 새 문단, 빈 줄도 문단 끝.
+  const tSeq = [];
+  for (const x of textPages) {
+    x.tlines = [];
+    x.texts.forEach((t, i) => {
+      if (x.tdrop.has(i)) return;
+      const item = t.trim()
+        ? { text: t, w: textWidth(t.trim()), indent: /^[ \t　]/.test(t), pnumKept: !!(x.pnum && x.pnum.i === i) }
+        : { blank: true };
+      x.tlines.push(item);
+      tSeq.push(item);
+    });
+  }
+  const tBody = tSeq.filter((r) => !r.blank && !r.pnumKept);
+  tBody.forEach((r, k) => {
+    const win = [];
+    for (let j = Math.max(0, k - 3); j <= Math.min(tBody.length - 1, k + 3); j++) if (j !== k) win.push(tBody[j].w);
+    r.short = win.length > 0 && r.w < 0.85 * quantile(win, 0.75);
+  });
+  tSeq.forEach((r, k) => {
+    if (r.blank) return;
+    const nx = tSeq[k + 1];
+    r.end = !!r.short || !nx || !!nx.blank || !!nx.indent || !!nx.pnumKept || !!r.pnumKept;
+  });
 
   // ── 본문 단의 폭: 줄이 넉넉한 쪽들에서 잰다(줄이 몇 개뿐인 쪽은 단 오른쪽 끝을 알 수 없다) ──
   const widths = [];
@@ -445,6 +607,7 @@ export function buildCleanMarkdown(pages, opts = {}) {
   const joiner = makeJoiner([
     ...flow.flatMap((x) => x.body.map((r) => r.text)),
     ...info.filter((x) => x.mode === "keep").flatMap((x) => x.texts),
+    ...tBody.map((r) => r.text),
   ], { defaultJoin: opts.joinDefault === "join" });
   report.joinSites = [];
 
@@ -452,14 +615,29 @@ export function buildCleanMarkdown(pages, opts = {}) {
   const blocks = []; // { kind: "p" | "h" | "keep" | "mark", text, ... }
   let cur = null; // 이어 붙는 중인 문단
   let prev = null; // 그 문단의 마지막 줄
+  let prevT = null; // 글만 있는 쪽에서 그 문단의 마지막 줄
   const close = () => {
     if (cur) blocks.push(cur);
     cur = null;
     prev = null;
+    prevT = null;
+  };
+  // 이어 붙일 때의 글. [p.N] 표지는 쪽이 바뀐 자리에, 이어지는 문단 글 사이에 넣는다. 낱말을 붙인 자리면 낱말 가운데에
+  // 끼우지 않고 그 낱말 뒤에 둔다 — 「본다[p.94]면」이면 「본다면」으로 찾을 수 없다
+  const glued = (j, next, markPending) => {
+    if (markPending && j.joined) {
+      const rest = next.trim();
+      const sp = rest.search(/\s/);
+      const head = sp < 0 ? rest : rest.slice(0, sp);
+      const tail = sp < 0 ? "" : rest.slice(sp).trim();
+      return `${cur.text.replace(/\s+$/, "")}${head} ${markPending}${tail ? ` ${tail}` : ""}`;
+    }
+    if (markPending) return `${cur.text.replace(/\s+$/, "")} ${markPending} ${next.trim()}`;
+    return j.text;
   };
   const markOf = (x) => (x.pnum ? x.pnum.value : String(x.page.pageNo));
   for (const x of info) {
-    const marker = mode === "mark" ? `[p.${markOf(x)}]` : null;
+    const marker = mode === "mark" && !x.page.tierCont ? `[p.${markOf(x)}]` : null;
     if (x.mode === "keep") {
       close();
       report.keptBreaks.push({ page: x.page.pageNo, reason: x.reason });
@@ -472,6 +650,40 @@ export function buildCleanMarkdown(pages, opts = {}) {
       };
       for (const t of rows) (t.trim() ? chunk.push(t) : flush());
       flush();
+      continue;
+    }
+    if (x.mode === "text") {
+      let markPending = marker;
+      for (const r of x.tlines) {
+        if (r.blank) {
+          close();
+          continue;
+        }
+        // 들여쓰기 전각 공백은 일본어·한문 조판의 문단 머리라 남긴다(반각 공백만 걷는다)
+        const t = r.text.replace(/^[ \t]+|\s+$/g, "");
+        if (cur && cur.kind === "p" && prevT && !prevT.end && !r.indent && !r.pnumKept) {
+          const j = joiner.join(cur.text, t);
+          report.joinSites.push({
+            page: x.page.pageNo, a: cur.text.replace(/\s+$/, "").split(/\s+/).pop(), b: t.trim().split(/\s+/)[0],
+            joined: j.joined, kind: j.kind, sameRow: false,
+          });
+          cur.text = glued(j, t, markPending);
+          markPending = null;
+          prevT = r;
+          continue;
+        }
+        close();
+        if (markPending) {
+          blocks.push({ kind: "mark", text: markPending });
+          markPending = null;
+        }
+        cur = { kind: "p", text: t };
+        prevT = r;
+      }
+      if (markPending) {
+        close();
+        blocks.push({ kind: "mark", text: markPending });
+      }
       continue;
     }
     const b = x.body;
@@ -505,17 +717,7 @@ export function buildCleanMarkdown(pages, opts = {}) {
             sameRow, // 같은 줄의 다른 상자(줄 바꿈 자리가 아니다)
           });
         }
-        // [p.N] 표지는 쪽이 바뀐 자리에, 이어지는 문단 글 사이에 넣는다. 낱말을 붙인 자리면 낱말 가운데에 끼우지 않고
-        // 그 낱말 뒤에 둔다 — 「본다[p.94]면」이면 「본다면」으로 찾을 수 없다
-        if (markPending && j.joined) {
-          const rest = r.text.trim();
-          const sp = rest.search(/\s/);
-          const head = sp < 0 ? rest : rest.slice(0, sp);
-          const tail = sp < 0 ? "" : rest.slice(sp).trim();
-          cur.text = `${cur.text.replace(/\s+$/, "")}${head} ${markPending}${tail ? ` ${tail}` : ""}`;
-        } else if (markPending) {
-          cur.text = `${cur.text.replace(/\s+$/, "")} ${markPending} ${r.text.trim()}`;
-        } else cur.text = j.text;
+        cur.text = glued(j, r.text, markPending);
         markPending = null;
         prev = r;
         continue;
@@ -565,6 +767,33 @@ export function buildCleanMarkdown(pages, opts = {}) {
   }
   report.joins = { ...joiner.counts };
   return { markdown: `${out.join("\n\n")}\n`, report };
+}
+
+/**
+ * 규칙 결과 보고를 화면 알림 한두 줄로. 입력: report, 쪽 번호 처리 mode.
+ * 출력: { head(먼저 보일 알림 — 없으면 ""), body(머리말·쪽 번호·제목·문단 수), text(head + body), warn }
+ * 잇지 못한 쪽·글 길이로 판정한 쪽 알림을 **맨 앞**에 둔다 — 알림 칸은 두 줄까지만 보여(.run-status line-clamp)
+ * 문장 끝에 붙이면 잘려 보이지 않았다(2026-12-01 사용자 보고). 잇지 못한 쪽이 있으면 경고 꼴(warn).
+ */
+export function summarizeReport(rep, mode) {
+  const pn = { remove: "지웠습니다", mark: "[p.N] 표지로 바꿨습니다", keep: "그대로 두었습니다" }[mode];
+  const head = [];
+  if (rep.keptBreaks && rep.keptBreaks.length) {
+    head.push(`줄을 잇지 못하고 줄바꿈을 그대로 둔 쪽: ${rep.keptBreaks.map((k) => `p.${k.page}(${k.reason})`).join(", ")}.`);
+  }
+  if (rep.textOnly && rep.textOnly.length) {
+    head.push(`줄 상자 없이 글 길이로 문단을 나눈 쪽: ${rep.textOnly.map((k) => `p.${k.page}`).join(", ")} — 문단 경계를 확인해 주세요.`);
+  }
+  const body = [
+    `머리말·꼬리말 ${rep.headers.length}줄을 지웠고 쪽 번호 ${rep.pageNumbers.length}개를 ${pn}.`,
+    `제목 ${rep.headings.length}개, 문단 ${rep.paragraphs}개.`,
+  ];
+  return {
+    head: head.join(" "),
+    body: body.join(" "),
+    text: [...head, ...body].join(" "),
+    warn: !!(rep.keptBreaks && rep.keptBreaks.length),
+  };
 }
 
 // ── 「AI로 다듬기」에 쓰는 순수 도우미 ──

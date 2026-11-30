@@ -51,7 +51,7 @@ import {
 import { clearAll, loadAll, removePages, saveAll, savePage } from "./results-store.js";
 import { browserApplied, jpegOrientation, orientMatrix, orientedSize } from "./exif.js";
 import { buildExport, withHashes } from "./local-export.js";
-import { buildCleanMarkdown, compareMarkdown, splitForPolish } from "./mdclean.js";
+import { buildCleanMarkdown, compareMarkdown, splitForPolish, summarizeReport } from "./mdclean.js";
 import { imagePageSize, jpegInfo, makeSearchablePdf, pageTextLines } from "./pdf-writer.js";
 import { cropSize, editedCount, isVerticalPage, nextToProof, proofKey, proofRows, segments, setRow } from "./proof.js";
 
@@ -2102,19 +2102,6 @@ function mdPages(items) {
     }));
 }
 
-/** 규칙 결과 보고를 한두 줄로. */
-function mdSummary(rep, mode) {
-  const pn = { remove: "지웠습니다", mark: "[p.N] 표지로 바꿨습니다", keep: "그대로 두었습니다" }[mode];
-  const parts = [
-    `머리말·꼬리말 ${rep.headers.length}줄을 지웠고 쪽 번호 ${rep.pageNumbers.length}개를 ${pn}.`,
-    `제목 ${rep.headings.length}개, 문단 ${rep.paragraphs}개.`,
-  ];
-  if (rep.keptBreaks.length) {
-    const list = rep.keptBreaks.map((k) => `p.${k.page}(${k.reason})`).join(", ");
-    parts.push(`줄을 잇지 못하고 줄바꿈을 그대로 둔 쪽: ${list}.`);
-  }
-  return parts.join(" ");
-}
 
 /** AI 결과가 글자를 바꿨을 때 어느 쪽을 저장할지 묻는다. 출력: "rule" | "ai" */
 function chooseMdVersion(diff) {
@@ -2159,10 +2146,13 @@ async function saveCleanMd() {
   const { markdown, report } = buildCleanMarkdown(pages, { pageNumbers: mode });
   const name = `${bundleBase(items)}.md`;
   const save = (md) => download(name, new Blob([md], { type: "text/markdown;charset=utf-8" }));
-  const summary = mdSummary(report, mode);
+  // 잇지 못한 쪽·글 길이로 판정한 쪽 알림은 문장 맨 앞에 둔다 — 알림 칸은 두 줄까지만 보여 끝에 붙이면 잘린다
+  const sum = summarizeReport(report, mode);
+  const say = (lead, isError = false) =>
+    setRunStatus(`${sum.head ? `${sum.head} ` : ""}${lead} ${sum.body}`, isError || sum.warn);
   if (!$("ex-md-ai").checked) {
     save(markdown);
-    setRunStatus(`정리본(.md)을 저장했습니다. ${summary}`);
+    say("정리본(.md)을 저장했습니다.");
     return;
   }
   try {
@@ -2173,7 +2163,7 @@ async function saveCleanMd() {
   }
   if (!llmReady()) {
     save(markdown);
-    setRunStatus(`AI로 다듬으려면 ⚙ 설정에서 내 키 연결을 먼저 해 주세요. 규칙 결과만 저장했습니다. ${summary}`, true);
+    say("AI로 다듬으려면 ⚙ 설정에서 내 키 연결을 먼저 해 주세요. 규칙 결과만 저장했습니다.", true);
     return;
   }
   const p = currentProvider();
@@ -2193,21 +2183,19 @@ async function saveCleanMd() {
     }
   } catch (e) {
     save(markdown);
-    setRunStatus(`AI로 다듬지 못해 규칙 결과를 저장했습니다(${e && e.message ? e.message : e}). ${summary}`, true);
+    say(`AI로 다듬지 못해 규칙 결과를 저장했습니다(${e && e.message ? e.message : e}).`, true);
     return;
   }
   const ai = `${out.join("\n\n")}\n`;
   const cmp = compareMarkdown(markdown, ai);
   if (cmp.same) {
     save(ai);
-    setRunStatus(`AI로 다듬은 정리본을 저장했습니다 — 글자는 규칙 결과와 같습니다. ${summary}`);
+    say("AI로 다듬은 정리본을 저장했습니다 — 글자는 규칙 결과와 같습니다.");
     return;
   }
   const which = await chooseMdVersion(cmp.diff);
   save(which === "ai" ? ai : markdown);
-  setRunStatus(
-    `${which === "ai" ? "AI 결과" : "규칙 결과"}를 저장했습니다(AI 결과는 글자가 ${cmp.diff}자 달랐습니다). ${summary}`,
-  );
+  say(`${which === "ai" ? "AI 결과" : "규칙 결과"}를 저장했습니다(AI 결과는 글자가 ${cmp.diff}자 달랐습니다).`);
 }
 
 /** 바이트의 sha256(16진 소문자) */

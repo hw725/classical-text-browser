@@ -1911,9 +1911,11 @@ def test_mdclean_headings_by_position_and_numbering(tmp_path):
     assert out["report"]["paragraphs"] == 7
 
 
-def test_mdclean_keeps_breaks_when_it_cannot_judge(tmp_path):
-    """세로쓰기·줄 상자 없음(LLM 판독)·교정으로 줄 수가 바뀐 쪽은
-    잇지 않고 줄바꿈을 그대로 두고 알린다."""
+def test_mdclean_vertical_and_text_only_pages_are_judged_not_kept(tmp_path):
+    """세로쓰기·줄 상자 없음(LLM 판독)·교정으로 줄 수가 바뀐 쪽도 잇는다(2026-12-01 바꿈 — 전에는
+    줄바꿈을 그대로 두고 알리기만 했고, 사용자가 일본어 논문 12쪽을 「  」투성이로 받았다).
+    세로쓰기는 열 좌표를 돌려 상자로, 나머지 둘은 글 길이로 판정하고
+    그 쪽을 보고(textOnly)에 적는다."""
     vert = {"pageNo": 1, "imgW": 1000, "imgH": 1400, "text": None, "lines": [
         {"text": "天地玄黃", "bbox": [800, 100, 840, 600]},
         {"text": "宇宙洪荒", "bbox": [740, 100, 780, 600]},
@@ -1926,12 +1928,16 @@ def test_mdclean_keeps_breaks_when_it_cannot_judge(tmp_path):
     proofed["text"] = "오타 고친 줄\n끝."  # 줄 수가 같으면 고친 글로 잇는다
     out = _mdclean(tmp_path, [vert, llm, edited, proofed])
     md = out["markdown"]
-    assert "天地玄黃  \n宇宙洪荒" in md and "가나  \n다라" in md
-    assert "첫 줄  \n끼운 줄  \n둘째 줄" in md
+    assert "  \n" not in md
+    assert "天地玄黃宇宙洪荒" in md  # 꽉 찬 두 열(오른쪽 열부터)
     assert "오타 고친 줄 끝." in md
-    kept = {k["page"]: k["reason"] for k in out["report"]["keptBreaks"]}
-    assert set(kept) == {1, 2, 3}
-    assert "세로" in kept[1] and "줄 상자" in kept[2] and "줄 수" in kept[3]
+    assert out["report"]["keptBreaks"] == []
+    assert out["report"]["vertical"] == [1]
+    text_only = {k["page"]: k["reason"] for k in out["report"]["textOnly"]}
+    assert set(text_only) == {2, 3}
+    assert "줄 상자" in text_only[2] and "줄 수" in text_only[3]
+    want = "天地玄黃宇宙洪荒가나다라첫줄끼운줄둘째줄오타고친줄끝."
+    assert out["plain"] == want
 
 
 def test_mdclean_plain_text_is_unchanged(tmp_path):
@@ -2352,3 +2358,168 @@ def test_mdclean_full_width_big_lines_are_not_a_title_block_and_never_lost(tmp_p
     for k in "갑을병정":
         assert f"큰상자{k}째줄이" in out["plain"], k
     assert out["report"]["headings"] == []
+
+
+def test_mdclean_join_rule_by_script_cjk_latin_hangul(tmp_path):
+    """줄 이음 문자 규칙: 앞뒤가 모두 CJK(한자·가나·전각 문장부호)면 붙이고, 라틴끼리는 띄우고,
+    한글이 끼면 지금 규칙(증거·조사). 전각 「。」「」」은 Common 문자라 전에는 CJK로 안 보아
+    「である。 「千字文」」처럼 띄웠다(일본어 논문, 2026-12-01 사용자 보고)."""
+    pairs = [["である。", "「千字文」とある"], ["見え", "る。"], ["」と", "見える"],
+             ["Leang.", "La preface"], ["(St-", "ein5471)"], ["漢文", "日記"],
+             ["学문의", "연구"], ["연구", "에서"]]
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const J = M.makeJoiner([]);
+const pairs = {json.dumps(pairs, ensure_ascii=False)};
+console.log(JSON.stringify(pairs.map(([a, b]) => J.join(a, b).text)));
+""",
+    )
+    assert out == ["である。「千字文」とある", "見える。", "」と見える", "Leang. La preface",
+                   "(St- ein5471)", "漢文日記", "学문의 연구", "연구에서"]
+
+
+def _md_text_page(no, lines):
+    """줄 상자 없는 쪽(LLM 판독) — 글만 있다."""
+    return {"pageNo": no, "imgW": 1000, "imgH": 1400, "text": "\n".join(lines), "lines": []}
+
+
+def test_mdclean_text_only_pages_flow_by_line_length(tmp_path):
+    """줄 상자 없는 쪽도 잇는다: 이웃 줄보다 짧게(85% 미만) 끝난 줄 뒤가 문단 끝, 전각 공백·공백으로
+    시작하는 줄은 새 문단. 쪽 첫·끝 줄이 되풀이되면 머리말, 숫자 한 덩어리면 쪽 번호.
+    전에는 모든 줄에 「  」(강제 줄바꿈)를 남겼다(일본어 논문 12쪽, 2026-12-01 사용자 보고)."""
+    a = "あいうえおかきくけこさしすせそたちつてと"  # 20자
+    p1 = ["日記研究の方法", a, a, "なにぬね。", "　" + a[:19], a, a, "12"]
+    p2 = ["日記研究の方法", a, a, "はひふへほ。", a, a, "まみ。", "13"]
+    p3 = ["日記研究の方法", a, a, a, "やゆよ。", "14"]
+    out = _mdclean(tmp_path, [_md_text_page(1, p1), _md_text_page(2, p2), _md_text_page(3, p3)])
+    md = out["markdown"]
+    rep = out["report"]
+    assert "  \n" not in md
+    assert rep["keptBreaks"] == []
+    assert [p["value"] for p in rep["pageNumbers"]] == ["12", "13", "14"]
+    assert [h["text"] for h in rep["headers"]] == ["日記研究の方法"] * 3
+    paras = [p for p in md.strip().split("\n\n")]
+    assert len(paras) == 4, paras
+    # 문단 2는 1쪽 끝에서 2쪽으로 이어진다(쪽 끝 줄이 꽉 찼으므로)
+    assert paras[1] == "　" + a[:19] + a + a + a + a + "はひふへほ。"
+    assert paras[0] == a + a + "なにぬね。"
+    body = [ln for p in (p1, p2, p3) for ln in p[1:-1]]
+    assert out["plain"] == "".join(body).replace("　", "")
+
+
+def test_mdclean_text_only_when_correction_changed_line_count(tmp_path):
+    """교정으로 줄 수가 바뀐 쪽(줄 상자는 있지만 짝지을 수 없음)도 글만으로 잇는다."""
+    a = "あいうえおかきくけこさしすせそたちつてと"
+    text = "\n".join([a, a, "なに。", a, "ぬね。"])
+    page = {"pageNo": 1, "imgW": 1000, "imgH": 1400, "text": text,
+            "lines": [_md_line("x", 100, 200, 900), _md_line("y", 100, 240, 900)]}
+    out = _mdclean(tmp_path, [page])
+    assert out["markdown"].strip().split("\n\n") == [a + a + "なに。", a + "ぬね。"]
+    assert out["report"]["keptBreaks"] == []
+
+
+def _vcol(text, x0, y0, y1, w=30):
+    """세로 열 하나(위→아래)."""
+    return {"text": text, "bbox": [x0, y0, x0 + w, y1]}
+
+
+def _vpage(no, cols, w=1000, h=1400, foot=None, head="日記研究"):
+    """세로쓰기 쪽: cols = [(글, 위 y, 아래 y)] 오른쪽 열부터.
+    머리말은 위 가로줄, 쪽 번호는 아래 가로줄."""
+    lines = []
+    if head:
+        lines.append({"text": head, "bbox": [400, 100, 600, 125]})
+    for i, (t, y0, y1) in enumerate(cols):
+        lines.append(_vcol(t, 850 - i * 40, y0, y1))
+    if foot:
+        lines.append({"text": foot, "bbox": [470, 1300, 530, 1325]})
+    return {"pageNo": no, "imgW": w, "imgH": h, "text": None, "lines": lines}
+
+
+def test_mdclean_vertical_columns_flow_right_to_left(tmp_path):
+    """세로쓰기: 열을 오른쪽→왼쪽으로 읽고, 열 위 끝이 본문 열 위 끝보다
+    내려가 있으면(들여쓰기) 새 문단,
+    아래 끝이 본문 아래 끝보다 위에서 끝난 열 뒤는 문단 끝. 위·아래 가로줄은 머리말·쪽 번호 띠다.
+    전에는 세로쓰기 쪽을 모두 그대로 두었다(줄마다 「  」)."""
+    k = "日記文学研究史料"
+    def cols(n):
+        return [(f"{k}{n}一", 200, 1200), (f"{k}{n}二", 200, 1200), (f"{k}{n}三", 200, 700),
+                (f"{k}{n}四", 240, 1200), (f"{k}{n}五", 200, 1200), (f"{k}{n}六", 200, 1200)]
+    pages = [_vpage(i + 1, cols("甲乙丙"[i]), foot=str(21 + i)) for i in range(3)]
+    out = _mdclean(tmp_path, pages)
+    md = out["markdown"]
+    rep = out["report"]
+    assert "  \n" not in md and rep["keptBreaks"] == []
+    assert [p["value"] for p in rep["pageNumbers"]] == ["21", "22", "23"]
+    assert len(rep["headers"]) == 3
+    paras = md.strip().split("\n\n")
+    assert paras[0] == f"{k}甲一{k}甲二{k}甲三"
+    assert paras[1] == f"{k}甲四{k}甲五{k}甲六{k}乙一{k}乙二{k}乙三"
+    assert len(paras) == 4, paras
+
+
+def test_mdclean_vertical_two_tiers_read_upper_then_lower(tmp_path):
+    """세로쓰기 2단 조판(위 단·아래 단): 위 단 열을 오른쪽→왼쪽으로 다 읽고 아래 단으로 간다
+    (中丸貴史 2023 판면 실측: 위 단 y 205~1205, 아래 단 1321~2323)."""
+    lines = []
+    for i in range(8):
+        lines.append(_vcol(f"上段{'一二三四五六七八'[i]}の列が下まで続く", 850 - i * 40, 150, 650))
+        lines.append(_vcol(f"下段{'一二三四五六七八'[i]}の列が下まで続く", 850 - i * 40, 760, 1260))
+    page = {"pageNo": 1, "imgW": 1000, "imgH": 1400, "text": None, "lines": lines}
+    out = _mdclean(tmp_path, [page])
+    md = out["markdown"]
+    assert md.index("上段八") < md.index("下段一")
+    assert md.index("上段一") < md.index("上段二")
+    # 한 쪽의 두 단이다 — [p.N] 표지는 한 번만(아래 단에서 다시 넣지 않는다)
+    page = {"pageNo": 1, "imgW": 1000, "imgH": 1400, "text": None, "lines": lines}
+    marked = _mdclean(tmp_path, [page], {"pageNumbers": "mark"})["markdown"]
+    assert marked.count("[p.1]") == 1, marked
+
+
+def test_mdclean_vertical_spread_reads_right_page_first(tmp_path):
+    """세로쓰기 두 쪽 펼침은 가운데 골에서 나누고 오른쪽 쪽부터 읽는다.
+    단 사이의 보통 열 간격은 골이 아니다
+    (골은 열 폭의 두 배 이상이어야 한다)."""
+    lines = []
+    for i in range(6):
+        n = "一二三四五六"[i]
+        lines.append(_vcol(f"右頁{n}の列が下まで続く", 1850 - i * 60, 200, 1200, w=40))
+        lines.append(_vcol(f"左頁{n}の列が下まで続く", 850 - i * 60, 200, 1200, w=40))
+    sheet = {"pageNo": 1, "imgW": 2000, "imgH": 1400, "text": None, "lines": lines}
+    out = _mdclean(tmp_path, [sheet])
+    md = out["markdown"]
+    assert md.index("右頁六") < md.index("左頁一")
+    assert out["report"]["spreads"] == [1]
+    # 한 쪽짜리 세로 판면(열 간격 20, 열 폭 40)은 나누지 않는다
+    one = [_vcol(f"列{i}の文字が下まで続く", 1850 - i * 60, 200, 1200, w=40) for i in range(30)]
+    single = {"pageNo": 2, "imgW": 2000, "imgH": 1400, "text": None, "lines": one}
+    out2 = _mdclean(tmp_path, [single])
+    assert out2["report"]["spreads"] == []
+
+
+def test_mdclean_summary_puts_unjudged_pages_first_and_warns(tmp_path):
+    """정리본 저장 알림은 두 줄까지만 보인다(.run-status line-clamp 2).
+    잇지 못한 쪽 알림이 문장 끝에 붙어 잘려 보이지 않았다(2026-12-01 사용자 보고).
+    그 알림을 맨 앞에 두고 경고 꼴로, 글 길이로 판정한 쪽도 앞에 알린다."""
+    base = {"headers": [], "pageNumbers": [], "headings": [], "paragraphs": 3,
+            "keptBreaks": [], "textOnly": []}
+    kept = dict(base, keptBreaks=[{"page": 4, "reason": "세로쓰기 — 열 좌표를 돌리지 못함"}])
+    text = dict(base, textOnly=[{"page": 1, "reason": "줄 상자 없음(LLM 판독) — 글 길이로 판정"},
+                                {"page": 2, "reason": "줄 상자 없음(LLM 판독) — 글 길이로 판정"}])
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const reps = {json.dumps([base, kept, text], ensure_ascii=False)};
+console.log(JSON.stringify(reps.map((r) => M.summarizeReport(r, "remove"))));
+""",
+    )
+    plain, k, t = out
+    assert plain["warn"] is False and plain["text"].startswith("머리말")
+    assert k["warn"] is True and k["text"].startswith("줄을 잇지 못하고 줄바꿈을 그대로 둔 쪽: p.4")
+    assert t["warn"] is False
+    assert t["text"].startswith("줄 상자 없이 글 길이로 문단을 나눈 쪽: p.1, p.2")
+    app = (WEB / "js" / "app.js").read_text(encoding="utf-8")
+    assert "summarizeReport(" in app and "function mdSummary" not in app
