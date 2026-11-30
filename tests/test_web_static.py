@@ -1,0 +1,1793 @@
+"""웹 판(`web/`) 정적 검사·배포 전 점검 — 서버 없이, 바깥 네트워크 없이 돈다.
+
+무엇을 지키는가:
+  1. 웹 판의 HTML·JS가 바깥 스크립트·CDN을 부르지 않는다(모든 import·script는 같은 사이트 경로).
+  2. 화면에 글을 넣을 때 innerHTML 계열을 쓰지 않는다(파일명·OCR 결과가 HTML로 해석되지 않게).
+  3. 응답 머리의 정본은 루트 `netlify.toml` 하나다(`web/_headers`는 없다).
+     CSP·COOP·COEP·nosniff·Referrer·Permissions가 있고, CSP가 인라인 스크립트·eval을 열지 않는다.
+     캐시는 판 번호 경로만 길게.
+  4. 배포 전 점검: publish 폴더가 있고, HTML·JS가 가리키는 같은 사이트 파일이 모두
+     `web/` 안에 있으며(깨진 링크 0), JS가 품은 바깥 주소는 CSP `connect-src`에 적힌 것
+     (또는 사람이 누르는 링크)뿐이다.
+  5. 웹 판 모델 표(`web/js/models.js`)의 해시·크기가 로컬 앱 표(`src/ocr/ndlocr/__init__.py`,
+     `src/ocr/ndlkotenocr/__init__.py`)와 같다. 한쪽만 고치면 웹 판이 다른 판의 모델을 받는다.
+  6. 글자표 JSON(`web/data/charset-*.json`)이 로컬 앱의 NDLmoji.yaml과 같다.
+  7. `web/data/llm-providers.json`이 정본(`src/llm/providers.json`)과 같다 — 다른 작업이 만드는
+     `scripts/sync_web_shared.py --check`로 본다(D-157).
+  8. (node가 있으면) 전처리 — 이미지 → 텐서 모양·정규화 값,
+     PIL bicubic 축소가 Pillow와 바이트까지 같은가.
+
+모델 표는 import하지 않고 ast로 읽는다 — 빠른 계층(CI)에는 onnxruntime이 없을 수 있다.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import tomllib
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+NETLIFY = ROOT / "netlify.toml"
+OWN_JS = sorted(p for p in (WEB / "js").rglob("*.js"))
+OWN_HTML = sorted(WEB.glob("*.html"))
+
+
+def _strip_js_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"(^|[^:\"'])//[^\n]*", r"\1", src)
+
+
+def _netlify() -> dict:
+    return tomllib.loads(NETLIFY.read_text(encoding="utf-8"))
+
+
+def _rules() -> list[tuple[str, dict[str, str]]]:
+    return [(r["for"], r.get("values", {})) for r in _netlify().get("headers", [])]
+
+
+def _all_headers() -> dict[str, str]:
+    return {k.lower(): v for pat, vals in _rules() if pat == "/*" for k, v in vals.items()}
+
+
+def _csp() -> dict[str, list[str]]:
+    csp = _all_headers().get("content-security-policy", "")
+    return {d.split()[0]: d.split()[1:] for d in (x.strip() for x in csp.split(";")) if d}
+
+
+def _connect_hosts() -> set[str]:
+    return {re.sub(r"^https?://", "", s).split("/")[0] for s in _csp().get("connect-src", [])[1:]}
+
+
+def test_web_files_exist():
+    assert (WEB / "index.html").is_file()
+    assert OWN_JS, "web/js 아래 JS가 없다"
+
+
+def test_netlify_publish_and_single_header_source():
+    cfg = _netlify()
+    assert cfg["build"]["publish"] == "web"
+    assert (ROOT / cfg["build"]["publish"]).is_dir()
+    assert not cfg["build"].get("command"), "빌드 명령이 없어야 한다(정적 파일 그대로)"
+    # 머리를 두 곳에 두면 어느 쪽이 이기는지 Netlify 규칙에 기대게 된다 — 한 곳만 쓴다
+    assert not (WEB / "_headers").exists(), "머리 정본은 netlify.toml — web/_headers를 두지 않는다"
+
+
+def test_publish_folder_has_no_dev_files():
+    """web/ 전체가 올라간다(빼는 규칙이 없다) — 개발용 파일은 web-dev/에 둔다."""
+    dev = [
+        p.relative_to(WEB).as_posix()
+        for p in WEB.rglob("*")
+        if p.is_file() and p.suffix in (".py", ".toml", ".bat", ".ps1", ".sh")
+    ]
+    assert not dev, f"배포 폴더에 개발용 파일: {dev}"
+    assert not (WEB / "README.md").exists(), "설계 메모는 web-dev/README.md"
+    # 남는 .md는 출처·라이선스 안내와 로컬 앱 묶음 형식 설명뿐이다(배포되어도 되는 것 —
+    # 형식 설명은 들이는 쪽이 읽는 공개 문서)
+    mds = sorted(p.relative_to(WEB).as_posix() for p in WEB.rglob("*.md"))
+    assert mds == ["data/export-format.md", "fonts/README.md", "vendor/README.md"], mds
+
+
+def test_fonts_full_glyph_woff2_with_licenses():
+    """글꼴은 fonts/에서만, woff2로, 각 판 폴더에 라이선스 원문과 함께. CSS가 swap으로 부른다."""
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
+    assert len(faces) == 3
+    seen = set()
+    for face in faces:
+        assert "font-display: swap" in face
+        url = re.search(r'url\("\.\./(fonts/[^"]+\.woff2)"\)', face).group(1)
+        path = WEB / url
+        assert path.is_file(), url
+        assert path.read_bytes()[:4] == b"wOF2", url
+        assert path.stat().st_size < 20 * 1024 * 1024, f"{url}: 20MB를 넘는다"
+        lic = path.parent / "LICENSE.txt"
+        assert "SIL OPEN FONT LICENSE" in lic.read_text(encoding="utf-8").upper(), lic
+        seen.add(re.search(r'font-family:\s*"([^"]+)"', face).group(1))
+    assert seen == {"Pretendard GOV Variable", "Sarasa Fixed K", "Spoqa Han Sans Neo"}
+    assert "fonts.googleapis" not in css and "fonts.gstatic" not in css
+    assert _csp().get("font-src") == ["'self'"]
+    # 결과 글은 여러 문자가 섞이므로 Spoqa부터
+    assert re.search(r'--multi:\s*"Spoqa Han Sans Neo"', css)
+    # 인식 글·번역 칸(원문·번역)은 다국어 글꼴 — 셋을 한 규칙으로 묶어 둔다
+    assert re.search(r"#result-text[^{]*\{[^}]*font-family:\s*var\(--multi\)", css)
+
+
+def test_no_external_scripts_or_cdn():
+    bad: list[str] = []
+    for f in OWN_HTML:
+        html = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"<(script|link)\b[^>]*\b(src|href)=\"([^\"]+)\"", html):
+            tag, _, url = m.groups()
+            if re.match(r"^(https?:)?//", url):
+                bad.append(f"{f.name}: <{tag}> {url}")
+        assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), (
+            f"{f.name}: 인라인 스크립트가 있다(CSP가 막는다)"
+        )
+        assert not re.search(r"\son[a-z]+=\"", html), (
+            f"{f.name}: 인라인 이벤트 속성(onclick= 등)이 있다"
+        )
+        assert 'style="' not in html, f"{f.name}: 인라인 style 속성(CSP style-src 'self'가 막는다)"
+    for f in OWN_JS:
+        src = _strip_js_comments(f.read_text(encoding="utf-8"))
+        rel = f.relative_to(WEB)
+        for m in re.finditer(r"\b(?:import|from)\s*\(?\s*[\"']([^\"']+)[\"']", src):
+            if not m.group(1).startswith((".", "/")):
+                bad.append(f"{rel}: import {m.group(1)}")
+        for cdn in ("cdn.", "unpkg", "jsdelivr", "googleapis", "cdnjs"):
+            if cdn in src:
+                bad.append(f"{rel}: CDN 흔적 {cdn}")
+    assert not bad, "바깥 스크립트·CDN:\n" + "\n".join(bad)
+
+
+def test_external_addresses_only_in_connect_src():
+    """JS가 품은 바깥 주소는 CSP connect-src의 호스트뿐이다. 예외는 사람이 누르는 링크(href)."""
+    hosts = _connect_hosts()
+    # 모델: NDL(GitHub raw)·PaddleOCR 한국어(Hugging Face — resolve가 *.hf.co로 넘긴다)
+    assert hosts == {"raw.githubusercontent.com", "huggingface.co", "*.hf.co"} | _llm_hosts()
+    pending = _pending_hosts()
+    # 받기 승인 전인 엔진(PENDING_ENGINES)의 호스트는 아직 CSP에 넣지 않는다
+    # — 넣으면 승인 없이 열린다
+    assert not (pending & hosts), f"승인 전 엔진의 호스트가 connect-src에 있다: {pending & hosts}"
+    bad = []
+    for f in OWN_JS:
+        for line in _strip_js_comments(f.read_text(encoding="utf-8")).splitlines():
+            for m in re.finditer(r"https?://([A-Za-z0-9.-]+)", line):
+                host = m.group(1)
+                if host in hosts or "href" in line:
+                    continue
+                if f.name == "models.js" and host in pending:
+                    continue
+                bad.append(f"{f.relative_to(WEB)}: {m.group(0)}")
+    assert not bad, "connect-src 밖의 바깥 주소:\n" + "\n".join(bad)
+
+
+def _llm_hosts() -> set[str]:
+    """공유 정의에서 웹 판이 쓰는(web: true) 연결의 API 호스트."""
+    doc = json.loads((WEB / "data" / "llm-providers.json").read_text(encoding="utf-8"))
+    return {
+        re.sub(r"^https?://", "", p["api_base"]).split("/")[0]
+        for p in doc["providers"]
+        if p.get("web") is True and p.get("api_base")
+    }
+
+
+def _pending_hosts() -> set[str]:
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    block = src[src.index("export const PENDING_ENGINES") :]
+    return set(re.findall(r"https://([A-Za-z0-9.-]+)/", block))
+
+
+def test_llm_hosts_are_the_four_api_vendors():
+    """웹 판 LLM 연결은 키 방식 넷뿐이다 — 로컬 데몬·프록시(ollama·oauth·CLI)는 web: false."""
+    assert _llm_hosts() == {
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "api.openai.com",
+        "openrouter.ai",
+    }
+    for h in _llm_hosts():
+        assert not h.startswith(("127.", "localhost")), h
+
+
+def test_no_html_injection_sinks():
+    """innerHTML·outerHTML·insertAdjacentHTML·document.write를 아예 쓰지 않는다(변수든 상수든)."""
+    bad = []
+    for f in OWN_JS:
+        src = _strip_js_comments(f.read_text(encoding="utf-8"))
+        for sink in (
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+        ):
+            if sink in src:
+                bad.append(f"{f.relative_to(WEB)}: {sink}")
+    assert not bad, "\n".join(bad)
+
+
+def test_headers_security_set():
+    h = _all_headers()
+    assert h.get("cross-origin-opener-policy") == "same-origin"
+    assert h.get("cross-origin-embedder-policy") == "require-corp"
+    assert h.get("x-content-type-options") == "nosniff"
+    assert h.get("referrer-policy") == "no-referrer"
+    assert "camera=()" in h.get("permissions-policy", "")
+    csp = h.get("content-security-policy", "")
+    d = _csp()
+    assert d.get("default-src") == ["'self'"]
+    assert d.get("script-src") == ["'self'", "'wasm-unsafe-eval'"]
+    assert d.get("connect-src", [None])[0] == "'self'"
+    assert "'unsafe-inline'" not in csp and "'unsafe-eval'" not in csp
+    assert d.get("object-src") == ["'none'"]
+
+
+def test_cache_rules():
+    """판 번호 경로(vendor/<이름>/<판>/)만 immutable, index.html은 no-cache."""
+    rules = _rules()
+    cache = {pat: v["Cache-Control"] for pat, v in rules if "Cache-Control" in v}
+    assert "immutable" in cache["/vendor/*"]
+    assert "immutable" in cache["/fonts/*"]
+    assert cache["/index.html"] == "no-cache" and cache["/"] == "no-cache"
+    for pat, val in cache.items():
+        if "immutable" in val:
+            # 판 번호가 없는 경로를 길게 두면 고친 것이 안 보인다
+            assert pat in ("/vendor/*", "/fonts/*"), pat
+    for top in ("vendor", "fonts"):
+        for lib in (WEB / top).iterdir():
+            if lib.is_dir():
+                for ver in lib.iterdir():
+                    assert re.fullmatch(r"\d+\.\d+\.\d+", ver.name), f"{top}/{lib.name}/{ver.name}"
+
+
+def test_serve_local_uses_same_headers():
+    """로컬 서버가 netlify.toml을 그대로 읽어 같은 경로 규칙으로 머리를 붙인다."""
+    dev = ROOT / "web-dev"
+    sys.path.insert(0, str(dev))
+    try:
+        import serve_local
+    finally:
+        sys.path.remove(str(dev))
+    assert serve_local.WEB_DIR == WEB and serve_local.NETLIFY_TOML == NETLIFY
+    rules = serve_local.load_header_rules(NETLIFY)
+    assert rules == _rules()
+    idx = serve_local.headers_for("/index.html", rules)
+    assert idx["Cache-Control"] == "no-cache"
+    assert idx["Cross-Origin-Embedder-Policy"] == "require-corp"
+    ort = serve_local.headers_for("/vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs", rules)
+    assert "immutable" in ort["Cache-Control"]
+    assert "Content-Security-Policy" in ort
+
+
+def test_serve_local_maps_paddle_model_names(tmp_path):
+    """개발 모델 갈래: 웹 판 표의 Paddle 파일 이름이 검증용 캐시의 실제 이름으로 간다.
+
+    엔진·확장자 밖의 모양(../·다른 엔진·.yml)은 받지 않는다."""
+    dev = ROOT / "web-dev"
+    sys.path.insert(0, str(dev))
+    try:
+        import serve_local
+    finally:
+        sys.path.remove(str(dev))
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    block = src.split("  hangul: {", 1)[1].split("\n  },", 1)[0]
+    names = re.findall(r'name: "([^"]+\.onnx)"', block)
+    assert sorted(names) == sorted(serve_local.LOCAL_MODEL_ALIASES["paddle"])
+    assert 'localDir: "paddle"' in block
+
+    h = serve_local.Handler.__new__(serve_local.Handler)
+    h.serve_models = True
+    h.extra_mounts = {}
+    want = serve_local.LOCAL_MODEL_DIRS["paddle"] / "det_inference.onnx"
+    assert h.translate_path("/_local-models/paddle/PP-OCRv5_mobile_det.onnx") == str(want)
+    for bad in (
+        "/_local-models/paddle/../ndlocr-models/x.onnx",
+        "/_local-models/paddle/rec_inference.yml",
+        "/_local-models/nope/PP-OCRv5_mobile_det.onnx",
+    ):
+        assert h.translate_path(bad) == str(serve_local.WEB_DIR / "__not_found__"), bad
+
+
+def test_paddle_model_table_pinned_and_charset():
+    """PaddleOCR 한국어: 주소는 커밋 해시에 고정, 해시·크기는 받은 파일로 맞춘 값,
+    글자표는 같은 커밋.
+
+    글자표 11,945자 + blank + 공백 = 모델 출력 11,947 갈래(2026-11-29 실제 모델로 확인)."""
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    block = src.split("  hangul: {", 1)[1].split("\n  },", 1)[0]
+    files = re.findall(
+        r'url: "https://huggingface\.co/PaddlePaddle/([^/]+)/resolve/([0-9a-f]{40})/inference\.onnx",'
+        r'\s*sha256: "([0-9a-f]{64})",\s*size: (\d+),',
+        block,
+    )
+    got = {repo: (commit, sha, int(size)) for repo, commit, sha, size in files}
+    assert got == {
+        "PP-OCRv5_mobile_det_onnx": (
+            "e6f4fa85f00e168c862bc462aebca69eef9b3d3d",
+            "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+            4826518,
+        ),
+        "korean_PP-OCRv5_mobile_rec_onnx": (
+            "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+            "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+            13418787,
+        ),
+    }
+    # 검출 설정은 PaddleX OCR 파이프라인 값(모델 yml의 960이 아니다)
+    assert "limitSideLen: 64, limitType: \"min\", maxSideLimit: 4000" in block
+    cs = json.loads((WEB / "data" / "charset-paddle-korean.json").read_text(encoding="utf-8"))
+    assert cs["commit"] == got["korean_PP-OCRv5_mobile_rec_onnx"][0]
+    assert cs["count"] == len(cs["character_dict"]) == 11945
+    assert len(set(cs["character_dict"])) == 11945
+    assert cs["use_space_char"] is True
+    assert "export const PENDING_ENGINES = {};" in src
+
+
+_REF_EXT = r"(?:js|mjs|json|wasm|css|svg|html|png)"
+
+
+# 사이트 파일이 아니라 내보내는 zip 안의 이름인 글 — 파일마다 이름을 하나하나 적는다
+# (넓게 풀지 않는다)
+_ZIP_INNER_NAMES = {"js/app.js": {"manifest.json"}}
+
+
+def test_no_broken_same_site_links():
+    """HTML·JS가 가리키는 같은 사이트 파일이 모두 web/ 안에 실제로 있다."""
+    missing = []
+    for f in OWN_HTML:
+        html = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"\b(?:src|href)=\"([^\"#]+)\"", html):
+            url = m.group(1)
+            if re.match(r"^(https?:|mailto:|data:|blob:)", url):
+                continue
+            if not (WEB / url.lstrip("/")).exists():
+                missing.append(f"{f.name}: {url}")
+    for f in OWN_JS:
+        src = _strip_js_comments(f.read_text(encoding="utf-8"))
+        # 같은 파일 안의 폴더 글(예: BASE = "vendor/pdfjs/3.11.174/")은 그 자체로 있어야 하고,
+        # 뒤에 붙는 파일 이름의 후보 위치가 된다.
+        dirs = [d for d in re.findall(r"[\"'`]([\w./-]+/)[\"'`]", src) if not d.startswith("http")]
+        bases = [f.parent, WEB] + [(f.parent / d) for d in dirs] + [(WEB / d) for d in dirs]
+        for d in dirs:
+            if not ((f.parent / d).is_dir() or (WEB / d).is_dir()):
+                missing.append(f"{f.relative_to(WEB)}: 폴더 {d}")
+        for m in re.finditer(rf"[\"'`]((?:\.{{0,2}}/)?[\w./-]+\.{_REF_EXT})[\"'`]", src):
+            ref = m.group(1)
+            if ref in _ZIP_INNER_NAMES.get(f.relative_to(WEB).as_posix(), ()):
+                continue
+            if not any((b / ref).resolve().is_file() for b in bases):
+                missing.append(f"{f.relative_to(WEB)}: {ref}")
+    for ref in ("data/charset-ndlocr.json", "data/charset-koten.json", "favicon.svg"):
+        if not (WEB / ref).is_file():
+            missing.append(ref)
+    assert not missing, "깨진 같은 사이트 링크:\n" + "\n".join(missing)
+
+
+def test_llm_providers_copy_matches_source():
+    """web/data/llm-providers.json은 공유 파일(D-157) — 정본과 같은지만 본다.
+
+    웹 판은 고치지 않는다.
+    """
+    script = ROOT / "scripts" / "sync_web_shared.py"
+    assert script.is_file(), "scripts/sync_web_shared.py가 없다(D-157)"
+    r = subprocess.run(
+        [sys.executable, str(script), "--check"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=ROOT,
+        timeout=60,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def _models_table(py: Path, table: str = "MODELS") -> dict[str, tuple[str, int]]:
+    """모듈 맨 위의 `이름 = "문자열"`과 `MODELS = {이름: (해시, 크기)}`를 ast로 읽는다."""
+    tree = ast.parse(py.read_text(encoding="utf-8"))
+    names: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                names[node.targets[0].id] = node.value.value
+    for node in tree.body:
+        target = (
+            node.target
+            if isinstance(node, ast.AnnAssign)
+            else (node.targets[0] if isinstance(node, ast.Assign) else None)
+        )
+        if isinstance(target, ast.Name) and target.id == table:
+            out = {}
+            for k, v in zip(node.value.keys, node.value.values):
+                key = names[k.id] if isinstance(k, ast.Name) else k.value
+                out[key] = (v.elts[0].value, v.elts[1].value)
+            return out
+    raise AssertionError(f"{py}에서 {table}를 찾지 못했다")
+
+
+def _web_models() -> dict[str, dict[str, tuple[str, int]]]:
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    out: dict[str, dict[str, tuple[str, int]]] = {}
+    for eng in ("ndlocr", "koten"):
+        block = src.split(f"  {eng}: {{", 1)[1].split("\n  },", 1)[0]
+        out[eng] = {
+            m.group(1): (m.group(2), int(m.group(3)))
+            for m in re.finditer(
+                r'name: "([^"]+)",\s*sha256: "([0-9a-f]{64})",\s*size: (\d+),', block
+            )
+        }
+    return out
+
+
+def test_model_table_matches_local_app():
+    web = _web_models()
+    assert web["ndlocr"] == _models_table(ROOT / "src" / "ocr" / "ndlocr" / "__init__.py")
+    assert web["koten"] == _models_table(ROOT / "src" / "ocr" / "ndlkotenocr" / "__init__.py")
+
+
+def test_model_urls_are_pinned_tags():
+    src = (WEB / "js" / "models.js").read_text(encoding="utf-8")
+    assert "https://raw.githubusercontent.com/ndl-lab/ndlocr-lite/2.0.0/src/model/" in src
+    assert "https://raw.githubusercontent.com/ndl-lab/ndlkotenocr-lite/1.4.3/src/model/" in src
+    assert "/master/" not in src and "/main/" not in src
+
+
+@pytest.mark.parametrize(
+    "yaml_path,json_path",
+    [
+        ("src/ocr/ndlocr/config/NDLmoji.yaml", "web/data/charset-ndlocr.json"),
+        ("src/ocr/ndlkotenocr/config/NDLmoji.yaml", "web/data/charset-koten.json"),
+    ],
+)
+def test_charset_matches_yaml(yaml_path, json_path):
+    expect = yaml.safe_load((ROOT / yaml_path).read_text(encoding="utf-8"))["model"][
+        "charset_train"
+    ]
+    got = json.loads((ROOT / json_path).read_text(encoding="utf-8"))
+    assert got["charset_train"] == expect
+    assert got["count"] == len(expect)
+
+
+def test_vendor_versions_and_licenses():
+    ort = WEB / "vendor" / "onnxruntime-web" / "1.31.1"
+    for f in (
+        "ort.webgpu.min.mjs",
+        "ort-wasm-simd-threaded.asyncify.mjs",
+        "ort-wasm-simd-threaded.asyncify.wasm",
+        "LICENSE",
+    ):
+        assert (ort / f).is_file(), f
+    assert (
+        "ONNX Runtime Web v1.31.1" in (ort / "ort.webgpu.min.mjs").read_text(encoding="utf-8")[:300]
+    )
+    pdfjs = WEB / "vendor" / "pdfjs" / "3.11.174"
+    for f in ("pdf.min.js", "pdf.worker.min.js", "LICENSE"):
+        assert (pdfjs / f).is_file(), f
+    worker = (WEB / "js" / "ocr-worker.js").read_text(encoding="utf-8")
+    assert "vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs" in worker
+
+
+# ── node로 전처리를 돌려 본다 ─────────────────────────────────────
+
+
+def _node_or_skip() -> str:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node가 없어 웹 판 JS 시험을 건너뛴다")
+    return node
+
+
+def _run_node(tmp_path: Path, body: str) -> dict:
+    node = _node_or_skip()
+    eng = (WEB / "js" / "engine").as_uri()
+    driver = tmp_path / "drive.mjs"
+    driver.write_text(
+        f'import * as P from "{eng}/pipeline.js";\n'
+        f'import * as I from "{eng}/imageops.js";\n{body}\n',
+        encoding="utf-8",
+    )
+    r = subprocess.run(
+        [node, str(driver)], capture_output=True, text=True, encoding="utf-8", timeout=120
+    )
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_preprocess_shapes_and_normalization(tmp_path):
+    out = _run_node(
+        tmp_path,
+        """
+const img = I.makeRgb(30, 20);
+img.data.fill(255);
+const d = P.deimPreprocess(img, 800);
+const r = P.rtmdetPreprocess(img, 1024);
+const crop = I.makeRgb(10, 40); crop.data.fill(0);
+const pn = P.parseqNdlPreprocess(crop, 256, 24);
+const pk = P.parseqKotenPreprocess(crop, 384, 32);
+console.log(JSON.stringify({
+  deimLen: d.tensor.length, deimMax: d.maxWh,
+  deimFirst: [d.tensor[0], d.tensor[800*800], d.tensor[2*800*800]],
+  deimPad: d.tensor[800*800 - 1],
+  rtmLen: r.tensor.length, rtmFirst: [r.tensor[0], r.tensor[1024*1024], r.tensor[2*1024*1024]],
+  pnLen: pn.length, pnFirst: pn[0], pkLen: pk.length, pkFirst: pk[0],
+  dec: P.decodeArgmax(new Float32Array([0,9,0, 0,0,9, 9,0,0, 0,9,0]), 4, 3, ["가","나"]),
+  punct: P.stripSpacesAroundJaPunct("一 、二 。 三"),
+}));
+""",
+    )
+    assert out["deimLen"] == 3 * 800 * 800 and out["deimMax"] == 30
+    # 흰 화소: (1 − mean) / std
+    for got, mean, std in zip(out["deimFirst"], (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)):
+        assert got == pytest.approx((1 - mean) / std, abs=1e-5)
+    # 정사각형으로 채운 자리(검정, 아래쪽): (0 − mean) / std
+    assert out["deimPad"] == pytest.approx(-0.485 / 0.229, abs=1e-5)
+    assert out["rtmLen"] == 3 * 1024 * 1024
+    for got, mean, std in zip(out["rtmFirst"], (103.53, 116.28, 123.675), (57.375, 57.12, 58.395)):
+        assert got == pytest.approx((255 - mean) / std, abs=1e-4)  # BGR 순서
+    assert out["pnLen"] == 3 * 24 * 256 and out["pnFirst"] == pytest.approx(-1.0)
+    assert out["pkLen"] == 3 * 32 * 384 and out["pkFirst"] == pytest.approx(-1.0)
+    assert out["dec"] == "가나"  # 0에서 멈추고, 번호 k는 k−1번째 글자
+    assert out["punct"] == "一、二。三"
+
+
+def test_pil_bicubic_matches_pillow(tmp_path):
+    """PIL bicubic(탐지기 입력)을 Pillow와 바이트까지 맞춰 본다 — 무작위 이미지, 축소·확대 둘 다."""
+    np = pytest.importorskip("numpy")
+    from PIL import Image
+
+    rng = np.random.default_rng(7)
+    cases = [((97, 61), (40, 40)), ((50, 120), (64, 64)), ((33, 21), (80, 50))]
+    data = []
+    for (w, h), (ow, oh) in cases:
+        arr = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+        ref = np.asarray(Image.fromarray(arr).resize((ow, oh), Image.BICUBIC))
+        data.append(
+            {
+                "w": w,
+                "h": h,
+                "ow": ow,
+                "oh": oh,
+                "src": arr.ravel().tolist(),
+                "ref": ref.ravel().tolist(),
+            }
+        )
+    (tmp_path / "cases.json").write_text(json.dumps(data), encoding="utf-8")
+    out = _run_node(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const cases = JSON.parse(readFileSync({json.dumps(str(tmp_path / "cases.json"))}, "utf-8"));
+const res = cases.map((c) => {{
+  const img = {{ width: c.w, height: c.h, data: Uint8Array.from(c.src) }};
+  const r = I.resizePilBicubic(img, c.ow, c.oh);
+  let diff = 0; for (let i = 0; i < r.data.length; i++) if (r.data[i] !== c.ref[i]) diff++;
+  return diff;
+}});
+console.log(JSON.stringify(res));
+""",
+    )
+    assert out == [0, 0, 0]
+
+
+# ── 여러 쪽 처리(batch.js)·LLM(llm.js)·PaddleOCR(engine/paddle.js) — node로 순수 함수를 돈다 ──
+
+
+def _run_node_js(tmp_path: Path, body: str) -> object:
+    """web/js의 모듈을 B(batch)·L(llm)·Pd(paddle)·Pr(proof)·Pl(pipeline)로 불러 body를 돌리고
+    마지막 줄 JSON을 읽는다."""
+    node = _node_or_skip()
+    js = (WEB / "js").as_uri()
+    driver = tmp_path / "drive_js.mjs"
+    driver.write_text(
+        f'import * as B from "{js}/batch.js";\n'
+        f'import * as L from "{js}/llm.js";\n'
+        f'import * as Pd from "{js}/engine/paddle.js";\n'
+        f'import * as Pr from "{js}/proof.js";\n'
+        f'import * as Pl from "{js}/engine/pipeline.js";\n{body}\n',
+        encoding="utf-8",
+    )
+    r = subprocess.run(
+        [node, str(driver)], capture_output=True, text=True, encoding="utf-8", timeout=120
+    )
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_batch_natural_sort_and_range(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+const names = ["10.jpg", "2.jpg", "1.jpg", "a/3.png", "쪽 12.png", "쪽 9.png"]
+  .sort(B.naturalCompare);
+const ok = [["", 5], ["3-10", 12], ["1, 3,5-7", 9], ["5-", 7], ["-3", 9], ["2~4，9", 9],
+            ["4,2,2-3", 9]].map(([s, n]) => B.parseRange(s, n));
+const bad = ["3-1", "0", "x", "-", "20", "1-2-3"].map((s) => {
+  try { B.parseRange(s, 10); return null; } catch (e) { return e.message; }
+});
+console.log(JSON.stringify({ names, ok, bad }));
+""",
+    )
+    # 숫자는 수 크기대로, 글자는 한국어 사전 순서(한글이 로마자보다 앞)
+    assert out["names"] == ["1.jpg", "2.jpg", "10.jpg", "쪽 9.png", "쪽 12.png", "a/3.png"]
+    assert out["ok"] == [
+        [1, 2, 3, 4, 5],
+        [3, 4, 5, 6, 7, 8, 9, 10],
+        [1, 3, 5, 6, 7],
+        [5, 6, 7],
+        [1, 2, 3],
+        [2, 3, 4, 9],
+        [2, 3, 4],
+    ]
+    assert all(m for m in out["bad"]), out["bad"]
+    assert "10쪽까지" in out["bad"][4]
+
+
+def test_batch_headers_join_and_names(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [
+  { name: "책.pdf", page: 3, pageCount: 120, status: "done", text: "一行\\n二行" },
+  { name: "책.pdf", page: 4, pageCount: 120, status: "failed", error: "메모리 부족" },
+  { name: "scan/01.jpg", page: null, status: "done", text: "글" },
+  { name: "other/01.jpg", page: null, status: "pending", text: "" },
+];
+const header = B.pageHeader(items[0]);
+console.log(JSON.stringify({ joined: B.joinAll(items), names: B.txtNames(items), header }));
+""",
+    )
+    assert out["header"] == "=== 책.pdf p.3 ==="
+    assert out["joined"] == (
+        "=== 책.pdf p.3 ===\n一行\n二行\n\n"
+        "=== 책.pdf p.4 ===\n[읽지 못함: 메모리 부족]\n\n"
+        "=== scan/01.jpg ===\n글\n\n"
+        "=== other/01.jpg ===\n[아직 읽지 않음]"
+    )
+    # PDF 쪽 번호는 그 PDF의 쪽 수(120) 자리에 맞추고, 겹치는 이름은 _2를 붙인다
+    assert out["names"] == ["책_p003.txt", "책_p004.txt", "01.txt", "01_2.txt"]
+
+
+def test_batch_zip_opens_with_python_zipfile(tmp_path):
+    import zipfile
+
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ writeFileSync }} from "node:fs";
+const bin = new Uint8Array(300).map((_, i) => (i * 37) & 255);
+const entries = [{{ name: "책_p001.txt", text: "一行\\n둘째 줄" }}, {{ name: "b.txt", text: "" }},
+  {{ name: "images/p.jpg", bytes: bin }}];
+const z = B.makeZip(entries, new Date(2026, 10, 29, 12, 0, 0));
+writeFileSync({json.dumps(str(tmp_path / "t.zip"))}, z);
+console.log(JSON.stringify(z.length));
+""",
+    )
+    assert out > 0
+    with zipfile.ZipFile(tmp_path / "t.zip") as zf:
+        assert zf.testzip() is None  # CRC가 맞다
+        assert zf.namelist() == ["책_p001.txt", "b.txt", "images/p.jpg"]
+        # 이진 항목(그림·PDF)
+        assert zf.read("images/p.jpg") == bytes((i * 37) & 255 for i in range(300))
+        assert zf.read("책_p001.txt").decode("utf-8") == "一行\n둘째 줄"
+        assert zf.getinfo("책_p001.txt").flag_bits & 0x800  # UTF-8 이름 표지
+        assert zf.getinfo("b.txt").date_time == (2026, 11, 29, 12, 0, 0)
+
+
+def test_batch_queue_continues_after_failure_and_stops(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [1, 2, 3, 4, 5].map((n) => ({ n, status: n === 2 ? "done" : "pending" }));
+const log = [];
+const readOne = async (it) => { if (it.n === 3) throw new Error("깨진 쪽"); return it.n * 10; };
+const r1 = await B.runQueue(items, readOne, {
+  onStart: (it) => log.push("s" + it.n),
+  onDone: (it, r) => { it.status = "done"; log.push("d" + it.n + ":" + r); },
+  onFail: (it, e) => { it.status = "failed"; log.push("f" + it.n + ":" + e.message); },
+});
+let calls = 0;
+const more = [1, 2, 3].map((n) => ({ n, status: "pending" }));
+const r2 = await B.runQueue(more, async () => { calls++; }, { shouldStop: () => calls >= 2 });
+const eta = [B.etaText([2000, 4000], 10), B.etaText([], 3), B.etaText([90000], 100)];
+console.log(JSON.stringify({ log, r1, r2, calls, eta }));
+""",
+    )
+    assert out["log"] == ["s1", "d1:10", "s3", "f3:깨진 쪽", "s4", "d4:40", "s5", "d5:50"]
+    assert out["r1"] == {"done": 3, "failed": 1, "stopped": False}
+    assert out["r2"] == {"done": 2, "failed": 0, "stopped": True} and out["calls"] == 2
+    assert out["eta"] == ["약 30초", "", "약 2시간 30분"]
+
+
+def test_batch_resume_same_file(tmp_path):
+    """새로 고친 뒤 같은 파일(이름·크기·쪽 수)을 다시 올리면 지난 쪽을 찾아 이어 읽는다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const q = [
+  { id: "a", file: null, name: "책.pdf", size: 900, pageCount: 120, page: 1, status: "done" },
+  { id: "b", file: null, name: "책.pdf", size: 900, pageCount: 120, page: 2, status: "done" },
+  { id: "c", file: null, name: "책.pdf", size: 900, pageCount: 120, page: 3, status: "failed" },
+  { id: "d", file: null, name: "책.pdf", size: 901, pageCount: 120, page: 1, status: "done" },
+  { id: "e", file: {}, name: "책.pdf", size: 900, pageCount: 120, page: 4, status: "done" },
+  { id: "f", file: null, name: "쪽.jpg", size: 50, pageCount: null, page: null, status: "done" },
+];
+const prior = B.findPrior(q, { name: "책.pdf", size: 900, pageCount: 120 });
+const img = B.findPrior(q, { name: "쪽.jpg", size: 50, pageCount: 1 });
+const other = B.findPrior(q, { name: "책.pdf", size: 900, pageCount: 121 });
+const plan = B.resumePlan(prior, [1, 2, 3, 4, 5]);
+const imgPlan = B.resumePlan(img, [null]);
+console.log(JSON.stringify({
+  prior: prior.map((x) => x.id), img: img.map((x) => x.id), other: other.length,
+  sum: B.priorSummary(prior), add: plan.add, imgAdd: imgPlan.add,
+}));
+""",
+    )
+    # 크기가 다르거나(d) 원본 파일이 이미 손에 있는(e) 쪽은 「지난 쪽」이 아니다
+    assert out["prior"] == ["a", "b", "c"]
+    assert out["img"] == ["f"] and out["other"] == 0
+    assert out["sum"] == {"done": 2, "upTo": 2, "failed": 1}
+    assert out["add"] == [4, 5] and out["imgAdd"] == []
+
+
+def test_batch_paste_images_and_text_targets(tmp_path):
+    """붙여넣기: 이미지 항목만 쪽이 되고 이름은 붙여넣기-N.
+    글 칸에 커서가 있으면 가로채지 않는다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const item = (kind, type, ok = true) => ({ kind, type, getAsFile: () => (ok ? { type } : null) });
+const r = B.pastedImages([item("string", "text/plain"), item("file", "image/png"),
+  item("file", "application/pdf"), item("file", "image/jpeg"),
+  item("file", "image/png", false)], 3);
+const t = (o) => B.isTextTarget(o);
+console.log(JSON.stringify({
+  names: r.files.map((f) => f.name), next: r.next,
+  targets: [t({ tagName: "TEXTAREA" }), t({ tagName: "INPUT", type: "text" }),
+            t({ tagName: "INPUT", type: "password" }),
+            t({ tagName: "DIV", isContentEditable: true }),
+            t({ tagName: "INPUT", type: "checkbox" }),
+            t({ tagName: "BUTTON" }), t({ tagName: "BODY" }), t(null)],
+}));
+""",
+    )
+    assert out["names"] == ["붙여넣기-3.png", "붙여넣기-4.jpg"] and out["next"] == 5
+    assert out["targets"] == [True, True, True, True, False, False, False, False]
+
+
+def test_batch_bulk_note(tmp_path):
+    out = _run_node_js(
+        tmp_path,
+        """
+console.log(JSON.stringify([B.bulkNote(100, 3000), B.bulkNote(123, 3000), B.bulkNote(250, 0)]));
+""",
+    )
+    assert out[0] == ""
+    assert out[1].startswith("예상 약 6분(") and out[1].endswith("로컬 앱(GPU)이 빠릅니다.")
+    assert out[2].startswith("처음 3쪽을 읽으면") and "로컬 앱(GPU)" in out[2]
+
+
+# ── LLM 지시문 — 로컬 앱 원본과 같은가(같은 모델이면 같은 지시를 받는다) ──
+
+
+def test_ocr_prompt_matches_local_app(tmp_path):
+    """data/ocr-prompt.json과 웹 판이 조립한 사용자 프롬프트가 src/ocr/ocr_prompt.py와 같다."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from ocr import ocr_prompt
+
+    doc = json.loads((WEB / "data" / "ocr-prompt.json").read_text(encoding="utf-8"))
+    assert doc["system"] == ocr_prompt.build_system_prompt()
+    assert doc["directions"] == ocr_prompt._DIRECTION_DESC
+    assert doc["languages"] == ocr_prompt._LANGUAGE_DESC
+    combos = [(d, lang) for d in doc["directions"] for lang in doc["languages"]]
+    out = _run_node_js(
+        tmp_path,
+        f"const P = {json.dumps(doc, ensure_ascii=False)};\n"
+        f"const C = {json.dumps(combos)};\n"
+        "console.log(JSON.stringify(C.map(([d, l]) => L.buildUserPrompt(P, d, l))));",
+    )
+    assert out == [ocr_prompt.build_user_prompt(d, lang) for d, lang in combos]
+
+
+def test_translation_prompt_matches_local_app():
+    """data/translation-prompt.json = 로컬 앱 번역 지시문(_state._LLM_PROMPTS, D-131)과 길이 셈."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from app._state import _LLM_PROMPTS, _get_max_tokens_for_purpose
+
+    doc = json.loads((WEB / "data" / "translation-prompt.json").read_text(encoding="utf-8"))
+    assert doc["system"] == _LLM_PROMPTS["translation"]["system"]
+    assert doc["user"] == _LLM_PROMPTS["translation"]["user"]
+    mt = doc["max_tokens"]
+    for n in (0, 10, 500, 3000, 10_000):
+        want = _get_max_tokens_for_purpose("translation", n)
+        got = max(mt["min"], min(mt["max"], mt["base"] + int(n * mt["per_char"])))
+        assert got == want, n
+
+
+def test_llm_translate_requests_and_parse(tmp_path):
+    """번역: 글만 보내는 요청(이미지 없음)·답 읽기·가짜 fetch로 한 번 부르기.
+
+    실제 회사에는 보내지 않는다."""
+    doc = json.loads((WEB / "data" / "translation-prompt.json").read_text(encoding="utf-8"))
+    out = _run_node_js(
+        tmp_path,
+        f"const TP = {json.dumps(doc, ensure_ascii=False)};\n"
+        + """
+const prov = (id) => ({ id, display_name: id, api_base: "https://x.test/v1/" });
+const reqs = {};
+for (const id of ["anthropic", "gemini", "openai", "openrouter"]) {
+  const { url, init } = L.buildRequest(prov(id),
+    { key: "k", model: "m", system: "S", user: "U", maxTokens: 1500 });
+  reqs[id] = { url, body: JSON.parse(init.body) };
+}
+const parsed = [
+  L.parseTranslation('```json\\n{"translation": "왕융은 간요하다.", "notes": "王戎"}\\n```'),
+  L.parseTranslation('{"translation": "잘린 답이 여기서 끝', ),
+  L.parseTranslation('그냥 번역문만 돌려준 답'),
+  L.parseTranslation('{"translation": "", "notes": ""}'),
+];
+let sent = null;
+const fakeFetch = async (url, init) => {
+  sent = { url, body: JSON.parse(init.body), headers: init.headers };
+  return { ok: true, status: 200, json: async () => ({
+    content: [{ type: "text", text: '{"translation": "왕융은 간요하다.", "notes": ""}' }],
+    stop_reason: "end_turn" }) };
+};
+const r = await L.translateText(prov("anthropic"),
+  { key: "k", model: "m", prompt: TP, text: "王戎簡要𠀀" },
+  { fetchImpl: fakeFetch, online: true });
+console.log(JSON.stringify({
+  reqs, parsed, r: { translation: r.translation, status: r.status },
+  sentUser: sent.body.messages[0].content, sentSystem: sent.body.system,
+  sentMax: sent.body.max_tokens,
+  maxBig: L.translateMaxTokens(TP, "字".repeat(5000)),
+}));
+""",
+    )
+    rq = out["reqs"]
+    # 이미지 조각 없이 글만 간다
+    assert rq["anthropic"]["body"]["messages"][0]["content"] == [{"type": "text", "text": "U"}]
+    assert rq["anthropic"]["body"]["max_tokens"] == 1500
+    assert rq["gemini"]["body"]["contents"][0]["parts"] == [{"text": "U"}]
+    assert rq["gemini"]["body"]["generationConfig"]["maxOutputTokens"] == 1500
+    assert rq["openai"]["body"]["messages"][1]["content"] == "U"
+    assert rq["openai"]["body"]["max_completion_tokens"] == 1500
+    assert rq["openrouter"]["body"]["max_tokens"] == 1500
+    p = out["parsed"]
+    assert p[0] == {"translation": "왕융은 간요하다.", "notes": "王戎", "status": "ok"}
+    assert p[1]["status"] == "recovered" and p[1]["translation"] == "잘린 답이 여기서 끝"
+    assert p[2] == {"translation": "그냥 번역문만 돌려준 답", "notes": "", "status": "plain"}
+    assert p[3]["status"] == "empty"
+    assert out["r"] == {"translation": "왕융은 간요하다.", "status": "ok"}
+    # 사용자 프롬프트는 로컬 앱 틀 그대로, 길이는 코드포인트로 센다(확장 한자 𠀀은 한 글자)
+    want_user = doc["user"].replace("{text}", "王戎簡要𠀀")
+    assert out["sentUser"] == [{"type": "text", "text": want_user}]
+    assert out["sentSystem"] == doc["system"]
+    assert out["sentMax"] == 1400 + int(5 * 0.8)
+    assert out["maxBig"] == 4096
+
+
+def test_llm_browser_access_and_gemini_key_header(tmp_path):
+    """넷 다 브라우저 직접 호출 확인(2026-11-29 사전 요청 실측) — 회색으로 막힌 연결이 없다.
+
+    Gemini 키는 주소(?key=)가 아니라 x-goog-api-key 머리로만 간다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const prov = { id: "gemini", display_name: "Gemini", api_base: "https://g.test/v1beta" };
+const read = L.buildRequest(prov, { key: "SECRETKEY", model: "m", system: "S", user: "U" });
+const models = L.buildModelsRequest(prov, "SECRETKEY");
+console.log(JSON.stringify({
+  access: Object.fromEntries(Object.entries(L.BROWSER_ACCESS).map(([k, v]) => [k, v.status])),
+  sources: Object.values(L.BROWSER_ACCESS).map((v) => v.source),
+  urls: [read.url, models.url],
+  headers: [read.init.headers["x-goog-api-key"], models.init.headers["x-goog-api-key"]],
+}));
+""",
+    )
+    assert out["access"] == {
+        "anthropic": "confirmed",
+        "openai": "confirmed",
+        "gemini": "confirmed",
+        "openrouter": "confirmed",
+    }
+    assert all("2026-11-29" in s for s in out["sources"])
+    assert all("SECRETKEY" not in u and "key=" not in u for u in out["urls"])
+    assert out["headers"] == ["SECRETKEY", "SECRETKEY"]
+
+
+def test_llm_read_image_and_errors(tmp_path):
+    """판독: 이미지 조각이 실리고 줄이 나온다.
+
+    401·429·CORS(TypeError)·끊김은 한국어 안내로 바뀐다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const prov = { id: "anthropic", display_name: "Claude", api_base: "https://x.test/v1",
+  help_url: "https://h.test" };
+const opts = { key: "k", model: "m", system: "S", user: "U",
+  image: { mime: "image/jpeg", base64: "QUJD" } };
+let sent = null;
+const answer = '{"lines":[{"text":"王戎"},{"text":"簡要"}]}';
+const ok = async (url, init) => { sent = JSON.parse(init.body); return { ok: true, status: 200,
+  json: async () => ({ content: [{ type: "text", text: answer }], stop_reason: "end_turn" }) }; };
+const r = await L.readImage(prov, opts, { fetchImpl: ok, online: true });
+const status = (code, body) => async () => ({ ok: false, status: code, json: async () => body });
+const fail = async (f, online = true) => {
+  try { await L.readImage(prov, opts, { fetchImpl: f, online }); return ""; }
+  catch (e) { return e.message; } };
+const typeErr = async () => { throw new TypeError("Failed to fetch"); };
+console.log(JSON.stringify({
+  lines: r.lines, kinds: sent.messages[0].content.map((c) => c.type), max: sent.max_tokens,
+  e401: await fail(status(401, { error: { message: "invalid x-api-key" } })),
+  e429: await fail(status(429, {})),
+  cors: await fail(typeErr, true),
+  offline: await fail(typeErr, false),
+}));
+""",
+    )
+    assert out["lines"] == ["王戎", "簡要"]
+    assert out["kinds"] == ["image", "text"] and out["max"] == 8192
+    e401 = out["e401"]
+    assert "(401)" in e401 and "invalid x-api-key" in e401 and "https://h.test" in e401
+    assert "(429)" in out["e429"] and "한도" in out["e429"]
+    assert "CORS" in out["cors"]
+    assert out["offline"].startswith("인터넷에 연결되어 있지 않습니다")
+
+
+def test_batch_exports_with_translation(tmp_path):
+    """내보내기에 번역 넣기.
+
+    텍스트 하나·쪽마다 파일 모두 원문 뒤에 「--- 번역 ---」 아래로 붙는다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [
+  { name: "a.jpg", page: null, status: "done", text: "王戎", translation: "왕융" },
+  { name: "b.jpg", page: null, status: "done", text: "簡要", translation: "" },
+];
+console.log(JSON.stringify({
+  plain: B.joinAll(items), withTr: B.joinAll(items, { translation: true }),
+  body: items.map((it) => B.pageBody(it, { translation: true })),
+}));
+""",
+    )
+    assert out["plain"] == "=== a.jpg ===\n王戎\n\n=== b.jpg ===\n簡要"
+    assert out["withTr"] == "=== a.jpg ===\n王戎\n\n--- 번역 ---\n왕융\n\n=== b.jpg ===\n簡要"
+    assert out["body"] == ["王戎\n\n--- 번역 ---\n왕융", "簡要"]
+
+
+def test_batch_queue_custom_skip(tmp_path):
+    """번역처럼 다 읽은 쪽을 다시 도는 일: skip을 바꾸면 done인 쪽도 돈다."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const items = [{ id: 1, status: "done" }, { id: 2, status: "done", tr: "x" }];
+const seen = [];
+const r = await B.runQueue(items, async (it) => seen.push(it.id), { skip: (it) => !!it.tr });
+console.log(JSON.stringify({ seen, r }));
+""",
+    )
+    assert out == {"seen": [1], "r": {"done": 1, "failed": 0, "stopped": False}}
+
+
+# ── PaddleOCR 검출 후처리 — cv2·pyclipper와 비트까지 ─────────────────────────
+# 왜 비트까지: unclip이 꼭짓점을 정수로 **자르므로**(pyclipper) 소수 셋째 자리 차이가
+# 상자 1px 차이가 된다.
+# 근사 셈일 때 합성 6쪽 60상자 중 37개만 같았고, 옮긴 뒤 60/60(2026-11-29).
+
+_PADDLE_GEOM = Path(__file__).parent / "fixtures" / "web_paddle_geometry.json"
+
+
+def test_paddle_geometry_matches_recorded_cv2(tmp_path):
+    """기록값(cv2 4.10 minAreaRect·boxPoints, pyclipper 1.3 JT_ROUND)과 같다 — cv2 없이도 돈다.
+
+    rect: findContours 윤곽선 둘(축 정렬 넓이 동점·기울어진 띠), unclip: float32 상자 셋.
+    만든 식은 PaddleX 3.7.2 DBPostProcess.get_mini_boxes·unclip 그대로다.
+    """
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const g = JSON.parse(readFileSync({json.dumps(str(_PADDLE_GEOM))}, "utf-8"));
+const f = Math.fround, J = JSON.stringify;
+console.log(J({{
+  contour: g.rect.map((c) => J(Pd.miniBox(c.pts, "contour").box) === J(c.box.map((p) => p.map(f)))),
+  input: g.rect.map((c) => J(Pd.miniBox(c.pts).box) === J(c.box.map((p) => p.map(f)))),
+  unclip: g.unclip.map((c) => J(Pd.unclip(c.box, 1.5)) === J(c.unclip)),
+  final: g.unclip.map((c) =>
+    J(Pd.miniBox(Pd.unclip(c.box, 1.5)).box) === J(c.final.map((p) => p.map(f)))),
+}}));
+""",
+    )
+    assert out == {
+        "contour": [True, True],
+        "input": [True, True],
+        "unclip": [True, True, True],
+        "final": [True, True, True],
+    }
+
+
+def test_paddle_geometry_matches_live_cv2_random(tmp_path):
+    """무작위 글줄 상자 120개(절반 축 정렬, 넷에 하나는 꼭짓점이 정수 ±1e-4)로
+    cv2·pyclipper와 맞춘다.
+
+    unclip은 점 목록(순서 포함), 최종 상자와 윤곽선 상자는 float32 값까지.
+    """
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    pyclipper = pytest.importorskip("pyclipper")
+
+    def mini(pts):
+        b = sorted(list(cv2.boxPoints(cv2.minAreaRect(pts))), key=lambda x: x[0])
+        i1, i4 = (0, 1) if b[1][1] > b[0][1] else (1, 0)
+        i2, i3 = (2, 3) if b[3][1] > b[2][1] else (3, 2)
+        return [[float(v) for v in b[i]] for i in (i1, i2, i3, i4)]
+
+    rng = np.random.default_rng(5)
+    quads, contours = [], []
+    for k in range(120):
+        w, h = rng.uniform(20, 700), rng.uniform(6, 40)
+        a = 0.0 if k % 2 == 0 else np.deg2rad(rng.uniform(-6, 6))
+        rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        base = np.array([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]])
+        pts = base @ rot.T + rng.uniform(50, 900, size=2)
+        if k % 4 == 0:
+            pts = np.round(pts) + rng.choice([-1e-4, 0, 1e-4], size=pts.shape)
+        box = np.array(mini(pts.astype(np.float32)), np.float32)
+        d = cv2.contourArea(box) * 1.5 / cv2.arcLength(box, True)
+        off = pyclipper.PyclipperOffset()
+        off.AddPath(box, pyclipper.JT_ROUND, pyclipper.ET_CLOSEDPOLYGON)
+        u = off.Execute(d)[0]
+        quads.append(
+            {
+                "box": box.tolist(),
+                "unclip": [list(map(int, p)) for p in u],
+                "final": mini(np.array(u)),
+            }
+        )
+        img = np.zeros((1000, 1000), np.uint8)
+        cv2.fillPoly(img, [np.round(pts).astype(np.int32)], 255)
+        cs, _ = cv2.findContours(img, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        c = max(cs, key=len).reshape(-1, 2)
+        contours.append({"pts": c.tolist(), "box": mini(c)})
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"quads": quads, "contours": contours}), encoding="utf-8")
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const g = JSON.parse(readFileSync({json.dumps(str(cases))}, "utf-8"));
+const f = Math.fround, J = JSON.stringify;
+const bad = {{ unclip: [], final: [], contour: [] }};
+g.quads.forEach((c, i) => {{
+  const u = Pd.unclip(c.box, 1.5);
+  if (J(u) !== J(c.unclip)) bad.unclip.push(i);
+  if (J(Pd.miniBox(u).box) !== J(c.final.map((p) => p.map(f)))) bad.final.push(i);
+}});
+g.contours.forEach((c, i) => {{
+  if (J(Pd.miniBox(c.pts, "contour").box) !== J(c.box.map((p) => p.map(f)))) bad.contour.push(i);
+}});
+console.log(J(bad));
+""",
+    )
+    assert out == {"unclip": [], "final": [], "contour": []}
+
+
+def test_cv_linear_resize_vertical_upscale_edge(tmp_path):
+    """cv2.resize INTER_LINEAR — 세로 확대의 첫 행(원본 자리 −1)을 OpenCV처럼 붙잡지 않고 섞는다.
+
+    2026-11-29: 692→704에서 첫 행들 929값이 1씩 달랐다(가로처럼 무게를 (2048, 0)으로 둔 탓).
+    """
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    rng = np.random.default_rng(3)
+    cases = []
+    for (w, h), (ow, oh) in [((40, 30), (41, 31)), ((61, 23), (64, 32)), ((50, 50), (37, 71))]:
+        arr = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+        ref = cv2.resize(arr, (ow, oh), interpolation=cv2.INTER_LINEAR)
+        cases.append(
+            {
+                "w": w,
+                "h": h,
+                "ow": ow,
+                "oh": oh,
+                "src": arr.ravel().tolist(),
+                "ref": ref.ravel().tolist(),
+            }
+        )
+    (tmp_path / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+    out = _run_node(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const cases = JSON.parse(readFileSync({json.dumps(str(tmp_path / "cases.json"))}, "utf-8"));
+console.log(JSON.stringify(cases.map((c) => {{
+  const img = {{ width: c.w, height: c.h, data: Uint8Array.from(c.src) }};
+  const r = I.resizeCvLinear(img, c.ow, c.oh);
+  let diff = 0; for (let i = 0; i < r.data.length; i++) if (r.data[i] !== c.ref[i]) diff++;
+  return diff;
+}})));
+""",
+    )
+    assert out == [0, 0, 0]
+
+
+def test_paddle_rec_batches_sort_and_pad(tmp_path):
+    """인식 묶음: 가로세로비 안정 정렬 → 6개씩 → 묶음 안 가장 넓은 것에 맞춰 0 채움
+    (PaddleX ToBatch)."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const crop = (w, h) => ({ width: w, height: h, data: new Uint8Array(w * h * 3).fill(255) });
+// 비율: 10, 2, 5, 2(같음 — 들어온 순서 유지), 20, 1, 8
+const crops = [crop(480, 48), crop(96, 48), crop(240, 48), crop(48, 24), crop(960, 48),
+  crop(48, 48), crop(384, 48)];
+const bs = Pd.paddleRecBatches(crops);
+const b0 = bs[0];
+// 첫 묶음의 둘째 조각(96×48 → 너비 320, 원래 비율 2라 96까지 1, 그 뒤 0)
+const row = (b, k, x) => b.data[((k * 3) * b.height) * b.width + x];
+console.log(JSON.stringify({
+  ids: bs.map((b) => b.ids), widths: bs.map((b) => b.width), n: bs.map((b) => b.n),
+  len0: b0.data.length, lit: row(b0, 1, 95), pad: row(b0, 1, 96), padEnd: row(b0, 1, b0.width - 1),
+}));
+""",
+    )
+    assert out["ids"] == [[5, 1, 3, 2, 6, 0], [4]]
+    assert out["n"] == [6, 1]
+    # 묶음 0의 가장 넓은 조각은 비율 10 → 48×10 = 480, 묶음 1은 비율 20 → 960
+    assert out["widths"] == [480, 960]
+    assert out["len0"] == 6 * 3 * 48 * 480
+    assert out["lit"] == pytest.approx(1.0) and out["pad"] == 0 and out["padEnd"] == 0
+
+
+# ── 줄별 교정(proof.js)·글자별 확신도(pipeline·paddle) ──
+
+
+def test_confidence_decoders_keep_text_identical(tmp_path):
+    """확신도를 덧붙인 풀이가 글자를 한 글자도 바꾸지 않는다 — 무작위 로짓·확률, 공백 지우기."""
+    out = _run_node_js(
+        tmp_path,
+        """
+let seed = 7;
+const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+const chars = ["天", "地", " ", "、", "。", "𠀀", "a"];
+let sameText = 0, lenOk = 0, inRange = 0;
+const N = 200;
+for (let k = 0; k < N; k++) {
+  const T = 12, C = chars.length + 1;
+  const lg = new Float32Array(T * C).map(() => rnd() * 10 - 5);
+  const a = Pl.decodeArgmax(lg, T, C, chars);
+  const b = Pl.decodeArgmaxConf(lg, T, C, chars);
+  if (a === b.text) sameText++;
+  if (Array.from(b.text).length === b.conf.length) lenOk++;
+  if (b.conf.every((p) => p > 0 && p <= 1)) inRange++;
+}
+// 로짓 → softmax: [0, 2, 0] 의 1번 확률 = e^2 / (e^2 + 2)
+const soft = Pl.decodeArgmaxConf(new Float32Array([0, 2, 0, 9, 0, 0]), 2, 3, ["가", "나"]);
+// 이미 확률이면 그대로
+const prob = Pl.decodeArgmaxConf(new Float32Array([0.1, 0.7, 0.2, 1, 0, 0]), 2, 3, ["가", "나"]);
+// 공백 지우기: 글은 원본 함수와 같고, 남은 글자의 확신도는 제자리를 지킨다
+let stripSame = 0;
+for (let k = 0; k < N; k++) {
+  const s = Array.from({ length: 10 }, () => chars[Math.floor(rnd() * chars.length)]).join("");
+  const conf = Array.from(s).map((_, i) => i / 100);
+  const r = Pl.stripSpacesConf({ text: s, conf });
+  const ok = r.text === Pl.stripSpacesAroundJaPunct(s)
+    && Array.from(r.text).length === r.conf.length;
+  if (ok) stripSame++;
+}
+const kept = Pl.stripSpacesConf({ text: "一 、二", conf: [0.1, 0.2, 0.3, 0.4] });
+// CTC: 글자마다 하나, 평균이 score
+const probs = new Float32Array([0.1, 0.9, 0, 0.1, 0.9, 0, 0.8, 0.1, 0.1, 0.3, 0, 0.7]);
+const ctc = Pd.ctcDecode(probs, 4, 3, ["가", "나"]);
+console.log(JSON.stringify({ sameText, lenOk, inRange, N, soft, prob, stripSame, kept, ctc }));
+""",
+    )
+    n = out["N"]
+    assert out["sameText"] == n and out["lenOk"] == n and out["inRange"] == n
+    import math
+
+    assert out["soft"]["text"] == "가"
+    assert out["soft"]["conf"][0] == pytest.approx(math.exp(2) / (math.exp(2) + 2), abs=1e-6)
+    assert out["prob"]["text"] == "가" and out["prob"]["conf"] == [pytest.approx(0.7)]
+    assert out["stripSame"] == n
+    assert out["kept"] == {"text": "一、二", "conf": [0.1, 0.3, 0.4]}
+    # 가(0.9) 가(이어짐 — 한 글자) 빈칸 나(0.7)
+    assert out["ctc"]["text"] == "가나"
+    assert out["ctc"]["conf"] == [pytest.approx(0.9), pytest.approx(0.7)]
+    assert out["ctc"]["score"] == pytest.approx(0.8)
+
+
+def test_koten_page_carries_confidence(tmp_path):
+    """古典籍 쪽 읽기가 인식기의 확신도를 줄에 싣는다. 가짜 인식기가 글만 주면 확신도는 null."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const img = { width: 300, height: 400, data: new Uint8Array(300 * 400 * 3).fill(255) };
+const detect = async () => [{ classIndex: 0, confidence: 0.9, box: [100, 20, 140, 380] }];
+const read = async () => ({ text: "天地", conf: [0.99, 0.41] });
+const withConf = await Pl.kotenPage(img, { detect, read });
+const plain = await Pl.kotenPage(img, { detect, read: async () => "天地" });
+console.log(JSON.stringify({ withConf, plain }));
+""",
+    )
+    assert [x["text"] for x in out["withConf"]] == ["天地"]
+    assert out["withConf"][0]["conf"] == [0.99, 0.41]
+    assert out["plain"][0]["text"] == "天地" and out["plain"][0]["conf"] is None
+
+
+def test_proof_rows_edits_and_low_confidence(tmp_path):
+    """줄별 교정의 셈: 줄 나누기·고친 줄·확신 낮은 글자(고치지 않은 줄만)·줄 바꾸기·
+    세로쓰기 판정."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const it = {
+  text: "天地玄黃\\n宇宙洪荒改\\n日月",
+  lines: [
+    { text: "天地玄黃", bbox: [100, 10, 130, 300], conf: [0.99, 0.5, 0.99, 0.97] },
+    { text: "宇宙洪荒", bbox: [60, 10, 90, 300], conf: [0.2, 0.99, 0.99, 0.99] },
+    { text: "日月", bbox: [20, 10, 50, 120], conf: null },
+  ],
+};
+const sp = { text: "가 나", lines: [{ text: "가 나", bbox: null, conf: [0.99, 0.1, 0.5] }] };
+const spaced = Pr.proofRows(sp)[0].low;
+const rows = Pr.proofRows(it);
+const set = Pr.setRow(it.text, 1, "宇宙\\n洪荒");
+const vert = Pr.isVerticalPage(it.lines);
+const horiz = Pr.isVerticalPage(
+  [{ bbox: [0, 0, 500, 30] }, { bbox: [0, 40, 480, 70] }, { bbox: [0, 0, 20, 90] }],
+);
+const none = Pr.isVerticalPage([{ text: "x", bbox: null }]);
+const edited = Pr.editedCount(it);
+// 글자 단위(코드포인트) 조각 — 확장 한자가 끼어도 자리가 밀리지 않는다
+const segs = Pr.segments("𠀀天地", [1]);
+const thr = Pr.LOW_CONF;
+console.log(JSON.stringify({ rows, set, vert, horiz, none, edited, segs, spaced, thr }));
+""",
+    )
+    rows = out["rows"]
+    assert [r["text"] for r in rows] == ["天地玄黃", "宇宙洪荒改", "日月"]
+    assert [r["edited"] for r in rows] == [False, True, False]
+    assert rows[0]["low"] == [1]  # 0.5 < 0.95
+    assert rows[1]["low"] == []  # 고친 줄은 확신도 자리가 맞지 않으므로 긋지 않는다
+    assert rows[2]["low"] == []  # 확신도가 없는 줄(LLM·옛 결과)
+    assert rows[0]["bbox"] == [100, 10, 130, 300]
+    assert out["set"] == "天地玄黃\n宇宙洪荒\n日月"  # 줄 안의 줄바꿈은 지운다(줄 수가 바뀌지 않게)
+    assert out["vert"] is True and out["horiz"] is False and out["none"] is False
+    assert out["edited"] == 1
+    assert out["segs"] == [
+        {"t": "𠀀", "low": False},
+        {"t": "天", "low": True},
+        {"t": "地", "low": False},
+    ]
+    assert out["thr"] == 0.95
+    assert out["spaced"] == [2]  # 띄어쓰기 자리에는 긋지 않는다(빈칸의 확신도는 뜻이 없다)
+
+
+def test_proof_keys_next_page_and_crop_size(tmp_path):
+    """줄 옮기기 키(가로·세로), 다음 교정할 쪽, 이미지 조각 크기."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const base = { shift: false, composing: false, atStart: false, atEnd: false };
+const k = (o) => Pr.proofKey({ ...base, ...o });
+const keys = {
+  enter: k({ key: "Enter", vertical: false }),
+  shiftEnter: k({ key: "Enter", shift: true, vertical: false }),
+  imeEnter: k({ key: "Enter", composing: true, vertical: false }),
+  hDown: k({ key: "ArrowDown", vertical: false }),
+  hUp: k({ key: "ArrowUp", vertical: false }),
+  esc: k({ key: "Escape", vertical: false }),
+  // 세로쓰기: ↑↓는 줄 안에서 글자를 옮기고, 줄 끝·처음에서만 다음·앞 줄로.
+  // ←는 다음 줄(왼쪽), →는 앞 줄
+  vDownMid: k({ key: "ArrowDown", vertical: true }),
+  vDownEnd: k({ key: "ArrowDown", vertical: true, atEnd: true }),
+  vUpStart: k({ key: "ArrowUp", vertical: true, atStart: true }),
+  vLeft: k({ key: "ArrowLeft", vertical: true }),
+  vRight: k({ key: "ArrowRight", vertical: true }),
+  hLeft: k({ key: "ArrowLeft", vertical: false }),
+  other: k({ key: "a", vertical: false }),
+};
+const q = [
+  { id: "a", status: "done", proofed: true },
+  { id: "b", status: "failed" },
+  { id: "c", status: "done" },
+  { id: "d", status: "done", proofed: true },
+];
+const next = [Pr.nextToProof(q, "a"), Pr.nextToProof(q, "c"), Pr.nextToProof(q.slice(0, 2), "a")];
+const cv = Pr.cropSize([100, 10, 140, 410], true, { thick: 36, maxLen: 600 });
+const cvLong = Pr.cropSize([100, 10, 140, 2010], true, { thick: 36, maxLen: 600 });
+const ch = Pr.cropSize([10, 10, 410, 50], false, { thick: 36, maxLen: 300 });
+console.log(JSON.stringify({ keys, next, cv, cvLong, ch }));
+""",
+    )
+    keys = out["keys"]
+    assert keys["enter"] == "next" and keys["shiftEnter"] == "prev" and keys["imeEnter"] is None
+    assert keys["hDown"] == "next" and keys["hUp"] == "prev" and keys["esc"] == "revert"
+    assert keys["vDownMid"] is None and keys["vDownEnd"] == "next" and keys["vUpStart"] == "prev"
+    assert keys["vLeft"] == "next" and keys["vRight"] == "prev"
+    assert keys["hLeft"] is None and keys["other"] is None
+    # c 다음에 교정할 쪽은 없다(a·d는 교정 끝, b는 실패) → 앞으로 돌아가도 없다
+    assert out["next"] == ["c", None, None]
+    assert out["cv"] == {"cssW": 36, "cssH": 360}
+    assert out["cvLong"] == {"cssW": 12, "cssH": 600}  # 너무 길면 줄여 넣는다(비율 유지)
+    assert out["ch"] == {"cssW": 300, "cssH": 30}
+
+
+def test_results_store_keeps_proof_state(tmp_path):
+    """저장하는 쪽 기록에 《교정 끝》·고친 글·인식기 글(확신도 포함)이 따로 남는다."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const S = await import({json.dumps((WEB / "js" / "results-store.js").as_uri())});
+const line = {{ text: "天地", bbox: [0, 0, 10, 40], conf: [0.9, 0.2] }};
+const row = S.persistable({{ id: "p1", order: 0, name: "a.png", page: null, status: "running",
+  proofed: true, text: "天地改", lines: [line], file: {{}}, thumb: "data:" }});
+console.log(JSON.stringify(row));
+""",
+    )
+    assert out["proofed"] is True and out["status"] == "pending"
+    assert out["text"] == "天地改"
+    assert out["lines"][0] == {"text": "天地", "bbox": [0, 0, 10, 40], "conf": [0.9, 0.2]}
+    assert "file" not in out and "thumb" not in out
+
+
+# ── 휴대폰 사진(exif.js) — EXIF 방향 ──
+
+
+def test_exif_orientation_from_real_jpegs(tmp_path):
+    """Pillow가 EXIF 방향(1·3·6·8, 큰·작은 끝 둘 다)을 넣은 JPEG에서 방향을 읽고,
+    돌린 뒤 크기를 셈한다.
+    EXIF가 없는 JPEG·PNG는 1."""
+    pil = pytest.importorskip("PIL.Image")
+    names = {}
+    for o in (1, 3, 6, 8):
+        for order in ("II", "MM"):
+            img = pil.new("RGB", (40, 30), (255, 255, 255))
+            exif = pil.Exif()
+            exif[0x0112] = o
+            p = tmp_path / f"o{o}{order}.jpg"
+            img.save(p, exif=exif.tobytes() if order == "II" else _exif_mm(o))
+            names[f"{o}{order}"] = str(p)
+    pil.new("RGB", (40, 30)).save(tmp_path / "plain.jpg")
+    pil.new("RGB", (40, 30)).save(tmp_path / "plain.png")
+    names["plain"] = str(tmp_path / "plain.jpg")
+    names["png"] = str(tmp_path / "plain.png")
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync }} from "node:fs";
+const Ex = await import({json.dumps((WEB / "js" / "exif.js").as_uri())});
+const names = {json.dumps(names)};
+const read = ([k, p]) => [k, Ex.jpegOrientation(readFileSync(p))];
+const got = Object.fromEntries(Object.entries(names).map(read));
+const sizes = [1, 3, 6, 8].map((o) => Ex.orientedSize(o, 40, 30));
+const broken = Ex.jpegOrientation(new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00]));
+console.log(JSON.stringify({{ got, sizes, broken }}));
+""",
+    )
+    for o in (1, 3, 6, 8):
+        assert out["got"][f"{o}II"] == o and out["got"][f"{o}MM"] == o
+    assert out["got"]["plain"] == 1 and out["got"]["png"] == 1
+    assert out["sizes"] == [[40, 30], [40, 30], [30, 40], [30, 40]]
+    assert out["broken"] == 1  # 잘린 머리는 1로(읽지 못하면 돌리지 않는다)
+
+
+def _exif_mm(o: int) -> bytes:
+    """큰 끝(Motorola, MM) EXIF — 아이폰 사진이 이 꼴이다.
+    Pillow는 작은 끝으로만 쓰므로 손으로 짠다."""
+    import struct
+
+    ifd = struct.pack(">H", 1) + struct.pack(">HHIHH", 0x0112, 3, 1, o, 0) + struct.pack(">I", 0)
+    return b"Exif\x00\x00" + b"MM\x00\x2a" + struct.pack(">I", 8) + ifd
+
+
+def test_exif_orient_matrix_matches_pillow_transpose(tmp_path):
+    """방향 1~8의 canvas 변환이 Pillow ImageOps.exif_transpose와 화소 자리까지 같다(3×2 그림)."""
+    pil = pytest.importorskip("PIL.Image")
+    ops = pytest.importorskip("PIL.ImageOps")
+    w, h = 3, 2
+    raw = [[(x + 1) * 10 + y for x in range(w)] for y in range(h)]
+    want = {}
+    for o in range(1, 9):
+        img = pil.new("L", (w, h))
+        img.putdata([raw[y][x] for y in range(h) for x in range(w)])
+        ex = img.getexif()
+        ex[0x0112] = o
+        img.info["exif"] = ex.tobytes()
+        t = ops.exif_transpose(img)
+        want[o] = [[t.getpixel((x, y)) for x in range(t.width)] for y in range(t.height)]
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const Ex = await import({json.dumps((WEB / "js" / "exif.js").as_uri())});
+const raw = {json.dumps(raw)};
+const res = {{}};
+for (let o = 1; o <= 8; o++) {{
+  const [W, H] = Ex.orientedSize(o, {w}, {h});
+  const [a, b, c, d, e, f] = Ex.orientMatrix(o, {w}, {h});
+  const grid = Array.from({{ length: H }}, () => new Array(W).fill(-1));
+  for (let y = 0; y < {h}; y++) for (let x = 0; x < {w}; x++) {{
+    const px = x + 0.5, py = y + 0.5;
+    grid[Math.floor(b * px + d * py + f)][Math.floor(a * px + c * py + e)] = raw[y][x];
+  }}
+  res[o] = grid;
+}}
+console.log(JSON.stringify(res));
+""",
+    )
+    for o in range(1, 9):
+        assert out[str(o)] == want[o], o
+
+
+# ── 검색되는 PDF(pdf-writer.js) — 보이지 않는 글자 층을 PyMuPDF로 뽑아 원래 글과 맞춘다 ──
+
+
+def _make_searchable_pdf(tmp_path, pages_spec):
+    """pages_spec: [{w, h, gray, vertical, lines:[{text,bbox}]}] → (PDF 경로, 쪽 크기 pt)."""
+    pil = pytest.importorskip("PIL.Image")
+    specs = []
+    for k, sp in enumerate(pages_spec):
+        fill = 200 if sp["gray"] else (230, 220, 200)
+        img = pil.new("L" if sp["gray"] else "RGB", (sp["w"], sp["h"]), fill)
+        p = tmp_path / f"img{k}.jpg"
+        img.save(p, quality=80)
+        specs.append({**sp, "jpg": str(p)})
+    out_pdf = tmp_path / "out.pdf"
+    out = _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync, writeFileSync }} from "node:fs";
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const specs = {json.dumps(specs, ensure_ascii=False)};
+const pages = specs.map((s) => {{
+  const jpeg = new Uint8Array(readFileSync(s.jpg));
+  const info = W.jpegInfo(jpeg);
+  const pt = W.imagePageSize(s.w, s.h);
+  return {{ image: {{ jpeg, ...info }}, pxWidth: s.w, pxHeight: s.h,
+    ptWidth: pt[0], ptHeight: pt[1],
+    vertical: s.vertical, lines: s.lines }};
+}});
+const bytes = W.makeSearchablePdf(pages, {{ title: "시험 文書" }});
+writeFileSync({json.dumps(str(out_pdf))}, bytes);
+const dims = (p) => [p.image.width, p.image.height,
+  p.image.components, p.ptWidth, p.ptHeight];
+console.log(JSON.stringify({{ size: bytes.length, info: pages.map(dims) }}));
+""",
+    )
+    return out_pdf, out
+
+
+def test_searchable_pdf_text_layer_extracts_horizontal_and_vertical(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    horiz = ["산모퉁이를 돌자 바다가 한눈에", "國之大事 在祀與戎 𠀀字", "짧은 줄"]
+    vert = ["天地玄黃宇宙洪荒", "日月盈昃辰宿列張", "寒來暑往"]
+    spec = [
+        {
+            "w": 1200, "h": 900, "gray": False, "vertical": False,
+            "lines": [{"text": t, "bbox": [100, 100 + 120 * i, 100 + 60 * len(t), 160 + 120 * i]}
+                      for i, t in enumerate(horiz)],
+        },
+        {
+            "w": 900, "h": 1200, "gray": True, "vertical": True,
+            "lines": [{"text": t, "bbox": [700 - 120 * i, 100, 760 - 120 * i, 100 + 110 * len(t)]}
+                      for i, t in enumerate(vert)],
+        },
+    ]
+    pdf_path, out = _make_searchable_pdf(tmp_path, spec)
+    assert out["info"][0][:3] == [1200, 900, 3] and out["info"][1][:3] == [900, 1200, 1]
+    # 300dpi로 본다: 1200px = 4인치 = 288pt
+    assert out["info"][0][3:] == [288, 216]
+    doc = fitz.open(pdf_path)
+    assert doc.page_count == 2
+    assert doc.metadata["title"] == "시험 文書"
+    for page, want, sp in zip(doc, (horiz, vert), spec):
+        assert len(page.get_images()) == 1
+        got = [ln for ln in page.get_text("text").split("\n") if ln.strip()]
+        assert got == want, (got, want)
+        # 글자 층이 줄 상자 자리에 있다: 뽑은 줄마다 가운데 점이 원래 상자(pt로 바꾼) 안
+        s = 72 / 300
+        blocks = page.get_text("dict")["blocks"]
+        spans = [sp_ for b in blocks for ln in b.get("lines", []) for sp_ in ln["spans"]]
+        for line in sp["lines"]:
+            x1, y1, x2, y2 = (v * s for v in line["bbox"])
+            hit = [
+                q for q in spans
+                if q["text"].strip() and x1 <= (q["bbox"][0] + q["bbox"][2]) / 2 <= x2
+                and y1 <= (q["bbox"][1] + q["bbox"][3]) / 2 <= y2
+            ]
+            assert "".join(q["text"] for q in hit).replace(" ", "") == line["text"].replace(" ", "")
+    # 검색: 한자·한글 모두 찾는다
+    assert doc[0].search_for("바다가") and doc[0].search_for("𠀀字")
+    assert doc[1].search_for("宇宙洪荒")
+
+
+def test_searchable_pdf_missing_boxes_and_line_direction(tmp_path):
+    """상자가 없는 줄(LLM 판독)은 쪽 위에 고르게 놓아 검색은 되게 하고,
+    줄 방향은 상자 꼴로 정한다."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const two = [{{ text: "가", bbox: null }}, {{ text: "나", bbox: null }}];
+const filled = W.fillMissingBoxes(two, 1000, 800, false);
+const half = [{{ text: "가", bbox: null }}, {{ text: "나", bbox: [1, 2, 3, 4] }}];
+const filledV = W.fillMissingBoxes(half, 1000, 800, true);
+const dir = [W.lineVertical([0, 0, 10, 100], false), W.lineVertical([0, 0, 100, 10], true),
+  W.lineVertical([0, 0, 50, 52], true), W.lineVertical([0, 0, 50, 52], false)];
+console.log(JSON.stringify({{ filled, filledV, dir }}));
+""",
+    )
+    f = out["filled"]
+    assert len(f) == 2 and all(x["bbox"] for x in f)
+    assert f[0]["bbox"][1] < f[1]["bbox"][1]  # 가로쓰기: 위에서 아래로
+    v = out["filledV"]
+    assert v[1]["bbox"] == [1, 2, 3, 4] and v[0]["bbox"][0] > 500  # 세로쓰기: 오른쪽부터
+    assert out["dir"] == [True, False, True, False]  # 정사각형에 가까우면 쪽 방향을 따른다
+
+
+def test_searchable_pdf_uses_corrected_text_on_recognizer_boxes(tmp_path):
+    """PDF 글자 층은 사람이 고친 글을 쓰고, 줄 수가 같을 때만 인식기 상자에 놓는다."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const lines = [{{ text: "天地", bbox: [0, 0, 10, 20] }}, {{ text: "玄皇", bbox: [20, 0, 30, 20] }}];
+const a = W.pageTextLines(["天地", "玄黃"].join(String.fromCharCode(10)), lines);
+const b = W.pageTextLines(["天地", "玄", "黃"].join(String.fromCharCode(10)), lines);
+console.log(JSON.stringify([a, b]));
+""",
+    )
+    same, more = out
+    assert same["placed"] and same["lines"][1] == {"text": "玄黃", "bbox": [20, 0, 30, 20]}
+    assert not more["placed"] and [x["bbox"] for x in more["lines"]] == [None, None, None]
+
+
+# ── 로컬 앱으로 이어 작업(local-export.js) — L2·L3는 로컬 앱 스키마로 검증한다 ──
+
+
+def _local_export(tmp_path, items):
+    return _run_node_js(
+        tmp_path,
+        f"""
+const X = await import({json.dumps((WEB / "js" / "local-export.js").as_uri())});
+const items = {json.dumps(items, ensure_ascii=False)};
+for (const it of items) if (it.file) it.file = {{ fake: true }};
+const r = X.buildExport(items, {{ created: "2026-11-29T00:00:00Z" }});
+const brief = (f) => (f.need ? {{ name: f.name, need: f.need.kind, item: f.need.item.name }}
+  : {{ name: f.name, text: f.text }});
+const files = r.files.map(brief);
+// 그림·PDF의 sha256은 브라우저가 바이트를 채운 뒤 셈한다 — 여기서는 이름마다 가짜 값
+const needs = r.files.filter((f) => f.need);
+const hashes = Object.fromEntries(needs.map((f) => [f.name, "h:" + f.name]));
+const manifest = X.withHashes(r.manifest, hashes);
+console.log(JSON.stringify({{ manifest, files }}));
+""",
+    )
+
+
+def _validator(name):
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads((ROOT / "schemas" / "source_repo" / name).read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(schema)
+
+
+IVS_LINE = "葛" + chr(0xE0100) + "城"  # 葛 + 이체자 선택자 VS17 + 城 (세 코드포인트, 두 글자)
+COMB_LINE = "가" + chr(0x0301) + "나"  # 가 + 결합 예음 부호 + 나 (NFC로 합쳐지지 않는 조합)
+
+
+def test_local_export_l2_l3_validate_against_local_schemas(tmp_path):
+    nl = chr(10)
+    items = [
+        {  # PDF 3쪽째 — 세로, 엔진 판독, 한 줄 고침
+            "name": "책.pdf", "kind": "pdf", "fileKey": "k1", "page": 3, "pageCount": 9,
+            "file": True,
+            "imgW": 1200, "imgH": 1600, "status": "done", "proofed": True,
+            "engine": {"id": "koten", "name": "NDL古典籍OCR-Lite 1.4.3", "version": "1.4.3"},
+            "lines": [
+                {"text": "天地玄", "bbox": [900, 100, 960, 400], "conf": [0.99, 0.5, 1.0]},
+                {"text": "𠀀字", "bbox": [800, 100, 860, 300], "conf": [0.9, 0.97]},
+            ],
+            "text": "天地玄" + nl + "𠀀子",
+            "translation": "하늘과 땅", "trMeta": "Claude · m", "trSource": "다른 원문",
+        },
+        {  # 같은 PDF 5쪽째 — 같은 권
+            "name": "책.pdf", "kind": "pdf", "fileKey": "k1", "page": 5, "pageCount": 9,
+            "file": True, "imgW": 1200, "imgH": 1600, "status": "done",
+            "engine": {"id": "koten", "version": "1.4.3"},
+            # 이체자 선택자(IVS)·결합 문자가 붙은 글자가 있는 줄
+            # — 글은 정규화 없이 그대로, characters는 null
+            "text": "黃" + nl + IVS_LINE + nl + COMB_LINE,
+            "lines": [
+                {"text": "黃", "bbox": [900, 100, 960, 160], "conf": [0.9]},
+                {"text": IVS_LINE, "bbox": [800, 100, 860, 300], "conf": [0.9, 0.9, 0.9]},
+                {"text": COMB_LINE, "bbox": [700, 100, 760, 300], "conf": [0.9, 0.9, 0.9]},
+            ],
+        },
+        {  # 돌린 사진 — LLM 판독(상자 없음), 줄을 하나 더함
+            "name": "사진-1.jpg", "kind": "image", "ext": "jpg", "orient": 6, "file": True,
+            "imgW": 800, "imgH": 1000, "status": "done",
+            "engine": {"id": "llm", "provider": "openai", "model": "gpt-x"},
+            "lines": [{"text": "가나", "bbox": None}],
+            "text": "가나" + nl + "다",
+        },
+        {  # 새로 고친 뒤(원본 파일 없음), 옛 결과라 그림 크기도 없음
+            "name": "옛.png", "kind": "image", "ext": "png", "status": "done",
+            "lines": [{"text": "라", "bbox": None}], "text": "라",
+        },
+    ]
+    out = _local_export(tmp_path, items)
+    m = out["manifest"]
+    files = {f["name"]: f for f in out["files"]}
+    assert m["format"] == "ctb-web-export" and m["format_version"] == 1
+    assert [p["part_id"] for p in m["parts"]] == ["vol1", "vol2"]
+    assert m["parts"][0]["source"] == "pdf/vol1_책.pdf"
+    assert files["pdf/vol1_책.pdf"]["need"] == "pdf"
+    got = [(p["part_id"], p["page_number"]) for p in m["pages"]]
+    assert got == [("vol1", 3), ("vol1", 5), ("vol2", 1), ("vol2", 2)]
+    p0, p1, p2, p3 = m["pages"]
+    assert p0["edited_lines"] == 1 and p0["proofed"] and p0["translation_stale"]
+    assert p2["image"] == "images/vol2_p0001.jpg" and p2["exif_orientation"] == 6
+    # 돌린 사진은 원본 바이트도 함께(다시 인코딩한 것만 남기면 되돌릴 수 없다)
+    assert p2["image_original"] == "images/orig/vol2_p0001.jpg"
+    assert files["images/orig/vol2_p0001.jpg"]["need"] == "image_orig"
+    assert p2["line_count_mismatch"]
+    assert p2["edited_lines"] is None
+    assert p3["image"] is None and p3["missing_image"] and p3["layout"] is None
+    # 무결성: 권의 PDF와 쪽 그림마다 sha256
+    assert m["parts"][0]["sha256"] == "h:pdf/vol1_책.pdf"
+    assert p2["image_sha256"] == "h:images/vol2_p0001.jpg"
+    assert p2["image_original_sha256"] == "h:images/orig/vol2_p0001.jpg"
+    assert p3["image_sha256"] is None
+    # 고친 글: 교정한 쪽만 corrected_text(인식 글은 L2에 있으니 겹쳐 두지 않는다)
+    assert p0["corrected_text"] == "text/vol1_p0003.txt"
+    assert p1["corrected_text"] is None and "text/vol1_p0005.txt" not in files
+    assert p2["corrected_text"] == "text/vol2_p0001.txt"
+    assert all("text" not in p for p in m["pages"])
+    assert files["text/vol1_p0003.txt"]["text"] == "天地玄" + nl + "𠀀子"
+    assert files["translation/vol1_p0003.txt"]["text"] == "하늘과 땅"
+    l2 = _validator("ocr_page.schema.json")
+    l3 = _validator("layout_page.schema.json")
+    n2 = n3 = 0
+    for name, f in files.items():
+        if name.startswith("ocr/"):
+            doc = json.loads(f["text"])
+            assert not list(l2.iter_errors(doc)), (name, [e.message for e in l2.iter_errors(doc)])
+            n2 += 1
+        if name.startswith("layout/"):
+            doc = json.loads(f["text"])
+            assert not list(l3.iter_errors(doc)), (name, [e.message for e in l3.iter_errors(doc)])
+            n3 += 1
+    assert (n2, n3) == (4, 3)
+    first = json.loads(files["ocr/vol1_p0003.json"]["text"])
+    assert first["ocr_engine"] == "ndlkotenocr-lite-web@1.4.3"
+    assert first["ocr_config"]["direction"] == "vertical_rtl"
+    # ocr_config는 스키마가 이름을 적은 키만
+    cfg_schema = _validator("ocr_page.schema.json").schema["properties"]["ocr_config"]
+    allowed = set(cfg_schema["oneOf"][1]["properties"])
+    assert set(first["ocr_config"]) <= allowed
+    line = first["ocr_results"][0]["lines"][1]
+    assert line["text"] == "𠀀字"  # L2는 인식기 원문(고친 글은 text/)
+    assert [c["char"] for c in line["characters"]] == ["𠀀", "字"]
+    p5 = json.loads(files["ocr/vol1_p0005.json"]["text"])["ocr_results"][0]["lines"]
+    assert [x["text"] for x in p5] == ["黃", IVS_LINE, COMB_LINE]  # 정규화하지 않았다
+    assert p5[0]["characters"] and p5[1]["characters"] is None and p5[2]["characters"] is None
+    assert json.loads(files["ocr/vol2_p0001.json"]["text"])["ocr_engine"] == "llm:openai/gpt-x"
+    lay = json.loads(files["layout/vol1_p0003.json"]["text"])
+    assert lay["blocks"][0]["bbox"] == [800, 100, 960, 400]
+
+
+def test_searchable_pdf_font_glyphs_have_area(tmp_path):
+    """글자 층 글꼴의 모든 글자가 넓이 있는 모양(글자 칸 네모)을 가진다.
+
+    빈 모양이면 Chrome(PDFium)이 글자 상자를 0 크기로 잡아, 돌려 쓴 세로 줄을 고르지도 찾지도 못했다
+    (2026-11-29 headless Chrome 실측 — 가로 줄은 됐다).
+    글자 층은 Tr 3(보이지 않음)이라 모양이 화면에 나오지 않는다.
+    글자가 많아 짧은 loca가 넘치면 긴 loca로 바뀌는 자리도 본다.
+    """
+    import struct
+
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+console.log(JSON.stringify([5, 6000].map((n) => Array.from(W.glyphlessFont(n)))));
+""",
+    )
+    for n, raw in zip((5, 6000), out):
+        font = bytes(raw)
+        k = struct.unpack(">H", font[4:6])[0]
+        tabs = {}
+        for i in range(k):
+            tag, _, off, ln = struct.unpack(">4sIII", font[12 + 16 * i : 28 + 16 * i])
+            tabs[tag.decode()] = font[off : off + ln]
+        long_loca = struct.unpack(">h", tabs["head"][50:52])[0] == 1
+        assert long_loca == (n == 6000)
+        num = struct.unpack(">H", tabs["maxp"][4:6])[0]
+        assert num == n
+        fmt, size = (">I", 4) if long_loca else (">H", 2)
+        mul = 1 if long_loca else 2
+        raw_loca = tabs["loca"]
+        loca = [
+            struct.unpack(fmt, raw_loca[size * i : size * (i + 1)])[0] * mul for i in range(n + 1)
+        ]
+        assert loca[-1] == len(tabs["glyf"])
+        for i in range(n):
+            g = tabs["glyf"][loca[i] : loca[i + 1]]
+            assert len(g) >= 10, (n, i)
+            contours, x0, y0, x1, y1 = struct.unpack(">hhhhh", g[:10])
+            assert contours == 1 and x1 > x0 and y1 > y0, (n, i)
+
+
+_GEMINI_MODELS = [
+    "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3-flash-preview",
+    "gemini-3-pro-preview", "gemini-3.1-pro-preview", "gemini-2.5-flash", "gemini-2.5-pro",
+    "gemini-2.0-flash", "models/gemini-4-hydrogen", "나중-모델",
+]
+
+
+def test_web_gemini_thinking_matches_local_provider(tmp_path):
+    """웹 판이 Gemini를 부를 때의 사고 설정이 로컬 앱과 같다
+    (gemini_provider._build_thinking_config, D-159).
+
+    웹 판은 사고를 끈다(D-074 — 판독·번역은 사고 없이).
+    3 세대 이후는 thinkingLevel(끌 수 없어 최저 단계), 2.5 이하는 thinkingBudget 0,
+    Pro 2.5는 0을 거부하므로 보내지 않는다.
+    사고를 안 끄면 사고 토큰이 maxOutputTokens를 먹어 JSON 답이 잘린다.
+    """
+    import types as _types
+
+    from llm.providers.gemini_provider import GeminiProvider
+
+    fake = _types.SimpleNamespace(ThinkingConfig=lambda **kw: kw)
+    want = {}
+    for m in _GEMINI_MODELS:
+        short = m.split("/", 1)[1] if m.startswith("models/") else m
+        cfg = GeminiProvider._build_thinking_config(fake, short, False, 0)
+        # REST 이름으로 옮긴다(파이썬 SDK는 thinking_level·thinking_budget)
+        rest = {"thinking_level": "thinkingLevel", "thinking_budget": "thinkingBudget"}
+        want[m] = None if cfg is None else {rest[k]: v for k, v in cfg.items()}
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const models = {json.dumps(_GEMINI_MODELS)};
+const got = Object.fromEntries(models.map((m) => [m, L.geminiThinkingConfig(m)]));
+const prov = {{ id: "gemini", api_base: "https://g.example/v1beta" }};
+const req = (m) => L.buildRequest(prov, {{ key: "k", model: m, system: "s", user: "u" }});
+const body = (m) => JSON.parse(req(m).init.body);
+console.log(JSON.stringify({{ got, hyd: body("gemini-4-hydrogen"), pro: body("gemini-2.5-pro") }}));
+""",
+    )
+    assert out["got"] == want
+    assert want["gemini-4-hydrogen"] == {"thinkingLevel": "low"}
+    assert want["gemini-2.5-flash"] == {"thinkingBudget": 0}
+    assert out["hyd"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingConfig" not in out["pro"]["generationConfig"]
+
+
+def test_hangul_kind_warns_hanja_is_dropped():
+    """「순한글 문헌」 카드가 한자는 빠진다고 미리 말한다.
+
+    그 엔진(korean_PP-OCRv5_mobile_rec)의 글자표에 한자가 0자라, 국한문 쪽을 읽으면
+    한자가 아무 표시 없이 빠지고 앞뒤 글이 붙는다
+    (국한문 논문 15쪽 실측: 한글 CER 3.2%, 한자 100% 누락). 가리키는 카드도 있어야 한다.
+    """
+    src = (WEB / "js" / "app.js").read_text(encoding="utf-8")
+    m = re.search(r'id: "hangul",[^}]*?note: "([^"]*)"', src, re.S)
+    assert m, "순한글 카드 정의를 찾지 못했다"
+    assert "한자는 읽지 못하고 빠집니다 — 한자가 섞이면 「한자가 섞인 논문·그 밖」" in m.group(1)
+    assert 'title: "한자가 섞인 논문·그 밖"' in src
