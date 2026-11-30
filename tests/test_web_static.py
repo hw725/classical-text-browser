@@ -1876,7 +1876,8 @@ def test_mdclean_removes_running_heads_and_page_numbers(tmp_path):
     # [p.N] 표지: 읽은 쪽 번호를 쓴다. 쪽을 넘어 이어지는 문단 안에서는 글 사이에 들어간다
     mk = _mdclean(tmp_path, _md_book(), {"pageNumbers": "mark"})["markdown"]
     assert "[p.93]" in mk and "[p.96]" in mk
-    assert "차례로 본다 [p.94] 면 다음과 같다." in mk
+    # 「면」은 조사·어미 조각이라 앞 줄에 붙고, 쪽 표지는 낱말을 가르지 않게 그 낱말 뒤에 선다
+    assert "차례로 본다면 [p.94] 다음과 같다." in mk
     keep = _mdclean(tmp_path, _md_book(), {"pageNumbers": "keep"})["markdown"]
     assert "- 9 3 -" in keep and "玄同" not in keep  # 쪽 번호만 남기고 머리말은 지운다
 
@@ -1893,7 +1894,7 @@ def test_mdclean_paragraphs_join_and_split_by_geometry(tmp_path):
     # 짧게 끝난 줄 뒤는 새 문단, 들여쓴 줄도 새 문단. 쪽을 넘어 이어진다(쪽 번호·머리말은 빠진 채)
     assert (
         "그는 젊어서 과거에 여러 번 응시했으나 낙방하고 문학에 전념하게 된다. "
-        "그 과정을 차례로 본다 면 다음과 같다."
+        "그 과정을 차례로 본다면 다음과 같다."
     ) in paras
     # 줄 간격이 벌어진 자리도 새 문단
     assert "그의 집안은 명문이었지만 점차 몰락하여 벼슬길이 막히게 된다." in paras
@@ -1993,3 +1994,76 @@ def test_clean_md_menu_name():
     assert m and m.group(1) == "정리본 (.md)"
     assert m.group(2) == "레이아웃 개행·머리말·쪽 번호를 걷고 제목은 살린 마크다운"
     assert "AI로 다듬기" in html
+
+
+def test_mdclean_line_join_spacing_uses_document_evidence(tmp_path):
+    """줄 이음 자리의 띄어쓰기를 같은 문서 안의 증거로 정한다(AI 없음).
+
+    한글 조판은 낱말 가운데서도 줄을 바꾸므로 늘 띄우면 「아 직」「문인 들의」가 된다. 순서:
+    ① 증거 — 문서 안에 붙인 꼴(아직)이 많으면 붙이고 띄운 꼴(그 과정)이 많으면 띄운다
+    ② 조사·어미 — 증거가 없고 다음 조각이 1~2자 조사·어미 꼴(들의)이면 붙인다
+    ③ 기본 — 그 밖은 띄운다. 판정 종류를 센다(목록 규칙은 틀릴 수 있어 얼마나 기댔는지 보이려고).
+    """
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const corpus = [
+  "아직 이루어지지 않았다", "아직도 모른다", "그 과정을 본다", "그 과정은 길다", "天地",
+];
+const J = M.makeJoiner(corpus);
+const r = (a, b) => {{
+  const o = J.join(a, b);
+  return {{ text: o.text, kind: o.kind }};
+}};
+console.log(JSON.stringify({{
+  ev_join: r("연구는 아", "직 이루어지지"),
+  ev_space: r("차례로 그", "과정을 본다"),
+  particle: r("주위 문인", "들의 문집"),
+  dflt: r("명문", "학자가 되었다"),
+  cjk: r("天地玄", "黃宇"),
+  punct: r("끝났다.", "다음"),
+  counts: J.counts,
+}}));
+""",
+    )
+    assert out["ev_join"] == {"text": "연구는 아직 이루어지지", "kind": "evidence"}
+    assert out["ev_space"] == {"text": "차례로 그 과정을 본다", "kind": "evidence"}
+    assert out["particle"] == {"text": "주위 문인들의 문집", "kind": "particle"}
+    assert out["dflt"] == {"text": "명문 학자가 되었다", "kind": "default"}
+    assert out["cjk"]["text"] == "天地玄黃宇"
+    assert out["punct"]["text"] == "끝났다. 다음"
+    assert out["counts"]["evidence"] == 2 and out["counts"]["particle"] == 1
+
+
+def test_mdclean_reports_join_kinds(tmp_path):
+    """buildCleanMarkdown이 이음 자리마다 판정 종류를 세고, 이음 자리를 보고에 남긴다(실측용)."""
+    page = _md_page(1, [
+        ("이 글은 아직 다루지 않은 문인의 시를 살핀다. 그 주위 문인", 150, _FULL, 0),
+        ("들의 문집도 함께 본다. 연구는 아", 150, _FULL, 10),
+        ("직 이루어지지 않았다.", 150, 400, 10),
+    ], head=None)
+    out = _mdclean(tmp_path, [page])
+    assert "주위 문인들의 문집도" in out["markdown"]
+    assert "연구는 아직 이루어지지" in out["markdown"]
+    rep = out["report"]
+    assert rep["joins"]["evidence"] == 1 and rep["joins"]["particle"] == 1
+    sites = [(s["a"], s["b"], s["joined"], s["kind"]) for s in rep["joinSites"]]
+    assert sites == [("문인", "들의", True, "particle"), ("아", "직", True, "evidence")]
+
+
+def test_mdclean_ai_polish_fixes_join_spacing_and_space_only_is_same(tmp_path):
+    """AI 다듬기 지시문은 줄 이음 자리의 띄어쓰기도 고치라고 한다.
+    대조는 공백을 빼고 하므로 띄어쓰기만 바꾼 답은 「같음」이다
+    (글자가 바뀐 답만 고르기 창을 띄운다)."""
+    out = _run_node_js(
+        tmp_path,
+        f"""
+const M = await import({json.dumps((WEB / "js" / "mdclean.js").as_uri())});
+const a = "연구는 아 직 이루어지지 않았다. 주위 문인 들의 문집";
+const b = "연구는 아직 이루어지지 않았다. 주위 문인들의 문집";
+console.log(JSON.stringify({{ sys: L.POLISH_SYSTEM, cmp: M.compareMarkdown(a, b) }}));
+""",
+    )
+    assert "줄을 이은 자리" in out["sys"] and "띄어쓰기" in out["sys"]
+    assert out["cmp"]["same"] is True

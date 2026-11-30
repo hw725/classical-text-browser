@@ -46,6 +46,77 @@ export function joinText(a, b) {
   return CJK.test(last) || CJK.test(first) ? x + y : `${x} ${y}`;
 }
 
+// ── 줄 이음 자리의 띄어쓰기(한글끼리) ──
+//
+// 한글 조판은 낱말 가운데서도 줄을 바꾼다(「아 / 직」「낙 / 방하자」). 늘 띄우면 낱말이 쪼개지고 늘 붙이면 낱말이 붙는다.
+// 그래서 같은 문서 안에서 증거를 찾는다. ① 낱말 증거: 붙인 꼴 AB가 한 어절로 나온 수와 「A B」로 띄어 나온 수를 견준다.
+// ② 조각 증거: 이음 자리 앞뒤 두 자씩(합 3자 이상)이 어절 안에 붙어 나온 수와 어절 경계를 사이에 두고 나온 수를 견준다.
+// ③ 조사·어미: 증거가 없고 다음 줄 첫 어절이 1~2자 조사·어미 꼴이면 붙인다 — 한국어에서 조사·어미는 앞말에 붙여 쓰고
+//    홀로 어절이 되지 않는다(한글 맞춤법 제41항, 표준국어대사전의 조사·어미 형태). 「이」「한」「하」처럼 낱말 머리일 수도
+//    있는 꼴이 섞여 있어 틀릴 수 있다 — 그래서 판정 종류를 세어 보고에 둔다. ④ 그 밖은 띄운다.
+const PARTICLES = new Set([
+  // 한 자 — 격조사·보조사·어미의 머리
+  ..."을를이가은는의에도만와과로들다고며서게지면나요하했한된되",
+  // 두 자
+  "에서", "으로", "에게", "까지", "부터", "처럼", "보다", "마다", "이나", "이며", "이고", "이다", "였다", "했다",
+  "한다", "된다", "하고", "하여", "하며", "하는", "하게", "해서", "에는", "에도", "와는", "과는", "으며", "들의",
+  "들은", "들이", "들을", "들과", "들도", "으나", "는데", "었다", "였고", "있다", "없다",
+]);
+const HANGUL = /[가-힣]/;
+
+/**
+ * 문서 전체의 줄들로 이음 판정기를 만든다.
+ * 입력: 줄 글 목록(문서의 모든 본문 줄). 출력: { join(a, b) → {text, kind, joined}, counts }
+ *   kind: evidence(문서 안 낱말 증거) · fragment(이음 자리 앞뒤 두 자 조각 증거) · particle(조사·어미 목록) · default(띄움) · cjk(한자·가나는 붙임) · other(문장부호 등, 띄움)
+ */
+export function makeJoiner(rows, { defaultJoin = false } = {}) {
+  const tokCount = new Map();
+  const pairs = [];
+  const toks = [];
+  for (const row of rows) {
+    const t = String(row || "").split(/\s+/).filter(Boolean);
+    t.forEach((w, i) => {
+      tokCount.set(w, (tokCount.get(w) || 0) + 1);
+      toks.push(w);
+      if (i) pairs.push([t[i - 1], w]);
+    });
+  }
+  const counts = { evidence: 0, fragment: 0, particle: 0, default: 0, cjk: 0, other: 0 };
+  const decide = (A, B) => {
+    // ① 낱말 증거
+    const j = tokCount.get(A + B) || 0;
+    const s = pairs.reduce((n, [p, q]) => n + (p === A && q === B ? 1 : 0), 0);
+    if (j !== s) return { joined: j > s, kind: "evidence" };
+    // ② 조각 증거(앞뒤 두 자씩, 합 3자 이상일 때만 — 두 자 꼴은 우연히 겹치는 일이 많다)
+    const left = Array.from((A.match(/[가-힣]+$/) || [""])[0]).slice(-2).join("");
+    const right = Array.from((B.match(/^[가-힣]+/) || [""])[0]).slice(0, 2).join("");
+    if (left.length + right.length >= 3) {
+      const glued = left + right;
+      const jp = toks.reduce((n, w) => n + (w.includes(glued) ? 1 : 0), 0);
+      const sp = pairs.reduce((n, [p, q]) => n + (p.endsWith(left) && q.startsWith(right) ? 1 : 0), 0);
+      if (jp !== sp) return { joined: jp > sp, kind: "fragment" };
+    }
+    // ③ 조사·어미 조각
+    const core = B.replace(/[^\p{L}]+$/u, "");
+    if (core.length <= 2 && PARTICLES.has(core)) return { joined: true, kind: "particle" };
+    return { joined: defaultJoin, kind: "default" };
+  };
+  function join(a, b) {
+    const x = String(a || "").replace(/\s+$/, "");
+    const y = String(b || "").replace(/^\s+/, "");
+    if (!x || !y) return { text: x || y, kind: "other", joined: false };
+    const last = Array.from(x).pop();
+    const first = Array.from(y)[0];
+    let r;
+    if (CJK.test(last) || CJK.test(first)) r = { joined: true, kind: "cjk" };
+    else if (!HANGUL.test(last) || !HANGUL.test(first)) r = { joined: false, kind: "other" };
+    else r = decide(x.split(/\s+/).pop(), y.split(/\s+/)[0]);
+    counts[r.kind]++;
+    return { text: r.joined ? x + y : `${x} ${y}`, ...r };
+  }
+  return { join, counts };
+}
+
 // 제목 번호 꼴 — 처음 나온 차례가 곧 수준이다(Ⅰ.이 먼저 나오면 #, 그 안의 1.은 ##)
 const NUMBERING = [
   ["chapter", /^제\s*[\d一二三四五六七八九十]+\s*[장편부]/],
@@ -205,6 +276,13 @@ export function buildCleanMarkdown(pages, opts = {}) {
     });
   }
 
+  // ── 이음 판정기: 문서 전체의 본문 줄이 증거다 ──
+  const joiner = makeJoiner([
+    ...flow.flatMap((x) => x.body.map((r) => r.text)),
+    ...info.filter((x) => x.mode === "keep").flatMap((x) => x.texts),
+  ], { defaultJoin: opts.joinDefault === "join" });
+  report.joinSites = [];
+
   // ── 문단 만들기(쪽을 넘어 잇는다) ──
   const blocks = []; // { kind: "p" | "h" | "keep" | "mark", text, ... }
   let cur = null; // 이어 붙는 중인 문단
@@ -237,19 +315,40 @@ export function buildCleanMarkdown(pages, opts = {}) {
       const r = b[i];
       const isPnumKept = mode === "keep" && x.pnum && r === x.pnum.row;
       let cont = false;
+      let sameRow = false;
       if (cur && prev && !r.heading && !prev.heading && !isPnumKept && cur.kind === "p") {
         if (i === 0) {
           // 쪽이 바뀐 자리: 앞 쪽 끝줄이 찼고 이 쪽 첫 줄이 들여 쓰이지 않았으면 잇는다
           cont = prev.full && !(r.x0 > x.L + 0.6 * hMed) && !r.foot;
         } else {
-          const sameRow = Math.abs(r.y0 - prev.y0) < 0.5 * hMed;
+          sameRow = Math.abs(r.y0 - prev.y0) < 0.5 * hMed;
           const indent = r.x0 > x.L + 0.6 * hMed && r.x0 > prev.x0 + 0.6 * hMed;
           cont = sameRow || (prev.full && !indent && r.y0 - prev.y1 <= gapBreak && !r.foot);
         }
       }
       if (cont) {
-        // [p.N] 표지는 쪽이 바뀐 자리에, 이어지는 문단 글 사이에 넣는다
-        cur.text = joinText(markPending ? joinText(cur.text, markPending) : cur.text, r.text);
+        const j = joiner.join(cur.text, r.text);
+        {
+          report.joinSites.push({
+            page: x.page.pageNo,
+            a: cur.text.replace(/\s+$/, "").split(/\s+/).pop(),
+            b: r.text.trim().split(/\s+/)[0],
+            joined: j.joined,
+            kind: j.kind,
+            sameRow, // 같은 줄의 다른 상자(줄 바꿈 자리가 아니다)
+          });
+        }
+        // [p.N] 표지는 쪽이 바뀐 자리에, 이어지는 문단 글 사이에 넣는다. 낱말을 붙인 자리면 낱말 가운데에 끼우지 않고
+        // 그 낱말 뒤에 둔다 — 「본다[p.94]면」이면 「본다면」으로 찾을 수 없다
+        if (markPending && j.joined) {
+          const rest = r.text.trim();
+          const sp = rest.search(/\s/);
+          const head = sp < 0 ? rest : rest.slice(0, sp);
+          const tail = sp < 0 ? "" : rest.slice(sp).trim();
+          cur.text = `${cur.text.replace(/\s+$/, "")}${head} ${markPending}${tail ? ` ${tail}` : ""}`;
+        } else if (markPending) {
+          cur.text = `${cur.text.replace(/\s+$/, "")} ${markPending} ${r.text.trim()}`;
+        } else cur.text = j.text;
         markPending = null;
         prev = r;
         continue;
@@ -287,6 +386,7 @@ export function buildCleanMarkdown(pages, opts = {}) {
       out.push(escapeStart(bl.text));
     } else out.push(bl.text);
   }
+  report.joins = { ...joiner.counts };
   return { markdown: `${out.join("\n\n")}\n`, report };
 }
 
