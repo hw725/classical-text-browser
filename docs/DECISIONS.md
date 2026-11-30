@@ -9594,8 +9594,12 @@ thinking」 표)상 현행 모델은 필드가 없으면 adaptive 사고가 켜�
    바뀐 것은 assistant의 document 블록·user text의 citations·temperature/top_p/top_k가 400이 된 것뿐이고, 웹 판은 셋 다 보내지
    않으며 응답 모양은 같다. 사고 끄기 필드가 옛 판에서 받아들여지는지는 문서로 확인되지 않았다.
 
-**미검증.** 실호출은 하지 않았다(가짜 없이 요청 모양만 시험). 로컬 표(`src/llm/anthropic_thinking_off.json`)와 이름 전부를
-대조하는 시험은 D-160이 main에 들어간 뒤 rebase해서 더한다.
+3. **표는 로컬 정본(`src/llm/anthropic_thinking_off.json`, D-160)과 같은 이름 목록을 옮겨 둔다.** 처음에는 세대 규칙(정규식)으로
+   골라 표에 없는 `claude-mythos-1`·`claude-fable-6`에도 effort low를 보냈고 앞뒤 공백을 정리하지 않았다 — 대조 시험이
+   이것을 잡아(고치기 전 실패 확인) 로컬과 같은 정확 일치로 바꿨다. 웹 판은 정적 배포라 그 JSON을 읽지 못한다.
+
+**미검증.** 실호출은 하지 않았다(요청 모양만 시험).
 
 **시험.** `tests/test_web_static.py::test_anthropic_request_turns_thinking_off_per_model`(고치기 전 실패 확인 — 함수 없음,
-판 2023-06-01).
+판 2023-06-01), `::test_web_anthropic_thinking_off_matches_local_table`(표의 19개 이름 × 그대로·날짜 꼬리·대문자·공백,
+표에 없는 가까운 이름 15개 — 로컬 `thinking_off_config`와 같은 값).

@@ -2080,7 +2080,7 @@ def test_anthropic_request_turns_thinking_off_per_model(tmp_path):
 const names = [
   "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8",
   "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-sonnet-4-5",
-  "claude-haiku-4-5-20251001", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-1",
+  "claude-haiku-4-5-20251001", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5",
   "claude-3-5-sonnet-20241022", "something-else",
 ];
 const off = Object.fromEntries(names.map((n) => [n, L.anthropicThinkingOff(n)]));
@@ -2099,7 +2099,7 @@ console.log(JSON.stringify({ off, s55: body("claude-sonnet-5-5"), o55: body("cla
               "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5",
               "claude-sonnet-4-5", "claude-haiku-4-5-20251001"):
         assert off[n] == {"thinking": {"type": "disabled"}}, n
-    for n in ("claude-opus-5-5", "claude-fable-5-2", "claude-mythos-1"):
+    for n in ("claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5"):
         assert off[n] == {"output_config": {"effort": "low"}}, n
     assert off["claude-3-5-sonnet-20241022"] == {} and off["something-else"] == {}
     assert out["s55"]["thinking"] == {"type": "between_tools"}
@@ -2240,3 +2240,40 @@ def test_mdclean_punctuation_only_edge_line_is_not_a_running_head(tmp_path):
     out = _mdclean(tmp_path, [page(n) for n in (1, 2, 3)])
     assert out["report"]["headers"] == []
     assert out["markdown"].count(".”") == 3
+
+
+def test_web_anthropic_thinking_off_matches_local_table(tmp_path):
+    """웹 판 `anthropicThinkingOff`가 로컬 앱의 표(`src/llm/anthropic_thinking_off.json`, D-160)와
+    이름마다 같은 값을 내는가(D-161). 표의 이름 전부를 그대로·날짜 접미·대문자·앞뒤 공백으로 넣고,
+    표에 없는 가까운 이름(다른 판·접두어·꼬리)은 둘 다 아무것도 보내지 않아야 한다 —
+    표에 없는 모델에 끄는 값을 보내면 400으로 호출이 통째로 죽는다."""
+    src = ROOT / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    from llm.providers.anthropic_provider import AnthropicProvider
+
+    raw = json.loads((src / "llm" / "anthropic_thinking_off.json").read_text(encoding="utf-8"))
+    table = [n for names in raw["models"].values() for n in names]
+    near = [
+        "claude-mythos-1", "claude-mythos-6", "claude-fable-6", "claude-fable-5-3",
+        "claude-opus-5-6", "claude-opus-4", "claude-opus-4-9", "claude-haiku-5",
+        "claude-sonnet-4", "claude-sonnet-5-5-x", "claude-sonnet-5-55", "claude-mythos",
+        "claude-3-5-sonnet-20241022", "gpt-6", "",
+    ]
+    names = []
+    for n in table:
+        names += [n, n + "-20260101", n.upper(), "  " + n + " "]
+    names += near
+    out = _run_node_js(
+        tmp_path,
+        "const names = " + json.dumps(names) + ";\n"
+        "console.log(JSON.stringify(names.map((n) => L.anthropicThinkingOff(n))));\n",
+    )
+    bad = [
+        (n, web, AnthropicProvider.thinking_off_config(n))
+        for n, web in zip(names, out)
+        if web != AnthropicProvider.thinking_off_config(n)
+    ]
+    assert not bad, bad
+    assert len(table) == 19
+    assert all(AnthropicProvider.thinking_off_config(n) == {} for n in near)

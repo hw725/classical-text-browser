@@ -115,22 +115,31 @@ export function geminiThinkingConfig(model) {
  *   - Haiku 5.5·Opus 5·Sonnet 5·Opus 4.8/4.7/4.6/4.5·Sonnet 4.6/4.5·Haiku 4.5: {type:"disabled"}
  *   - Opus 5.5·Fable·Mythos: 끌 수 없다(둘 다 400) → output_config.effort "low"로 줄인다
  *   - 모르는 이름: 아무것도 보내지 않는다(틀린 필드는 400이 된다)
- * 입력: 모델 이름(날짜 꼬리 허용). 출력: 요청 본문에 섞을 객체({} 가능)
+ * 표의 정본은 로컬 앱의 `src/llm/anthropic_thinking_off.json`(D-160)이다. 웹 판은 정적 배포라 그 파일을
+ * 읽지 못해 이름 목록을 여기 옮겨 두고, `tests/test_web_static.py::test_web_anthropic_thinking_off_matches_local_table`이
+ * 표의 이름 전부로 두 쪽이 같은지 본다(D-161). 이름은 앞뒤 공백·대소문자·날짜 꼬리(-20251001)를 정리한 뒤
+ * **정확히** 맞춘다 — 접두어나 세대 규칙으로 맞추면 claude-sonnet-5가 sonnet-5-5를 잡거나, 표에 없는
+ * 새 판(fable-6 등)에 값을 보내 400이 난다.
+ * 입력: 모델 이름(날짜 꼬리 허용). 출력: 요청 본문에 섞을 새 객체({} 가능)
  */
+const ANTHROPIC_THINKING_OFF = {
+  between_tools: ["claude-sonnet-5-5"],
+  disabled: [
+    "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7",
+    "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5",
+  ],
+  effort_low: [
+    "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+    "claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5", "claude-mythos-preview",
+  ],
+};
 export function anthropicThinkingOff(model) {
-  const name = String(model || "").toLowerCase();
-  const m = /^claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?!\d)/.exec(name);
-  if (!m) return {};
-  const [, fam, major, minor] = m;
-  const v = major ? `${major}.${minor || 0}` : "";
-  if (fam === "fable" || fam === "mythos" || (fam === "opus" && v === "5.5")) return { output_config: { effort: "low" } };
-  if (fam === "sonnet" && v === "5.5") return { thinking: { type: "between_tools" } };
-  const disabled = {
-    haiku: ["5.5", "4.5"],
-    opus: ["5.0", "4.8", "4.7", "4.6", "4.5"],
-    sonnet: ["5.0", "4.6", "4.5"],
-  };
-  return (disabled[fam] || []).includes(v) ? { thinking: { type: "disabled" } } : {};
+  const name = String(model || "").trim().toLowerCase().replace(/-\d{8}$/, "");
+  const has = (k) => ANTHROPIC_THINKING_OFF[k].includes(name);
+  if (has("between_tools")) return { thinking: { type: "between_tools" } };
+  if (has("disabled")) return { thinking: { type: "disabled" } };
+  if (has("effort_low")) return { output_config: { effort: "low" } };
+  return {};
 }
 
 /**
