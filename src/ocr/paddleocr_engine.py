@@ -10,7 +10,9 @@ PaddleOCR 외에도 Tesseract, Google Vision, Claude Vision 등
   넣지 않는다. 환경이 이상하면 `doctor.bat`(scripts/doctor.py)이 판정한다.
 
 주의:
-  - Windows + PaddlePaddle 3.x는 OneDNN이 PIR 속성 변환을 못 해 FLAGS_use_mkldnn=0으로 피한다.
+  - PaddlePaddle 3.x의 CPU 경로는 OneDNN이 PIR 속성 변환을 못 해 FLAGS_use_mkldnn=0으로 피한다
+    (Windows 2026-07-25, Linux 2026-12-01 실측 — 처음엔 Windows만 피해서
+    Linux CPU가 실제 그림에서 죽었다).
   - requires-python은 <3.13이다(paddlepaddle 휠이 cp312까지, D-059).
   - torch와 한 프로세스에 두면 cuDNN DLL이 충돌해 자식 프로세스(워커)로 돌린다(D-091).
 
@@ -490,10 +492,12 @@ class PaddleOcrEngine(BaseOcrEngine):
             #
             # paddlepaddle 3.x에서는 증상이 더 분명하다 — OneDNN이 PIR 속성 변환을
             # 지원하지 않아 `ConvertPirAttribute2RuntimeAttribute not support`로
-            # 추론 자체가 실패한다(실측 2026-07-25, paddlepaddle 3.3.1 + Windows).
+            # 추론 자체가 실패한다(실측 2026-07-25 paddlepaddle 3.3.1 + Windows,
+            # 2026-12-01 같은 판 + Linux).
             # 생성자 인자만으로는 늦는 경우가 있어 환경 변수로도 못 박는다.
-            windows_cpu = not self._use_gpu and platform.system() == "Windows"
-            if windows_cpu:
+            # OS를 가리지 않는다 — 처음엔 Windows만 피해서 Linux CPU가 실제 그림에서 죽었다.
+            cpu_path = not self._use_gpu
+            if cpu_path:
                 os.environ.setdefault("FLAGS_use_mkldnn", "0")
                 os.environ.setdefault("FLAGS_enable_pir_api", "0")
 
@@ -520,7 +524,7 @@ class PaddleOcrEngine(BaseOcrEngine):
                 "use_gpu": self._use_gpu,
                 "show_log": False,
             }
-            if windows_cpu:
+            if cpu_path:
                 kwargs_v3["enable_mkldnn"] = False
                 kwargs_v2["enable_mkldnn"] = False
 
