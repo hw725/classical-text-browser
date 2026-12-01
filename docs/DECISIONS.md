@@ -9864,3 +9864,11 @@ L2 `ocr_config.char_boxes`에 방법별 줄 수를 남긴다(엔진이 직접 �
 **번역은 비고로.** 웹 판 번역은 쪽 단위인데 로컬 앱 번역(L6)은 편성 단위에 묶인다. 편성 경계는 사람이 정하는 자리라
 들이기가 만들지 않고, 쪽 「비고」에 `[웹 판 번역 · 모델]` 머리를 달아 둔다.
 
+**덧붙임 — 웹 판 「검색되는 PDF」는 쪽 그림을 원본 그대로 (2026-12-01).** 처음 판(PR #22)은 라이브러리 없이 쓰려고
+PNG·돌린 사진·PDF 쪽을 JPEG(품질 0.95)로 다시 담았고, PDF 쪽은 웹 판이 그린 그림(긴 변 4,000px 한도)으로 바꿨다 —
+화질을 잃는 선택을 묻지 않고 코드 주석에만 적었다(사용자 지적). 지금은 JPEG는 원본 바이트(EXIF 방향은 PDF 행렬로),
+PNG는 무손실, PDF 쪽은 pdf-lib(1.17.1, `web/vendor/pdf-lib`)로 원본 PDF의 그 쪽을 옮기고 원래 내용을 q…Q로 감싼 뒤
+글자 층만 덧붙인다. 글자 층의 자리는 PDF.js 뷰포트 행렬의 역행렬로 정해 CropBox·/Rotate가 있는 쪽에서도 OCR이 본 그림과
+맞는다. 원본 PDF를 열 수 없을 때(암호 등)만 그린 그림을 PNG(무손실)로 담고 그 쪽 수를 알린다.
+시험: `tests/test_web_static.py::test_searchable_pdf_keeps_original_image_quality`·`test_searchable_pdf_copies_original_pdf_page`.
+

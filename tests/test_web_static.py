@@ -476,6 +476,12 @@ def test_vendor_versions_and_licenses():
     pdfjs = WEB / "vendor" / "pdfjs" / "3.11.174"
     for f in ("pdf.min.js", "pdf.worker.min.js", "LICENSE"):
         assert (pdfjs / f).is_file(), f
+    pdflib = WEB / "vendor" / "pdf-lib" / "1.17.1"
+    for f in ("pdf-lib.esm.min.js", "LICENSE"):
+        assert (pdflib / f).is_file(), f
+    assert "vendor/pdf-lib/1.17.1/pdf-lib.esm.min.js" in (WEB / "js" / "app.js").read_text(
+        encoding="utf-8"
+    )
     worker = (WEB / "js" / "ocr-worker.js").read_text(encoding="utf-8")
     assert "vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs" in worker
 
@@ -1437,6 +1443,9 @@ console.log(JSON.stringify(res));
 # ── 검색되는 PDF(pdf-writer.js) — 보이지 않는 글자 층을 PyMuPDF로 뽑아 원래 글과 맞춘다 ──
 
 
+PDF_LIB = (WEB / "vendor" / "pdf-lib" / "1.17.1" / "pdf-lib.esm.min.js").as_uri()
+
+
 def _make_searchable_pdf(tmp_path, pages_spec):
     """pages_spec: [{w, h, gray, vertical, lines:[{text,bbox}]}] → (PDF 경로, 쪽 크기 pt)."""
     pil = pytest.importorskip("PIL.Image")
@@ -1454,19 +1463,18 @@ def _make_searchable_pdf(tmp_path, pages_spec):
 import {{ readFileSync, writeFileSync }} from "node:fs";
 const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
 const specs = {json.dumps(specs, ensure_ascii=False)};
+const PL = await import({json.dumps(PDF_LIB)});
 const pages = specs.map((s) => {{
-  const jpeg = new Uint8Array(readFileSync(s.jpg));
-  const info = W.jpegInfo(jpeg);
-  const pt = W.imagePageSize(s.w, s.h);
-  return {{ image: {{ jpeg, ...info }}, pxWidth: s.w, pxHeight: s.h,
-    ptWidth: pt[0], ptHeight: pt[1],
+  const bytes = new Uint8Array(readFileSync(s.jpg));
+  const info = W.jpegInfo(bytes);
+  return {{ source: {{ kind: "jpeg", bytes, ...info }}, pxWidth: s.w, pxHeight: s.h,
     vertical: s.vertical, lines: s.lines }};
 }});
-const bytes = W.makeSearchablePdf(pages, {{ title: "시험 文書" }});
-writeFileSync({json.dumps(str(out_pdf))}, bytes);
-const dims = (p) => [p.image.width, p.image.height,
-  p.image.components, p.ptWidth, p.ptHeight];
-console.log(JSON.stringify({{ size: bytes.length, info: pages.map(dims) }}));
+const r = await W.makeSearchablePdf(pages, {{ title: "시험 文書" }}, PL);
+writeFileSync({json.dumps(str(out_pdf))}, r.bytes);
+const dims = (p) => [p.source.width, p.source.height,
+  p.source.components, ...W.imagePageSize(p.pxWidth, p.pxHeight)];
+console.log(JSON.stringify({{ size: r.bytes.length, info: pages.map(dims) }}));
 """,
     )
     return out_pdf, out
@@ -1514,6 +1522,148 @@ def test_searchable_pdf_text_layer_extracts_horizontal_and_vertical(tmp_path):
     # 검색: 한자·한글 모두 찾는다
     assert doc[0].search_for("바다가") and doc[0].search_for("𠀀字")
     assert doc[1].search_for("宇宙洪荒")
+
+
+def test_searchable_pdf_keeps_original_image_quality(tmp_path):
+    """검색되는 PDF는 쪽 그림을 다시 압축하지 않는다(2026-12-01 사용자 지적 — 화질을 낮춰도 된다고
+    한 적이 없다).
+
+    - JPEG: 원본 바이트가 그대로 들어간다.
+      EXIF로 돌린 사진(6 = 시계 방향 90°)도 바이트는 그대로, 쪽에서만 선다.
+    - PNG: 무손실 — 화소가 하나도 바뀌지 않는다.
+    """
+    fitz = pytest.importorskip("fitz")
+    from PIL import Image
+
+    jpg = tmp_path / "a.jpg"
+    im = Image.new("RGB", (400, 300), (255, 255, 255))
+    for x in range(0, 60):
+        for y in range(0, 40):
+            im.putpixel((x, y), (255, 0, 0))  # 원본 왼쪽 위에 빨간 네모
+    im.save(jpg, quality=70)
+    png = tmp_path / "b.png"
+    pim = Image.new("RGB", (300, 200), (250, 250, 250))
+    for x in range(300):
+        pim.putpixel((x, 100), (x % 256, (3 * x) % 256, 7))  # 압축하면 뭉개질 줄무늬
+    pim.save(png)
+    out_pdf = tmp_path / "q.pdf"
+    _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync, writeFileSync }} from "node:fs";
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const PL = await import({json.dumps(PDF_LIB)});
+const j = new Uint8Array(readFileSync({json.dumps(str(jpg))}));
+const p = new Uint8Array(readFileSync({json.dumps(str(png))}));
+const pages = [
+  {{ source: {{ kind: "jpeg", bytes: j, ...W.jpegInfo(j) }}, pxWidth: 400, pxHeight: 300,
+     lines: [{{ text: "가나", bbox: [10, 10, 100, 50] }}] }},
+  {{ source: {{ kind: "jpeg", bytes: j, ...W.jpegInfo(j), orient: 6 }}, pxWidth: 300, pxHeight: 400,
+     lines: [{{ text: "다라", bbox: [10, 10, 100, 50] }}] }},
+  {{ source: {{ kind: "png", bytes: p }}, pxWidth: 300, pxHeight: 200,
+     lines: [{{ text: "마바", bbox: [10, 10, 100, 50] }}] }},
+];
+const r = await W.makeSearchablePdf(pages, {{ title: "q" }}, PL);
+writeFileSync({json.dumps(str(out_pdf))}, r.bytes);
+console.log(JSON.stringify(r.fallback));
+""",
+    )
+    doc = fitz.open(out_pdf)
+    raw = jpg.read_bytes()
+    for i in (0, 1):
+        xref = doc[i].get_images()[0][0]
+        assert doc.xref_stream_raw(xref) == raw  # 원본 JPEG 바이트 그대로
+    assert [doc[i].get_text().strip() for i in range(3)] == ["가나", "다라", "마바"]
+    # 돌린 사진: 쪽은 세로(300×400 비율), 원본 왼쪽 위 빨간 네모가 오른쪽 위에 온다(시계 방향 90°)
+    r1 = doc[1].rect
+    assert r1.height > r1.width
+    pix = doc[1].get_pixmap(dpi=72)
+    red = pix.pixel(pix.width - 3, 3)
+    white = pix.pixel(3, 3)
+    assert red[0] > 200 and red[1] < 80 and white[1] > 200, (red, white)
+    # PNG: 화소가 그대로
+    info = doc.extract_image(doc[2].get_images()[0][0])
+    from io import BytesIO
+
+    back = Image.open(BytesIO(info["image"])).convert("RGB")
+    assert back.size == (300, 200) and back.tobytes() == pim.tobytes()
+
+
+def test_searchable_pdf_copies_original_pdf_page(tmp_path):
+    """PDF 쪽은 원본 PDF의 그 쪽을 그대로 옮기고 글자 층만 얹는다 — 원래 그림 바이트·원래 글자가
+    남는다.
+
+    줄 상자는 PDF.js가 그린 그림의 좌표라, 잘라 낸 쪽(CropBox)·돌린 쪽(/Rotate 90)에서도
+    PDF.js 뷰포트 행렬로 제자리에 놓여야 한다(PDF.js 3.11 PageViewport와 같은 셈으로 행렬을 만든다).
+    """
+    fitz = pytest.importorskip("fitz")
+    from PIL import Image
+
+    jpg = tmp_path / "scan.jpg"
+    Image.new("RGB", (600, 800), (240, 235, 220)).save(jpg, quality=85)
+    src = fitz.open()
+    for rot in (0, 90):
+        pg = src.new_page(width=300, height=400)
+        pg.insert_image(pg.rect, filename=str(jpg))
+        pg.insert_text((20, 30), "orig", fontsize=10)
+        if rot == 0:
+            pg.set_cropbox(fitz.Rect(20, 10, 280, 390))  # 왼쪽 20·위 10pt 잘라 냄
+        else:
+            pg.set_rotation(90)
+    src_pdf = tmp_path / "src.pdf"
+    src.save(src_pdf)
+    src.close()
+
+    def viewport(page):
+        # PDF.js PageViewport(scale 1): 사용자 좌표 → 화면(왼쪽 위 원점)
+        mb = page.mediabox
+        cb = page.cropbox
+        x0, y0 = cb.x0, mb.y1 - cb.y1  # PyMuPDF cropbox는 위쪽 원점 → PDF 좌표로
+        x1, y1 = cb.x1, mb.y1 - cb.y0
+        rot = page.rotation
+        if rot == 0:
+            return [1, 0, 0, -1, -x0, y1], x1 - x0, y1 - y0
+        return [0, 1, 1, 0, -y0, -x0], y1 - y0, x1 - x0
+
+    srcdoc = fitz.open(src_pdf)
+    specs = []
+    for i, pg in enumerate(srcdoc):
+        T, vw, vh = viewport(pg)
+        pxw, pxh = round(vw * 2), round(vh * 2)
+        specs.append({"T": T, "vw": vw, "vh": vh, "pxw": pxw, "pxh": pxh,
+                      "box": [40, 60, 240, 100], "text": f"글자층{i}"})
+    out_pdf = tmp_path / "out.pdf"
+    _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync, writeFileSync }} from "node:fs";
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const PL = await import({json.dumps(PDF_LIB)});
+const bytes = new Uint8Array(readFileSync({json.dumps(str(src_pdf))}));
+const specs = {json.dumps(specs, ensure_ascii=False)};
+const pages = specs.map((s, i) => ({{
+  source: {{ kind: "pdf", key: "f", bytes, pageIndex: i, transform: s.T,
+    vpWidth: s.vw, vpHeight: s.vh }},
+  pxWidth: s.pxw, pxHeight: s.pxh, vertical: false, lines: [{{ text: s.text, bbox: s.box }}],
+}}));
+const r = await W.makeSearchablePdf(pages, {{ title: "p" }}, PL);
+writeFileSync({json.dumps(str(out_pdf))}, r.bytes);
+console.log(JSON.stringify(r.fallback));
+""",
+    )
+    out = fitz.open(out_pdf)
+    raw = jpg.read_bytes()
+    for i, pg in enumerate(out):
+        assert out.xref_stream_raw(pg.get_images()[0][0]) == raw  # 원본 그림 바이트 그대로
+        assert pg.rotation == srcdoc[i].rotation and pg.cropbox == srcdoc[i].cropbox
+        words = pg.get_text()
+        assert "orig" in words and f"글자층{i}" in words  # 원래 글자 + 얹은 글자 층
+        # 얹은 글자의 자리: 화면(보이는 쪽) 좌표에서 줄 상자(px/2 = pt) 안
+        hits = pg.search_for(f"글자층{i}")
+        assert hits
+        c = (hits[0].tl + hits[0].br) / 2 * pg.rotation_matrix
+        x1, y1, x2, y2 = (v / 2 for v in specs[i]["box"])
+        assert x1 - 3 <= c.x <= x2 + 3 and y1 - 3 <= c.y <= y2 + 3, (i, c, (x1, y1, x2, y2))
 
 
 def test_searchable_pdf_missing_boxes_and_line_direction(tmp_path):

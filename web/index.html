@@ -60,6 +60,7 @@
           <li>PaddleOCR PP-OCRv5(검출 PP-OCRv5_mobile_det · 한국어 인식 korean_PP-OCRv5_mobile_rec, ONNX 판) © PaddlePaddle Authors — <a href="https://www.apache.org/licenses/LICENSE-2.0" rel="noopener noreferrer" target="_blank">Apache License 2.0</a> · <a href="https://huggingface.co/PaddlePaddle" rel="noopener noreferrer" target="_blank">원본(Hugging Face)</a>. 전처리·후처리는 PaddleX 3.7.2의 셈을 옮긴 것입니다.</li>
           <li>onnxruntime-web 1.31.1 © Microsoft — MIT License</li>
           <li>PDF.js 3.11.174 © Mozilla — Apache License 2.0</li>
+          <li>pdf-lib 1.17.1 © Andrew Dillon — MIT License(검색되는 PDF에서 원본 쪽을 그대로 옮기는 데 씁니다)</li>
           <li>글꼴: Pretendard GOV·Sarasa Fixed K·Spoqa Han Sans Neo — SIL Open Font License 1.1(fonts/ 폴더의 LICENSE.txt)</li>
           <li>전처리·읽기 순서 코드는 위 NDL 원본(파이썬)의 셈을 이 사이트의 자바스크립트로 옮긴 것입니다. 모델 파일은 NDL 원본 저장소에서 바로 받습니다.</li>
         </ul>
@@ -86,7 +87,7 @@
         <div class="menu" id="export-menu" role="menu" hidden>
           <button type="button" role="menuitem" class="mi" id="ex-text">텍스트 하나로<small>=== 파일 p.3 === 구분 줄을 넣은 한 파일</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-zip">쪽마다 .txt (zip)</button>
-          <button type="button" role="menuitem" class="mi" id="ex-pdf">검색되는 PDF<small>쪽 그림 위에 보이지 않는 글자 — 찾기·복사가 됩니다. PDF·PNG 쪽은 그림을 JPEG로 다시 담습니다</small></button>
+          <button type="button" role="menuitem" class="mi" id="ex-pdf">검색되는 PDF<small>쪽 그림 위에 보이지 않는 글자 — 찾기·복사가 됩니다. 쪽 그림은 원본 그대로(PDF 쪽은 원본 PDF의 그 쪽, 사진은 원본 파일)</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-local">로컬 앱으로 이어 작업 (zip)<small>쪽 그림·줄 상자·고친 글·번역을 함께 — 고전서지 통합 브라우저에서 엽니다</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-md">정리본 (.md)<small>레이아웃 개행·머리말·쪽 번호를 걷고 제목은 살린 마크다운</small></button>
           <button type="button" role="menuitem" class="mi" id="ex-copy">전체 복사</button>

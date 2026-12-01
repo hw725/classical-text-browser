@@ -2009,34 +2009,57 @@ function saveZip() {
 }
 
 /**
- * 쪽 하나를 PDF에 넣을 그림으로. 출력: { image:{jpeg,width,height,components}, pxWidth, pxHeight, ptWidth, ptHeight }
- * - 바로 선 JPEG(방향 표지 없음)은 원본 바이트를 그대로 넣는다 — 다시 압축하지 않아 화질이 그대로다.
- * - PNG·돌린 사진·PDF 쪽은 읽을 때와 같은 그림(canvas)을 JPEG(품질 0.95)로 굳힌다. 줄 상자가 그 좌표계에 있다.
- * - PDF 쪽은 원래 쪽 크기(pt)를 지킨다. 원본 PDF 쪽을 그대로 옮기지 않고 그림으로 다시 담는다(PDF 합치기 라이브러리 없이).
+ * 쪽 하나를 PDF에 넣을 원본으로. 출력: { source, pxWidth, pxHeight } — pdf-writer.js makeSearchablePdf의 쪽 입력.
+ * 화질을 잃지 않는다(2026-12-01 — 처음 판은 PNG·PDF 쪽을 JPEG 0.95로 다시 담았다):
+ * - JPEG: 원본 바이트 그대로(EXIF로 돌린 사진은 PDF 행렬로 세운다). PNG: 원본을 무손실로.
+ * - PDF 쪽: 원본 PDF의 그 쪽을 그대로 옮긴다. 줄 상자는 PDF.js가 그린 그림(canvas) 좌표라, 그 크기와 뷰포트 행렬을 같이 넘긴다.
+ *   원본 PDF를 못 여는 때(암호 등)를 위해 그린 그림을 PNG(무손실)로 함께 둔다.
  */
-async function pdfPageImage(it) {
-  // it.kind는 "image"|"pdf"다 — JPEG인지는 바이트 머리(jpegInfo)로 가린다
-  if (it.kind === "image" && (it.orient || 1) === 1) {
-    const jpeg = new Uint8Array(await it.file.arrayBuffer());
-    const info = jpegInfo(jpeg);
-    if (info && (info.components === 1 || info.components === 3)) {
-      const [ptW, ptH] = imagePageSize(info.width, info.height);
-      return { image: { jpeg, ...info }, pxWidth: info.width, pxHeight: info.height, ptWidth: ptW, ptHeight: ptH };
+async function pdfPageSource(it) {
+  const bytes = new Uint8Array(await it.file.arrayBuffer());
+  const kind = await sniffKind(it.file);
+  if (it.kind === "image" && kind === "jpeg") {
+    const info = jpegInfo(bytes);
+    if (info && [1, 3, 4].includes(info.components)) {
+      const orient = it.orient || 1;
+      const swap = orient >= 5;
+      return {
+        source: { kind: "jpeg", bytes, ...info, orient },
+        pxWidth: swap ? info.height : info.width,
+        pxHeight: swap ? info.width : info.height,
+      };
+    }
+  }
+  if (it.kind === "image" && kind === "png" && bytes.length > 24) {
+    // PNG 머리(IHDR)의 크기. 읽은 그림과 크기가 같을 때만 원본을 그대로 쓴다(방향 표지로 돌아간 PNG는 아래 무손실 그림으로)
+    const dv = new DataView(bytes.buffer, bytes.byteOffset);
+    const pw = dv.getUint32(16);
+    const ph = dv.getUint32(20);
+    if ((it.orient || 1) === 1 && (!it.rawW || (it.rawW === pw && it.rawH === ph))) {
+      return { source: { kind: "png", bytes }, pxWidth: pw, pxHeight: ph };
     }
   }
   const canvas = await pageCanvas(it);
   try {
-    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.95));
-    if (!blob) throw new Error("쪽 그림을 JPEG로 바꾸지 못했습니다.");
-    const jpeg = new Uint8Array(await blob.arrayBuffer());
-    const info = jpegInfo(jpeg) || { width: canvas.width, height: canvas.height, components: 3 };
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+    if (!blob) throw new Error("쪽 그림을 PNG로 바꾸지 못했습니다.");
+    const png = new Uint8Array(await blob.arrayBuffer());
     let [ptW, ptH] = imagePageSize(canvas.width, canvas.height);
     if (it.kind === "pdf") {
       const vp = (await state.pdfs.get(it.fileKey).getPage(it.page)).getViewport({ scale: 1 });
       ptW = Math.round(vp.width * 100) / 100;
       ptH = Math.round(vp.height * 100) / 100;
+      return {
+        source: {
+          kind: "pdf", key: it.fileKey, bytes, pageIndex: it.page - 1,
+          transform: Array.from(vp.transform), vpWidth: vp.width, vpHeight: vp.height,
+          raster: { png, ptWidth: ptW, ptHeight: ptH },
+        },
+        pxWidth: canvas.width,
+        pxHeight: canvas.height,
+      };
     }
-    return { image: { jpeg, ...info }, pxWidth: canvas.width, pxHeight: canvas.height, ptWidth: ptW, ptHeight: ptH };
+    return { source: { kind: "raster", png, ptWidth: ptW, ptHeight: ptH }, pxWidth: canvas.width, pxHeight: canvas.height };
   } finally {
     releaseCanvas(canvas);
   }
@@ -2061,14 +2084,19 @@ async function savePdf() {
     for (let i = 0; i < use.length; i++) {
       const it = use[i];
       setRunStatus(`PDF 만드는 중 — ${i + 1}/${use.length}쪽`);
-      const img = await pdfPageImage(it);
+      const img = await pdfPageSource(it);
       const { lines, placed } = pageTextLines(it.text, it.lines);
       if (!placed || lines.some((l) => !l.bbox)) unplaced += 1;
       pages.push({ ...img, vertical: isVerticalPage(it.lines), lines });
     }
-    const bytes = makeSearchablePdf(pages, { title: bundleBase(use) });
+    setRunStatus("PDF로 묶는 중…");
+    const PDFLib = await import("../vendor/pdf-lib/1.17.1/pdf-lib.esm.min.js");
+    const { bytes, fallback } = await makeSearchablePdf(pages, { title: bundleBase(use) }, PDFLib);
     download(`${bundleBase(use)}.pdf`, new Blob([bytes], { type: "application/pdf" }));
-    const notes = [`검색되는 PDF ${pages.length}쪽(${(bytes.length / 1048576).toFixed(1)}MB)을 저장했습니다.`];
+    const notes = [`검색되는 PDF ${pages.length}쪽(${(bytes.length / 1048576).toFixed(1)}MB)을 저장했습니다 — 쪽 그림은 원본 그대로입니다.`];
+    if (fallback.length) {
+      notes.push(`${fallback.length}쪽은 원본 PDF를 열 수 없어(암호 등) 읽은 그림을 무손실(PNG)로 담았습니다.`);
+    }
     if (noFile.length) notes.push(`원본 파일이 없는 ${noFile.length}쪽은 뺐습니다(같은 파일을 다시 올리면 넣을 수 있습니다).`);
     if (unplaced) notes.push(`${unplaced}쪽은 줄 자리를 몰라(줄 수를 바꿨거나 LLM 판독) 글자를 쪽 위에 고르게 놓았습니다 — 찾기·복사는 됩니다.`);
     setRunStatus(notes.join(" "));

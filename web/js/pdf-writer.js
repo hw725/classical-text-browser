@@ -1,8 +1,8 @@
 /**
  * 검색되는 PDF — 쪽 그림 위에 보이지 않는 글자 층을 얹는다. DOM을 모른다(node 시험에서 그대로 돈다).
  *
- * 왜 라이브러리 없이 직접 쓰는가: 필요한 것은 《JPEG 한 장 + 보이지 않는 글자》뿐이라 PDF 문법 몇 가지면 된다.
- * 라이브러리(pdf-lib 약 500KB)를 들이면 받을 파일이 늘고 판을 따라가야 한다.
+ * 쪽 그림은 원본 그대로 담는다(아래 makeSearchablePdf). 원본 PDF 쪽을 옮기는 일은 pdf-lib(vendor/pdf-lib)가 한다 —
+ * 처음 판은 라이브러리 없이 JPEG로 다시 담아 화질을 잃었다(2026-12-01 고침).
  *
  * 글자 층의 방식(OCRmyPDF·Tesseract가 쓰는 것과 같은 꼴):
  * - 글꼴은 《모양 없는 글꼴》(GlyphLessFont)을 직접 만들어 넣는다. 글자 모양이 하나도 없는 TrueType이라
@@ -257,65 +257,112 @@ function unicodeHex(ch) {
 
 const cidHex = (c) => c.toString(16).padStart(4, "0").toUpperCase();
 
+/* ── 행렬(PDF 행벡터 규약: x' = a·x + c·y + e, y' = b·x + d·y + f) ── */
+
+/** A 다음 B를 적용하는 행렬. */
+export function matMul(A, B) {
+  return [
+    A[0] * B[0] + A[1] * B[2],
+    A[0] * B[1] + A[1] * B[3],
+    A[2] * B[0] + A[3] * B[2],
+    A[2] * B[1] + A[3] * B[3],
+    A[4] * B[0] + A[5] * B[2] + B[4],
+    A[4] * B[1] + A[5] * B[3] + B[5],
+  ];
+}
+
+export function matInv(T) {
+  const [a, b, c, d, e, f] = T;
+  const det = a * d - b * c;
+  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+}
+
 /**
- * 검색되는 PDF를 만든다.
- * 입력 pages: [{ image:{jpeg:Uint8Array, width, height, components}, pxWidth, pxHeight, ptWidth, ptHeight,
- *                vertical(쪽이 세로쓰기인가), lines:[{text, bbox:[x1,y1,x2,y2](px)|null}] }]
- *       opts: { title }
- * 출력: Uint8Array(PDF 파일)
+ * 원본 PDF 쪽에 글자 층을 얹을 때 쓰는 행렬 — 《보이는 쪽》 좌표(왼쪽 아래 원점, 폭 W·높이 H pt)를 그 쪽의 사용자 좌표로.
+ * 입력 T: PDF.js `page.getViewport({ scale: 1 }).transform`(사용자 좌표 → 화면 좌표, 회전·잘라 냄 포함), H: 그 화면 높이.
+ * 쪽에 /Rotate·CropBox가 있어도 OCR이 본 그림(PDF.js가 그린 것)과 같은 자리에 글자가 간다.
  */
-export function makeSearchablePdf(pages, opts = {}) {
-  // 글자마다 번호(CID)를 매긴다 — 코드포인트 단위
-  const cids = new Map();
-  for (const p of pages) {
-    for (const ln of p.lines || []) {
-      for (const ch of Array.from(ln.text || "")) if (!cids.has(ch)) cids.set(ch, cids.size + 1);
+export function displayToUser(T, H) {
+  return matMul([1, 0, 0, -1, 0, H], matInv(T));
+}
+
+/**
+ * EXIF 방향(1~8)대로 바로 세운 쪽(W×H pt)에 원본 JPEG(돌리지 않은 바이트)을 그리는 행렬.
+ * 그림을 다시 압축하지 않으려고 돌림을 PDF 행렬로 한다. 입력 w·h: 원본 그림 화소 크기.
+ */
+export function jpegPlaceMatrix(orient, w, h, W, H) {
+  const swap = orient >= 5;
+  const ow = swap ? h : w;
+  const oh = swap ? w : h;
+  // 원본 화소(x, y — 왼쪽 위 원점) → 바로 세운 화소(X, Y)
+  const disp = (x, y) => {
+    switch (orient) {
+      case 2: return [w - x, y];
+      case 3: return [w - x, h - y];
+      case 4: return [x, h - y];
+      case 5: return [y, x];
+      case 6: return [h - y, x];
+      case 7: return [h - y, w - x];
+      case 8: return [y, w - x];
+      default: return [x, y];
+    }
+  };
+  // PDF 그림 공간(u, v ∈ 0..1, v=1이 그림 첫 줄) → 쪽 pt
+  const at = (u, v) => {
+    const [X, Y] = disp(u * w, (1 - v) * h);
+    return [(X * W) / ow, H - (Y * H) / oh];
+  };
+  const o = at(0, 0);
+  const pu = at(1, 0);
+  const pv = at(0, 1);
+  return [pu[0] - o[0], pu[1] - o[1], pv[0] - o[0], pv[1] - o[1], o[0], o[1]];
+}
+
+const mat = (m) => m.map(num).join(" ");
+
+/** 글자 층 그리기 명령(BT…ET). 좌표는 《보이는 쪽》 pt(왼쪽 아래 원점). */
+function textLayerOps(p, W, H, cids) {
+  const s = W / p.pxWidth; // px → pt
+  const sy = H / p.pxHeight;
+  const lines = fillMissingBoxes(
+    (p.lines || []).filter((l) => l.text && l.text.trim()),
+    p.pxWidth,
+    p.pxHeight,
+    p.vertical,
+  );
+  if (!lines.length) return "";
+  let content = "BT\n3 Tr\n";
+  for (const ln of lines) {
+    const chars = Array.from(ln.text);
+    const [x1, y1, x2, y2] = ln.bbox;
+    const bw = (x2 - x1) * s;
+    const bh = (y2 - y1) * sy;
+    if (!(bw > 0 && bh > 0)) continue;
+    const hex = chars.map((ch) => cidHex(cids.get(ch))).join("");
+    if (lineVertical(ln.bbox, p.vertical)) {
+      // 세로: 가로 글줄을 시계 방향으로 90° 돌려 위에서 아래로 쓴다(Tesseract가 세로 줄에 쓰는 방식).
+      // 세로쓰기 글꼴(Identity-V)은 쓰지 않는다 — 모양 없는 글꼴의 세로 전진을 PyMuPDF가 엉뚱하게 읽어
+      // 글자마다 줄을 끊어 뽑았다(실측). 글자 크기 = 상자 폭, n자가 상자 높이를 채우게 늘린다.
+      // 기준선은 상자 왼쪽에서 12% 안 — 글자 몸(-0.12~0.88)이 상자 폭을 덮는다
+      const size = bw;
+      const k = bh / (chars.length * size);
+      content += `/CtbF1 ${num(size)} Tf 0 ${num(-k)} 1 0 ${num(x1 * s + size * 0.12)} ${num(H - y1 * sy)} Tm <${hex}> Tj\n`;
+    } else {
+      // 가로: 글자 크기 = 상자 높이, n자가 상자 폭을 채우게 가로로 늘린다. 밑줄(기준선)은 상자 아래에서 12% 위
+      const size = bh;
+      const k = bw / (chars.length * size);
+      content += `/CtbF1 ${num(size)} Tf ${num(k)} 0 0 1 ${num(x1 * s)} ${num(H - y2 * sy + size * 0.12)} Tm <${hex}> Tj\n`;
     }
   }
-  if (cids.size > 65534) throw new Error("글자 종류가 너무 많아 PDF 한 권에 담을 수 없습니다. 쪽을 나눠 내보내세요.");
+  return content + "ET\n";
+}
 
-  const chunks = [];
-  const offsets = [];
-  let pos = 0;
-  const push = (x) => {
-    const u = typeof x === "string" ? enc.encode(x) : x;
-    chunks.push(u);
-    pos += u.length;
-  };
-  const obj = (id, body) => {
-    offsets[id] = pos;
-    push(`${id} 0 obj\n`);
-    if (Array.isArray(body)) body.forEach(push);
-    else push(body);
-    push("\nendobj\n");
-  };
-  const stream = (id, dict, data) => {
-    const u = typeof data === "string" ? enc.encode(data) : data;
-    obj(id, [`<< ${dict} /Length ${u.length} >>\nstream\n`, u, "\nendstream"]);
-  };
-
-  push("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".replace(/[\u0080-ÿ]/g, "-")); // 두 번째 줄: 이진 파일 표지(ASCII로 대신)
-  const nPages = pages.length;
-  const pageIds = pages.map((_, i) => 10 + i * 3);
-  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
-  obj(2, `<< /Type /Pages /Kids [${pageIds.map((i) => `${i} 0 R`).join(" ")}] /Count ${nPages} >>`);
-  obj(3, `<< /Title ${utf16Hex(opts.title || "")} /Producer ${utf16Hex("고전서지 글자 읽기(웹)")} >>`);
-  const fontRes = "/F1 4 0 R";
-  obj(4, "<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 9 0 R >>");
-  obj(5, "<< >>"); // 빈 자리(번호를 고정해 두려고 남긴다)
-  obj(
-    6,
-    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont " +
-      "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> " +
-      "/FontDescriptor 7 0 R /DW 1000 /CIDToGIDMap /Identity >>",
-  );
-  obj(
-    7,
-    "<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 /FontBBox [0 -120 1000 880] " +
-      "/ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 80 /FontFile2 8 0 R >>",
-  );
+/** 모양 없는 글꼴(Type0, Identity-H)과 ToUnicode를 문서에 넣고 그 참조를 낸다. */
+function addGlyphlessFont(L, doc, cids) {
+  const ctx = doc.context;
+  const S = (v) => L.PDFString.of(v);
   const font = glyphlessFont(cids.size + 1);
-  stream(8, `/Length1 ${font.length}`, font);
+  const ff = ctx.register(ctx.flateStream(font, { Length1: font.length }));
   // ToUnicode: 글자 번호 → 유니코드(UTF-16BE). 100개씩 묶는다(CMap 규칙의 한도)
   const entries = [...cids.entries()];
   let cmap =
@@ -329,74 +376,127 @@ export function makeSearchablePdf(pages, opts = {}) {
     cmap += "endbfchar\n";
   }
   cmap += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
-  stream(9, "", cmap);
+  const tu = ctx.register(ctx.flateStream(enc.encode(cmap)));
+  const desc = ctx.register(
+    ctx.obj({
+      Type: "FontDescriptor", FontName: "GlyphLessFont", Flags: 5, FontBBox: [0, -120, 1000, 880],
+      ItalicAngle: 0, Ascent: 880, Descent: -120, CapHeight: 880, StemV: 80, FontFile2: ff,
+    }),
+  );
+  const cid = ctx.register(
+    ctx.obj({
+      Type: "Font", Subtype: "CIDFontType2", BaseFont: "GlyphLessFont",
+      CIDSystemInfo: { Registry: S("Adobe"), Ordering: S("Identity"), Supplement: 0 },
+      FontDescriptor: desc, DW: 1000, CIDToGIDMap: "Identity",
+    }),
+  );
+  return ctx.register(
+    ctx.obj({
+      Type: "Font", Subtype: "Type0", BaseFont: "GlyphLessFont", Encoding: "Identity-H",
+      DescendantFonts: [cid], ToUnicode: tu,
+    }),
+  );
+}
 
-  pages.forEach((p, i) => {
-    const pid = pageIds[i];
-    const W = p.ptWidth;
-    const H = p.ptHeight;
-    const s = W / p.pxWidth; // px → pt
-    const sy = H / p.pxHeight;
-    const cs = p.image.components === 1 ? "/DeviceGray" : p.image.components === 4 ? "/DeviceCMYK" : "/DeviceRGB";
-    let content = `q ${num(W)} 0 0 ${num(H)} 0 0 cm /Im0 Do Q\n`;
-    const lines = fillMissingBoxes(
-      (p.lines || []).filter((l) => l.text && l.text.trim()),
-      p.pxWidth,
-      p.pxHeight,
-      p.vertical,
-    );
-    if (lines.length) content += "BT\n3 Tr\n";
-    for (const ln of lines) {
-      const chars = Array.from(ln.text);
-      const [x1, y1, x2, y2] = ln.bbox;
-      const bw = (x2 - x1) * s;
-      const bh = (y2 - y1) * sy;
-      if (!(bw > 0 && bh > 0)) continue;
-      const hex = chars.map((ch) => cidHex(cids.get(ch))).join("");
-      if (lineVertical(ln.bbox, p.vertical)) {
-        // 세로: 가로 글줄을 시계 방향으로 90° 돌려 위에서 아래로 쓴다(Tesseract가 세로 줄에 쓰는 방식).
-        // 세로쓰기 글꼴(Identity-V)은 쓰지 않는다 — 모양 없는 글꼴의 세로 전진을 PyMuPDF가 엉뚱하게 읽어
-        // 글자마다 줄을 끊어 뽑았다(실측). 글자 크기 = 상자 폭, n자가 상자 높이를 채우게 늘린다.
-        // 기준선은 상자 왼쪽에서 12% 안 — 글자 몸(-0.12~0.88)이 상자 폭을 덮는다
-        const size = bw;
-        const k = bh / (chars.length * size);
-        content += `/F1 ${num(size)} Tf 0 ${num(-k)} 1 0 ${num(x1 * s + size * 0.12)} ${num(H - y1 * sy)} Tm <${hex}> Tj\n`;
-      } else {
-        // 가로: 글자 크기 = 상자 높이, n자가 상자 폭을 채우게 가로로 늘린다. 밑줄(기준선)은 상자 아래에서 12% 위
-        const size = bh;
-        const k = bw / (chars.length * size);
-        content += `/F1 ${num(size)} Tf ${num(k)} 0 0 1 ${num(x1 * s)} ${num(H - y2 * sy + size * 0.12)} Tm <${hex}> Tj\n`;
-      }
+/**
+ * 검색되는 PDF를 만든다 — 쪽 그림은 **원본 그대로**, 그 위에 보이지 않는 글자 층만 얹는다.
+ *
+ * 왜 원본 그대로인가(2026-12-01 사용자 지적): 처음 판은 라이브러리 없이 쓰려고 PNG·PDF 쪽을 JPEG(0.95)로
+ * 다시 담았다 — 화질이 떨어지고, PDF 쪽은 웹 판이 그린 해상도(긴 변 4,000px 한도)로 줄었다. 화질을 낮춰도 된다고
+ * 한 적이 없다. 지금은:
+ * - JPEG: 원본 바이트 그대로. EXIF로 돌린 사진도 다시 압축하지 않고 PDF 행렬로 세운다.
+ * - PNG: pdf-lib가 무손실(Flate)로 넣는다(투명은 SMask).
+ * - PDF 쪽: 원본 PDF에서 그 쪽을 그대로 옮기고(copyPages) 글자 층을 덧붙인다. 원래 그림·글꼴·글자가 그대로다.
+ *   원래 내용은 q…Q로 감싸 그 쪽이 남긴 좌표 변환에 글자 층이 끌려가지 않게 한다(로컬 앱 D-068과 같은 까닭).
+ * - raster: 원본을 쓸 수 없을 때(암호 걸린 PDF 등)만 — 읽은 그림을 PNG(무손실)로.
+ *
+ * 입력 pages: [{ source, pxWidth, pxHeight, vertical, lines:[{text, bbox:[x1,y1,x2,y2](px)|null}] }]
+ *   source — { kind: "jpeg", bytes, width, height, components, orient }
+ *          | { kind: "png", bytes }  (pxWidth×pxHeight가 PNG 크기)
+ *          | { kind: "pdf", key, bytes, pageIndex(0부터), transform(PDF.js 뷰포트 scale 1), vpWidth, vpHeight }
+ *          | { kind: "raster", png(PNG 바이트), ptWidth, ptHeight }
+ *   opts: { title }, L: pdf-lib 모듈(브라우저는 vendor/pdf-lib, 시험은 같은 파일을 node로)
+ * 출력: Promise<{ bytes: Uint8Array, fallback: [쪽 번호(1부터)…] }> — fallback은 원본 PDF를 못 열어 그림으로 담은 쪽
+ */
+export async function makeSearchablePdf(pages, opts, L) {
+  // 글자마다 번호(CID)를 매긴다 — 코드포인트 단위
+  const cids = new Map();
+  for (const p of pages) {
+    for (const ln of p.lines || []) {
+      for (const ch of Array.from(ln.text || "")) if (!cids.has(ch)) cids.set(ch, cids.size + 1);
     }
-    if (lines.length) content += "ET\n";
-    obj(
-      pid,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(W)} ${num(H)}] ` +
-        `/Resources << /XObject << /Im0 ${pid + 2} 0 R >> /Font << ${fontRes} >> >> /Contents ${pid + 1} 0 R >>`,
-    );
-    stream(pid + 1, "", content);
-    const decode = p.image.components === 4 && p.image.adobeInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
-    stream(
-      pid + 2,
-      `/Type /XObject /Subtype /Image /Width ${p.image.width} /Height ${p.image.height} ` +
-        `/ColorSpace ${cs} /BitsPerComponent 8 /Filter /DCTDecode${decode}`,
-      p.image.jpeg,
-    );
-  });
+  }
+  if (cids.size > 65534) throw new Error("글자 종류가 너무 많아 PDF 한 권에 담을 수 없습니다. 쪽을 나눠 내보내세요.");
 
-  const maxId = nPages ? pageIds[nPages - 1] + 2 : 9;
-  const xref = pos;
-  let x = `xref\n0 ${maxId + 1}\n0000000000 65535 f \n`;
-  for (let id = 1; id <= maxId; id++) {
-    x += offsets[id] === undefined ? "0000000000 65535 f \n" : `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
+  const doc = await L.PDFDocument.create();
+  doc.setTitle(opts?.title || "");
+  doc.setProducer("고전서지 글자 읽기(웹)");
+  doc.setCreator("고전서지 글자 읽기(웹)");
+  const ctx = doc.context;
+  const fontRef = addGlyphlessFont(L, doc, cids);
+  const sources = new Map(); // 원본 PDF 한 파일은 한 번만 연다
+  const fallback = [];
+  const stream = (s) => ctx.register(ctx.flateStream(enc.encode(s)));
+
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    const src = p.source;
+    if (src.kind === "pdf") {
+      let srcDoc = sources.get(src.key);
+      if (srcDoc === undefined) {
+        try {
+          srcDoc = await L.PDFDocument.load(src.bytes, { updateMetadata: false });
+        } catch {
+          srcDoc = null; // 암호·손상 — 아래 raster로
+        }
+        sources.set(src.key, srcDoc);
+      }
+      if (srcDoc) {
+        const [page] = await doc.copyPages(srcDoc, [src.pageIndex]);
+        doc.addPage(page);
+        const node = page.node;
+        node.normalize();
+        node.wrapContentStreams(stream("q\n"), stream("\nQ\n"));
+        node.setFontDictionary(L.PDFName.of("CtbF1"), fontRef);
+        const W = src.vpWidth;
+        const H = src.vpHeight;
+        const ops = textLayerOps(p, W, H, cids);
+        if (ops) node.addContentStream(stream(`q ${mat(displayToUser(src.transform, H))} cm\n${ops}Q\n`));
+        continue;
+      }
+      if (!src.raster) throw new Error("원본 PDF를 열지 못했고 대신 넣을 그림도 없습니다.");
+      fallback.push(i + 1);
+    }
+    let W;
+    let H;
+    let imgRef;
+    let drawM;
+    if (src.kind === "jpeg") {
+      const orient = src.orient || 1;
+      const swap = orient >= 5;
+      [W, H] = imagePageSize(swap ? src.height : src.width, swap ? src.width : src.height);
+      const cs = src.components === 1 ? "DeviceGray" : src.components === 4 ? "DeviceCMYK" : "DeviceRGB";
+      const dict = {
+        Type: "XObject", Subtype: "Image", Width: src.width, Height: src.height,
+        ColorSpace: cs, BitsPerComponent: 8, Filter: "DCTDecode",
+      };
+      // Adobe가 만든 CMYK JPEG은 값이 뒤집혀 있다 — 그때만 Decode로 되돌린다
+      if (src.components === 4 && src.adobeInverted) dict.Decode = [1, 0, 1, 0, 1, 0, 1, 0];
+      imgRef = ctx.register(ctx.stream(src.bytes, dict));
+      drawM = jpegPlaceMatrix(orient, src.width, src.height, W, H);
+    } else {
+      const raster = src.kind === "png" ? src.bytes : (src.raster || src).png;
+      const img = await doc.embedPng(raster);
+      if (src.kind === "png") [W, H] = imagePageSize(img.width, img.height);
+      else [W, H] = [(src.raster || src).ptWidth, (src.raster || src).ptHeight];
+      imgRef = img.ref;
+      drawM = [W, 0, 0, H, 0, 0];
+    }
+    const page = doc.addPage([W, H]);
+    page.node.setXObject(L.PDFName.of("CtbIm0"), imgRef);
+    page.node.setFontDictionary(L.PDFName.of("CtbF1"), fontRef);
+    page.node.addContentStream(stream(`q ${mat(drawM)} cm /CtbIm0 Do Q\n${textLayerOps(p, W, H, cids)}`));
   }
-  x += `trailer\n<< /Size ${maxId + 1} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  push(x);
-  const out = new Uint8Array(pos);
-  let o = 0;
-  for (const c of chunks) {
-    out.set(c, o);
-    o += c.length;
-  }
-  return out;
+  const bytes = await doc.save({ useObjectStreams: false });
+  return { bytes, fallback };
 }

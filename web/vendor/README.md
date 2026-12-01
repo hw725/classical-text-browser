@@ -6,6 +6,7 @@ CDN을 부르지 않는다(CSP `script-src 'self'`). 판을 폴더 이름에 고
 |---|---|---|---|---|
 | `onnxruntime-web/1.31.1/` | 1.31.1 (npm 2026-10-26 발행) | npm `onnxruntime-web@1.31.1`의 `dist/` | MIT © Microsoft (`LICENSE` — 패키지에 LICENSE가 없어 로컬 앱 `src/app/static/vendor/onnxruntime-web/LICENSE`의 같은 MIT 원문을 옮겼다) | `ort.webgpu.min.mjs`, `ort-wasm-simd-threaded.asyncify.mjs`, `ort-wasm-simd-threaded.asyncify.wasm` |
 | `pdfjs/3.11.174/` | 3.11.174 | 로컬 앱 `src/app/static/vendor/pdfjs/`의 사본(원본 npm `pdfjs-dist@3.11.174`) | Apache-2.0 © Mozilla (`LICENSE`) | `pdf.min.js`, `pdf.worker.min.js` |
+| `pdf-lib/1.17.1/` | 1.17.1 (npm 2021-11-07 빌드) | npm `pdf-lib@1.17.1`의 `dist/` (꾸러미 SHA-256 a7cc1eaf…4a1c) | MIT © Andrew Dillon (`LICENSE`) | `pdf-lib.esm.min.js` — 검색되는 PDF에서 원본 PDF 쪽을 그대로 옮긴다(D-163). 의존 라이브러리(pako 등)가 묶여 있고 eval을 쓰지 않는다 |
 
 ## 왜 onnxruntime-web은 webgpu 묶음 하나만 싣는가
 
@@ -21,6 +22,7 @@ CDN을 부르지 않는다(CSP `script-src 'self'`). 판을 폴더 이름에 고
 ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec  onnxruntime-web/1.31.1/ort-wasm-simd-threaded.asyncify.wasm
 d99b077f829c5b53ca8e835b319eacc5e2792f2bf0842843fa8e8a52585ed406  pdfjs/3.11.174/pdf.min.js
 bd6aa02a18e40c8ed5f768e5037940c0322467799e0b421f8030c9645bc4779f  pdfjs/3.11.174/pdf.worker.min.js
+72c052d97b4d5d9fa6cdbdcb7ad709f03d4ddb1122390cb3afeba4d88651d969  pdf-lib/1.17.1/pdf-lib.esm.min.js
 ```
 
 판을 올릴 때는 새 폴더(`<판>/`)를 만들고 `js/ocr-worker.js`·`js/pdf-pages.js`의 경로와
