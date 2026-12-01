@@ -33,7 +33,9 @@ def test_cu13_dll_dir_found_and_put_on_path(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "add_dll_directory", lambda p: added.append(p), raising=False)
     monkeypatch.setenv("PATH", "C:\\Windows")
 
-    got = ensure_cu13_dll_dir([str(tmp_path / "none"), str(site)], platform="win32")
+    got = ensure_cu13_dll_dir(
+        [str(tmp_path / "none"), str(site)], platform="win32", torch_here=False
+    )
 
     assert got == str(dll_dir)
     assert added == [str(dll_dir)]
@@ -46,10 +48,30 @@ def test_cu13_dll_dir_found_and_put_on_path(tmp_path, monkeypatch):
 def test_cu13_dll_dir_absent_or_not_windows_does_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "X")
     assert cu13_dll_dir([str(tmp_path)]) is None
-    assert ensure_cu13_dll_dir([str(tmp_path)], platform="win32") is None
+    assert ensure_cu13_dll_dir([str(tmp_path)], platform="win32", torch_here=False) is None
     (tmp_path / "nvidia" / "cu13" / "bin" / "x86_64").mkdir(parents=True)
-    assert ensure_cu13_dll_dir([str(tmp_path)], platform="linux") is None
+    assert ensure_cu13_dll_dir([str(tmp_path)], platform="linux", torch_here=False) is None
     assert os.environ["PATH"] == "X"
+
+
+def test_torch_process_never_gets_cu13_dir(tmp_path, monkeypatch):
+    """torch를 쓸 수 있는 프로세스(서버)에는 폴더를 넣지 않는다 — 서버도 PaddleOcrEngine()을 만들 때
+    장치 판정에서 이 함수를 부른다(2026-12-01 리뷰 지적: 서버 PATH에 cu13 폴더가 붙었다)."""
+    (tmp_path / "nvidia" / "cu13" / "bin" / "x86_64").mkdir(parents=True)
+    added = []
+    monkeypatch.setattr(os, "add_dll_directory", lambda p: added.append(p), raising=False)
+    monkeypatch.setenv("PATH", "X")
+    assert ensure_cu13_dll_dir([str(tmp_path)], platform="win32", torch_here=True) is None
+    assert added == [] and os.environ["PATH"] == "X"
+
+
+def test_torch_usable_here_respects_worker_block(monkeypatch):
+    import sys
+
+    from src.ocr.cuda_dlls import torch_usable_here
+
+    monkeypatch.setitem(sys.modules, "torch", None)  # 워커가 하는 막기
+    assert torch_usable_here() is False
 
 
 def test_worker_adds_dll_dir_before_any_paddle_import():
@@ -109,6 +131,14 @@ def test_old_driver_with_cuda13_env_is_a_fix():
     recs = recommend(_report(env, "566.36"))
     fix = [r["text"] for r in recs if r["level"] == "fix" and "드라이버" in r["text"]]
     assert fix and "580" in fix[0] and "566.36" in fix[0]
+
+
+def test_old_driver_with_cuda13_onnxruntime_but_no_torch_is_a_fix():
+    env = _gpu_env(None)
+    env["packages"]["onnxruntime"] = "1.32.0"
+    assert cuda13_driver_too_old(env, "566.36")
+    env["packages"]["onnxruntime"] = "1.26.0"  # CUDA 12용
+    assert not cuda13_driver_too_old(env, "566.36")
 
 
 def test_new_driver_or_old_stack_or_unknown_driver_is_quiet():

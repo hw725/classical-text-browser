@@ -103,8 +103,18 @@ def run(args) -> dict:
         eid = item["engine_id"]
         if wanted and eid not in wanted:
             continue
-        if eid.startswith("llm") or not item.get("available"):
-            report["engines"][eid] = {"ok": False, "error": "사용 불가 또는 LLM 엔진(건너뜀)"}
+        # 《일부러 뺀 것》(LLM 엔진 — 바깥 호출)과 《사용 불가》를 가른다. 판을 올린 뒤 엔진이 사용 불가가
+        # 되는 것이 바로 잡아야 할 회귀라, 둘을 한 문구로 묶으면 비교가 그것을 통과시킨다(Codex 리뷰 2026-12-01).
+        if eid.startswith("llm"):
+            report["engines"][eid] = {"ok": False, "status": "skipped", "error": "LLM 엔진(건너뜀)"}
+            continue
+        if not item.get("available"):
+            report["engines"][eid] = {
+                "ok": False,
+                "status": "unavailable",
+                "error": f"사용 불가: {item.get('reason') or '이유 없음'}"[:300],
+            }
+            print(eid, report["engines"][eid], flush=True)
             continue
         eng = reg.get_engine(eid)
         n_sess, n_torch = _ort_sessions(), _torch_cuda_bytes()
@@ -116,6 +126,7 @@ def run(args) -> dict:
             text = "\n".join(ln.text for ln in res.lines)
             report["engines"][eid] = {
                 "ok": True,
+                "status": "ok",
                 "device": _device(eng, n_sess, n_torch),
                 "lines": len(res.lines),
                 "chars": len(text),
@@ -125,9 +136,25 @@ def run(args) -> dict:
                 "text": text,  # 지문이 다를 때 줄 단위로 견주려고
             }
         except Exception as e:  # noqa: BLE001
-            report["engines"][eid] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
+            report["engines"][eid] = {
+                "ok": False,
+                "status": "failed",
+                "error": f"{type(e).__name__}: {e}"[:300],
+            }
         print(eid, report["engines"][eid], flush=True)
     return report
+
+
+def _status(r: dict) -> str:
+    """보고서 항목의 상태. status가 없는 옛 보고서(2026-12-01 이전)는 ok·오류 문구로 짐작한다 —
+    옛 문구는 LLM과 사용 불가를 한데 묶었으므로 LLM 엔진 id만 skipped로 본다."""
+    if r.get("status"):
+        return r["status"]
+    if r.get("ok"):
+        return "ok"
+    if not r:
+        return "missing"
+    return "unavailable" if "건너뜀" in str(r.get("error")) else "failed"
 
 
 def compare(a_path: str, b_path: str) -> int:
@@ -141,8 +168,13 @@ def compare(a_path: str, b_path: str) -> int:
         # 하나라도 GPU에 올라갔으면 통과로 센다 — みんなで翻刻의 int8 디코더처럼 상류가 일부러 CPU에 두는
         # 세션이 있다. 어느 세션이 CPU인지는 장치 열에 그대로 보이니 사람이 읽는다.
         gpu = "CUDA" in dev or "cuda" in dev or "gpu" in dev
-        skipped = "건너뜀" in str(y.get("error"))
-        if not skipped and not (y.get("ok") and gpu):
+        # 실패로 세는 것: 뒤 실행에서 일부러 뺀 것(LLM)이 아닌데 돌지 않았거나 GPU에 안 올라감.
+        # 앞에서 돌던 엔진이 뒤에 《사용 불가》가 된 것도 여기 걸린다. 앞뒤 모두 사용 불가인 엔진
+        # (그 PC에 안 깐 엔진)만 넘어간다. 옛 보고서에 status가 없으면 ok로 읽는다.
+        y_status, x_status = _status(y), _status(x)
+        if y_status == "skipped" or (y_status == "unavailable" and x_status != "ok"):
+            pass
+        elif not (y_status == "ok" and gpu):
             bad += 1
         print(
             f"{eid:24} 전 {x.get('device', '-')} {x.get('lines', '-')}줄 {x.get('seconds', '-')}s"
@@ -168,7 +200,8 @@ def main() -> int:
     report = run(args)
     if args.out:
         Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0
+    # 돌리려다 예외가 난 엔진이 있으면 1 — 사용 불가·건너뜀은 비교(--compare)가 판정한다
+    return 1 if any(v.get("status") == "failed" for v in report["engines"].values()) else 0
 
 
 if __name__ == "__main__":

@@ -132,8 +132,8 @@ escalate 정답 6건 중 5건이 0.8~0.85, 운양집은 50건이 0.5~0.85에 고
 
 ## B-086 GPU 스택을 CUDA 13으로 올리기 — Windows는 D-164로 끝, Linux·Docker만 남음 (2026-11-29, D-151에서 남김)
 
-`.venv-gpu`는 torch 2.6.0+cu124·paddlepaddle-gpu 3.3.1(cu126)·onnxruntime-gpu 1.26.0이다. onnxruntime-gpu는 1.27부터
-CUDA 13용이라 지금 스택에서는 1.26.0이 끝이다. torch 상한 `<2.8`은 다른 프로젝트 때문이 아니라 이 저장소가 건 것이다 —
+(2026-11-29 당시) `.venv-gpu`는 torch 2.6.0+cu124·paddlepaddle-gpu 3.3.1(cu126)·onnxruntime-gpu 1.26.0이다. onnxruntime-gpu는 1.27부터
+CUDA 13용이라 그때 스택에서는 1.26.0이 끝이었다(2026-12-01 CUDA 13 이전으로 1.32.0, D-164). torch 상한 `<2.8`은 다른 프로젝트 때문이 아니라 이 저장소가 건 것이다 —
 torch 2.7 이상의 cu126 판이 Windows에서 공용 `nvidia-*` cuDNN을 고정해 paddle이 WinError 127로 죽었다(`pyproject.toml` 주석, 2026-08-20).
 
 **CUDA 13에서는 그 충돌 층이 없다(2026-11-29 임시 환경 실측, RTX 3070 Ti Laptop·드라이버 580.97·파이썬 3.12).**

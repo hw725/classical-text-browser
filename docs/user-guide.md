@@ -1555,11 +1555,11 @@ set UV_PROJECT_ENVIRONMENT=.venv-gpu
 uv sync --extra classical --extra classical-gpu
 uv pip uninstall --python .venv-gpu\Scripts\python.exe paddlepaddle
 uv pip install --python .venv-gpu\Scripts\python.exe "paddlepaddle-gpu==3.4.0" --index https://www.paddlepaddle.org.cn/packages/stable/cu130/ --index-strategy unsafe-best-match
-# (--index-url을 쓰면 PyPI를 빼 버려 paddle이 요구하는 nvidia-cudnn-cu13 등을 못 찾습니다)
-# (선택) くずし字 엔진(みんなで翻刻OCR)도 이 환경에서 쓰려면 — 앱 안 「설치」 단추는 .venv에만 깝니다
+REM (--index-url을 쓰면 PyPI를 빼 버려 paddle이 요구하는 nvidia-cudnn-cu13 등을 못 찾습니다)
+REM (선택) くずし字 엔진(みんなで翻刻OCR)도 이 환경에서 쓰려면 — 앱 안 「설치」 단추는 .venv에만 깝니다
 uv pip install --python .venv-gpu\Scripts\python.exe "honkoku-ocr-py>=0.3.0"
-# ONNX 엔진 셋(みんなで翻刻·NDL古典籍 Lite·NDLOCR)도 GPU로 — onnxruntime을 GPU판으로 바꿔 끼웁니다(207MB).
-# 둘을 같이 두면 서로 덮어쓰므로 반드시 빼고 넣습니다
+REM ONNX 엔진 셋(みんなで翻刻·NDL古典籍 Lite·NDLOCR)도 GPU로 — onnxruntime을 GPU판으로 바꿔 끼웁니다(약 150MB).
+REM 둘을 같이 두면 서로 덮어쓰므로 반드시 빼고 넣습니다
 uv pip uninstall --python .venv-gpu\Scripts\python.exe onnxruntime
 uv pip install --python .venv-gpu\Scripts\python.exe "onnxruntime-gpu==1.32.0"
 set UV_PROJECT_ENVIRONMENT=

@@ -109,6 +109,9 @@ def _get_detector():
         return _detector
 
     _configure_windows_cpu()
+    from .cuda_dlls import ensure_cu13_dll_dir
+
+    ensure_cu13_dll_dir()  # CUDA 13 판(D-164) — paddle을 이 프로세스에서 처음 읽는 자리
     from paddleocr import TextDetection
 
     kwargs = {}

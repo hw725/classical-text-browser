@@ -58,7 +58,7 @@ dependencies = [
     # 기본은 **CPU판**이다. GPU판(paddlepaddle-gpu)으로 바꾸면 검출·인식이
     # 쪽당 52.1초 → 1.0초가 되지만(실측 2026-08-12, RTX 3070 Ti Laptop, 200DPI),
     # 설치가 828MB → 약 4.3GB가 된다(paddle 1,077MB + nvidia-* 2,708MB 실측).
-    # 그 덩치는 `classical-gpu` extra(+4.5GB)와 맞먹는다. 이 저장소는 GPU 스택을
+    # 그 덩치는 `classical-gpu` extra(+6.5GB, CUDA 13 판)와 맞먹는다. 이 저장소는 GPU 스택을
     # 언제나 선택으로 두어 왔으므로 기본값으로 올리지 않는다.
     # GPU판은 별도 환경 .venv-gpu가 정본이다(D-078, docs/user-guide.md 7-A.6-2).
     "paddlepaddle>=3.3.1",
@@ -181,7 +181,7 @@ honkoku = [
 #   - 살아 있는 재측정 — 이 extra + 토큰이 있어야 한다.
 #
 # **`install.ps1`의 $pick 1~4 어느 가지에도 이 이름을 넣지 않는다.** 넣는 순간
-# 처음 까는 사람이 4.5GB 옆에 이것까지 받게 되고, 받아도 토큰이 없어 쓸 수 없다.
+# 처음 까는 사람이 GPU 스택(6.5GB) 옆에 이것까지 받게 되고, 받아도 토큰이 없어 쓸 수 없다.
 # 검사: tests/test_connectome.py::test_installer_never_offers_connectome
 #
 # 쓰려면: uv sync --extra connectome

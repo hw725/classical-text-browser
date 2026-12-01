@@ -45,18 +45,45 @@ def cu13_dll_dir(search_paths: list[str] | None = None) -> Path | None:
     return None
 
 
+def torch_usable_here() -> bool:
+    """이 프로세스에서 torch를 쓸 수 있는가 — 깔려 있고 막혀 있지 않으면 True.
+
+    워커는 `sys.modules["torch"] = None`으로 torch를 막는다(paddle_worker.py). 그런 프로세스와
+    torch가 아예 없는 환경만 False다.
+    """
+    if "torch" in sys.modules:
+        return sys.modules["torch"] is not None
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("torch") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def ensure_cu13_dll_dir(
-    search_paths: list[str] | None = None, platform: str | None = None
+    search_paths: list[str] | None = None,
+    platform: str | None = None,
+    torch_here: bool | None = None,
 ) -> str | None:
     """CUDA 13 공용 DLL 폴더를 이 프로세스의 DLL 검색 경로에 넣는다. 한 번만 한다.
 
-    입력: search_paths·platform — 시험용(기본 sys.path·sys.platform).
-    출력: 넣은 폴더 경로 문자열, 넣을 것이 없으면 None.
+    **torch를 쓸 수 있는 프로세스에서는 넣지 않는다.** 서버(.venv-gpu)는 torch(NDL古典籍 Full)를
+    올리는데, 그 프로세스의 PATH에 paddle 쪽 cu13 DLL 폴더가 붙으면 onnxruntime-gpu나 torch가
+    `torch/lib`이 아닌 다른 판의 cuBLAS·cuDNN을 잡을 여지가 생기고, 자식 프로세스에도 물려진다.
+    서버에서도 `PaddleOcrEngine()` 생성 때 장치 판정(_resolve_use_gpu)이 이 함수를 부르므로
+    호출 자리마다 조건을 다는 대신 여기서 막는다(2026-12-01 리뷰 지적). 그 프로세스에서는
+    어차피 paddle을 쓰지 않는다 — PaddleOCR은 torch를 막은 워커에서 돈다(D-091).
+
+    입력: search_paths·platform·torch_here — 시험용(기본 sys.path·sys.platform·torch_usable_here()).
+    출력: 넣은 폴더 경로 문자열, 넣을 것이 없거나 넣지 않았으면 None.
     """
     global _DONE
     if _DONE is not False and search_paths is None:
         return _DONE  # type: ignore[return-value]
-    if (platform or sys.platform) != "win32":
+    if torch_here is None:
+        torch_here = torch_usable_here()
+    if (platform or sys.platform) != "win32" or torch_here:
         result = None
     else:
         found = cu13_dll_dir(search_paths)
