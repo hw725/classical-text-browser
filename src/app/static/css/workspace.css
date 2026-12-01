@@ -8461,3 +8461,38 @@ select.prop-level { max-width: 4.6em; }
   flex: 1;
   max-width: 220px;
 }
+
+/* ── 편성 「경계 목록」 (D-167 2단계) ── */
+.comp-list { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 6px; margin-bottom: 8px;
+  border: 1px solid var(--border, #ccc); border-radius: 6px; font-size: 12px; }
+.comp-list-head { display: flex; align-items: center; gap: 6px; }
+.comp-list-title { font-weight: 600; }
+.comp-list-badge { font-size: 10px; padding: 0 5px; border-radius: 8px; background: var(--accent-soft, #e6f0ff); color: var(--accent, #2a5db0); }
+.comp-list-auto { font-weight: 600; }
+.comp-list-bar { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px;
+  background: var(--bg-secondary, #f4f4f4); font-size: 11px; }
+.comp-list-preview-bar { background: rgba(46, 160, 67, 0.12); }
+.comp-list-rows { max-height: 46vh; overflow-y: auto; border-top: 1px solid var(--border, #ddd); }
+.comp-list-empty { padding: 10px 4px; color: var(--text-muted, #777); }
+.comp-lrow { display: flex; align-items: center; gap: 6px; padding: 2px 4px; cursor: pointer;
+  border-bottom: 1px solid var(--border-light, #eee); }
+.comp-lrow:hover { background: var(--bg-hover, rgba(0, 0, 0, 0.04)); }
+.comp-lrow.is-selected { background: var(--accent-soft, #e6f0ff); }
+.comp-lrow-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comp-lrow-where { flex: none; font-size: 10px; color: var(--text-muted, #777); }
+.comp-lrow-mark { flex: none; font-size: 10px; padding: 0 4px; border-radius: 6px; background: var(--bg-secondary, #eee); }
+.comp-lrow.is-new { background: rgba(46, 160, 67, 0.10); }
+.comp-lrow.is-new .comp-lrow-mark { background: rgba(46, 160, 67, 0.25); }
+.comp-lrow.is-drop .comp-lrow-title { text-decoration: line-through; color: #b33; }
+.comp-lrow.is-drop .comp-lrow-mark { background: rgba(200, 50, 50, 0.18); }
+.comp-lrow.is-off { opacity: 0.5; }
+.comp-lrow.is-drop.is-off .comp-lrow-title { text-decoration: none; color: inherit; }
+.comp-lrow-tools { flex: none; display: none; gap: 1px; }
+.comp-lrow:hover .comp-lrow-tools, .comp-lrow.is-selected .comp-lrow-tools { display: inline-flex; }
+.comp-lrow-tools button { font-size: 11px; padding: 0 3px; border: none; background: transparent; cursor: pointer; }
+.comp-lrow-tools button:hover { background: var(--bg-secondary, #e8e8e8); border-radius: 3px; }
+.comp-lrow-rename { flex: 1; font-size: 12px; }
+.comp-list-help { font-size: 10px; color: var(--text-muted, #777); }
+.comp-list-more > summary { cursor: pointer; font-size: 11px; color: var(--text-muted, #666); }
+.comp-list-more-body { padding: 4px 6px; font-size: 11px; }
+.comp-list-more-body p { margin: 0 0 6px; }

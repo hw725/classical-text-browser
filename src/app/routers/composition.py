@@ -337,6 +337,10 @@ def _boundary_rows(
                 "level": int(a.get("level", 2) or 2),
                 "role": meta.get("role"),
                 "role_estimated": bool(meta.get("role_estimated")),
+                # 자동으로 생긴 경계인가(D-167) — `_is_proposal_boundary`와 같은 판정. kind만 보면
+                # 제안 적용이 kind 없이 세운 경계(metadata.source="proposal")를 손 경계로 잘못 센다
+                "auto": meta.get("source") == "proposal"
+                or (meta.get("kind") or "manual") != "manual",
                 "status": a.get("status") or blk.get("status"),
                 "anchor_status": a.get("status"),
                 "unit_status": blk.get("status"),

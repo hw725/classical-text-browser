@@ -235,6 +235,7 @@ async function _loadCompositionData() {
 
   _renderUnits();
   _updateBlockCount();
+  if (typeof compListLoad === "function") compListLoad(false); // 새 「경계 목록」(D-167)
   if (compState.pendingUnitId) _pickUnitForTweak(compState.pendingUnitId); // 탭을 늦게 열어도 사이드바의 선택을 잡는다
   _renderCurrentBoundaries();
   // 편성 흐름은 스스로 시작한다 — 다른 문헌·권으로 바뀌었으면 다시 센다(같으면 아무 일도 없다)

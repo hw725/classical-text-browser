@@ -2099,6 +2099,42 @@
                  단추는 「말로 넣기」·「더 묻기」·「후보 보기」·「적용」 넷뿐이다. 탭을 열면 ①이 스스로 센다
                  (규칙만, LLM 아님). 저장은 ③「적용」 한 곳 — 규칙과 경계를 한 요청으로. -->
             <div class="comp-container">
+              <!-- 경계 목록 (D-167 2단계, 새 화면) — 목록 하나 + 자동으로 나누기. 옛 구역(아래)과 나란히 두고
+                   사용자가 써 본 뒤 3단계에서 옛 구역을 걷어낸다. composition-list.js가 채운다 -->
+              <section id="comp-list" class="comp-list">
+                <div class="comp-list-head">
+                  <span class="comp-list-title">경계 목록</span>
+                  <span class="comp-list-badge" title="D-167 — 옛 화면은 아래에 그대로 있습니다">새 화면</span>
+                  <span id="comp-list-stats" class="comp-propose-stats"></span>
+                  <div style="flex: 1"></div>
+                  <button id="comp-list-auto" class="text-btn text-btn-sm comp-list-auto" type="button"
+                    title="목차·판식·날짜 신호로 나눠 미리 보여 줍니다. 「저장」을 누르기 전에는 아무것도 바뀌지 않습니다">자동으로 나누기</button>
+                </div>
+                <div id="comp-list-preview-bar" class="comp-list-bar comp-list-preview-bar" hidden>
+                  <span id="comp-list-preview-text"></span>
+                  <div style="flex: 1"></div>
+                  <button id="comp-list-save" class="text-btn text-btn-sm" type="button">저장</button>
+                  <button id="comp-list-cancel" class="text-btn text-btn-sm" type="button">취소</button>
+                </div>
+                <div id="comp-list-batch" class="comp-list-bar" hidden>
+                  <span id="comp-list-batch-count"></span>
+                  <button id="comp-list-batch-out" class="text-btn text-btn-sm" type="button" title="고른 것 모두 얕게">⇤ 얕게</button>
+                  <button id="comp-list-batch-in" class="text-btn text-btn-sm" type="button" title="고른 것 모두 깊게">⇥ 깊게</button>
+                  <button id="comp-list-batch-del" class="text-btn text-btn-sm" type="button">✕ 지우기</button>
+                  <button id="comp-list-batch-clear" class="text-btn text-btn-sm" type="button">고르기 풀기</button>
+                </div>
+                <div id="comp-list-rows" class="comp-list-rows"></div>
+                <div class="comp-list-help">줄을 누르면 그 쪽으로 갑니다 · Shift·Ctrl로 여러 줄 고르기 · 제목은 두 번 눌러 고치기</div>
+                <details id="comp-list-more" class="comp-list-more">
+                  <summary>나누는 방식</summary>
+                  <div class="comp-list-more-body">
+                    <p>목차·규칙·말로 알려 주기·LLM 묻기·애매한 후보 판정은 지금은 아래 옛 화면 ①②③에 그대로 있습니다
+                      (다음 단계에서 이 안으로 옮깁니다). 「자동으로 나누기」는 ②에 저장된 규칙과 목차 설정을 따릅니다.</p>
+                    <button id="comp-list-reset" class="text-btn text-btn-sm" type="button"
+                      title="자동으로 생긴 경계만 지웁니다. 손으로 넣은 경계는 남습니다">처음부터 다시</button>
+                  </div>
+                </details>
+              </section>
               <!-- 지금 경계 — 이미 저장된 것. 접어 두고 수만 보인다(목록은 사이드바 「내용」에도 있다) -->
               <details id="comp-current" class="comp-current">
                 <summary>
@@ -5135,6 +5171,7 @@
     <script src="/static/js/variant-manager.js?v=20260221b"></script>
     <script src="/static/js/batch-correction.js?v=20260221"></script>
     <script src="/static/js/composition-editor.js?v=20260930c"></script>
+    <script src="/static/js/composition-list.js?v=20261202a"></script>
     <script src="/static/js/punctuation-editor.js?v=20260717a"></script>
     <script src="/static/js/hyeonto-editor.js?v=20260220c"></script>
     <script src="/static/js/translation-editor.js?v=20260930b"></script>

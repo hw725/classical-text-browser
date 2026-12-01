@@ -119,8 +119,11 @@ def test_preview_then_save_keeps_manual_and_matches(client, tmp_path):  # noqa: 
         json={"part_id": part_id, "spans": d["spans"], "replace": "proposal", "base": d["base"]},
     )
     assert r.status_code == 200, r.text
-    ids = [b["id"] for b in _list(client, part_id)]
+    rows = _list(client, part_id)
+    ids = [b["id"] for b in rows]
     assert manual_id in ids and len(ids) == len(d["spans"]) + 1
+    # 목록의 《자동/손》 표시는 서버의 지울 대상 판정과 같아야 한다 — 손 경계 하나만 auto가 아니다
+    assert [b["id"] for b in rows if not b["auto"]] == [manual_id]
     # 다시 미리 보면 지울 것도 새로 설 것도 없다 — 미리 본 것과 저장된 것이 같다
     d2 = _preview(client, part_id)
     assert d2["would_create"] == 0 and d2["drop"] == []
