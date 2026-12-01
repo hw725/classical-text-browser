@@ -2552,7 +2552,12 @@ for (const mode of ["remove", "mark", "keep"]) {{
   const pn = r.report.pageNumbers.filter((p) => mode !== "keep" && !p.inHeader);
   const gone = r.report.headers.map((h) => h.text).join("") +
     pn.map((p) => p.text).join("") + (r.report.footnoteMarks || []).join("");
-  const a =[...M.plainOf(r.markdown) + M.plainOf(gone)].sort().join("");
+  // 할주 괄호 〔〕는 정리본이 더한 글자다 — 할주 수만큼 한 쌍씩 뺀다
+  // (글자 모둠 비교라 어느 것을 빼도 같다)
+  let s = M.plainOf(r.markdown) + M.plainOf(gone);
+  const nIn = (r.report.inlineNotes || []).length;
+  for (let k = 0; k < nIn; k++) s = s.replace("〔", "").replace("〕", "");
+  const a =[...s].sort().join("");
   const kept = a === [...src].sort().join("");
   res[mode] = {{ ...r, plain: M.plainOf(r.markdown), kept }};
 }}
@@ -3121,3 +3126,136 @@ def test_mdclean_inset_block_without_left_neighbour_is_not_blockquote(tmp_path):
     ls += [_md_line(_QF, 176, 510, 900), _md_line("終わる。", 176, 550, 400)]
     md = _md_modes(tmp_path, [_pg(1, ls)])["remove"]
     assert "> " not in md["markdown"] and md["report"]["quotes"] == []
+
+
+
+# ── 엔진 줄 종류로 구조 정하기(세로쓰기·일본어 판면, 2026-12-01) ──────────────
+# 실물: 사용자 파일 「right_page 합치기.pdf」(本邦旧伝注千字文攷, 세로 2단·표·할주·미주).
+# 좌표 규칙은 한국어 가로 논문에 맞춰져 있어 이 판면에서 표가 638자 제목, 본문 개요 목록이
+# 「각주」, 제목이 본문 뒤로 갔다. NDLOCR 엔진이 주는 줄 종류(タイトル本文·割注·キャプション,
+# 표 안 줄은 웹 판이 表組로 표시)와 읽기 차례(ORDER)를 쓴다.
+
+
+def test_ndlocr_page_carries_line_type_and_engine_order(tmp_path):
+    """NDLOCR 쪽 읽기가 줄마다 엔진 줄 종류(type)와 읽기 차례(order)를 싣는다.
+    표 상자 안 줄은 「表組」."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const img = { width: 400, height: 400, data: new Uint8Array(400 * 400 * 3).fill(255) };
+const detect = async () => [
+  { classIndex: 15, confidence: 0.9, box: [10, 10, 150, 390] },
+  { classIndex: 1, confidence: 0.9, box: [20, 20, 40, 380] },
+  { classIndex: 0, confidence: 0.9, box: [200, 10, 390, 390] },
+  { classIndex: 1, confidence: 0.9, box: [210, 20, 230, 380] },
+  { classIndex: 16, confidence: 0.9, box: [340, 20, 370, 200] },
+];
+const lines = await Pl.ndlocrPage(img, { detect, read: async () => "字" });
+console.log(JSON.stringify(lines.map((l) => ({ type: l.type, order: l.order }))));
+""",
+    )
+    types = [x["type"] for x in out]
+    assert "表組" in types and "本文" in types and "タイトル本文" in types, out
+    assert all(isinstance(x["order"], int) for x in out), out
+
+
+def _tline(text, x0, y0, y1, typ="本文", order=0, w=30):
+    """엔진 줄 종류·차례가 붙은 세로 열."""
+    return {"text": text, "bbox": [x0, y0, x0 + w, y1], "type": typ, "order": order}
+
+
+def _typed_two_tiers(upper, lower, no=1):
+    """세로 2단 쪽(위 단 y 150~650, 아래 단 760~1260).
+    upper·lower = [(글, x, 종류, 차례, (y0, y1)|None, 굵기)]."""
+    lines = []
+    for items, (ty0, ty1) in ((upper, (150, 650)), (lower, (760, 1260))):
+        for t, x, typ, o, yy, w in items:
+            y0, y1 = yy or (ty0, ty1)
+            lines.append(_tline(t, x, y0, y1, typ, o, w))
+    return {"pageNo": no, "imgW": 1000, "imgH": 1400, "text": None, "lines": lines}
+
+
+_TB = "列が下までずっと続いて次の列へ渡る"
+_TT = "タイトル本文"
+
+
+def _cols(prefix, x, order, n, step=40):
+    """본문 열 n개(오른쪽 x부터 왼쪽으로, 엔진 차례 order부터)."""
+    return [(f"{prefix}{k}{_TB}", x - step * k, "本文", order + k, None, 30) for k in range(n)]
+
+
+def test_mdclean_engine_types_title_author_heading_order(tmp_path):
+    """엔진 차례로 단 사이를 오간다: 위 단 큰 제목(タイトル本文, 차례 0) → 아래 단 저자(차례 1)
+    → 위 단 절 제목 「一」(차례 2) → 본문. 좌표 순서(위 단을 다 읽고 아래 단)로는 저자가 본문
+    뒤로 갔고, 굵은 제목 열은 단 밖으로 떨어져 문서 끝에 붙었다(right_page 1쪽)."""
+    upper = [("本邦旧伝注千字文攷", 900, _TT, 0, None, 50), ("一", 860, _TT, 2, (150, 180), 30)]
+    upper += _cols("上", 820, 3, 8)
+    lower = [("山崎誠", 900, "本文", 1, (900, 1100), 30)] + _cols("下", 820, 11, 8)
+    md = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]["markdown"]
+    paras = md.strip().split("\n\n")
+    assert paras[:3] == ["# 本邦旧伝注千字文攷", "山崎誠", "# 一"], paras[:4]
+    assert md.index("上7") < md.index("下0")
+
+
+def test_mdclean_engine_long_or_sentence_title_and_table_cells(tmp_path):
+    """タイトル本文이라도 40자를 넘거나 문장부호로 끝나면 제목이 아니다(표 덩어리가 638자 제목이
+    됐다). 表組 줄은 인용 블록(줄바꿈 유지)이고, 위 칸·아래 칸이 있는 표는 칸마다 오른쪽 열부터
+    읽는다 — 엔진 차례는 두 칸 열을 섞었다(right_page 8쪽 비교표)."""
+    upper = [("表題" * 25, 900, _TT, 0, None, 30), ("C蓋此身髪四大五常。", 860, _TT, 1, None, 30)]
+    upper += _cols("上", 820, 2, 8)
+    lower = []
+    for k in range(3):
+        lower.append((f"表上{k}の欄", 900 - 40 * k, "表組", 20 + 2 * k, (760, 990), 30))
+        lower.append((f"表下{k}の欄", 900 - 40 * k, "表組", 21 + 2 * k, (1010, 1260), 30))
+    lower += _cols("下", 760, 30, 6)
+    out = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]
+    md = out["markdown"]
+    assert out["report"]["headings"] == [], out["report"]["headings"]
+    quoted = [ln[2:].strip() for ln in md.splitlines() if ln.startswith("> ")]
+    want = [f"表上{k}の欄" for k in range(3)] + [f"表下{k}の欄" for k in range(3)]
+    assert quoted == want, quoted
+
+
+def test_mdclean_inline_note_branches_read_right_first_on_vertical_pages(tmp_path):
+    """할주(割注) 두 갈래는 본문 줄 끝에 〔…〕로 붙고, 세로쓰기는 오른쪽 갈래가 먼저다 — 엔진
+    차례는 「戌」을 「壬」보다 먼저 내어 〔戌 壬〕가 됐다(right_page 2쪽 「建仁二年〔壬戌〕」)."""
+    upper = [("本云建仁二年", 900, "本文", 0, (150, 330), 30),
+             ("壬", 915, "割注", 2, (335, 365), 15), ("戌", 900, "割注", 1, (335, 365), 15)]
+    upper += _cols("上", 860, 3, 8)
+    lower = _cols("下", 860, 20, 8)
+    md = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]["markdown"]
+    assert "本云建仁二年〔壬 戌〕" in md, md
+
+
+def test_mdclean_vertical_typed_tier_reads_right_column_first(tmp_path):
+    """같은 단 안의 차례는 좌표(오른쪽 열부터)다 — 엔진은 아래 단 오른쪽 끝 본문
+    「そ以下の通り。」를 왼쪽 본문 뒤로 보내 위 단 끝 「…比較してみると凡」과 떨어졌다
+    (right_page 8쪽). 단끼리 오가는 차례는 엔진 것을 그대로 쓴다."""
+    upper = _cols("上", 900, 0, 7) + [(f"比較してみると凡{_TB}", 620, "本文", 7, None, 30)]
+    lower = [("そ以下の通り。", 900, "本文", 30, (760, 900), 30)] + _cols("下", 860, 20, 7)
+    md = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]["markdown"]
+    assert f"比較してみると凡{_TB}そ以下の通り。" in md, md
+
+
+def test_mdclean_typed_narrow_tier_endnotes_and_ocr_bracket_heads_join(tmp_path):
+    """미주 구역: 아래 단이 위 단보다 좁아도 꽉 찬 줄은 꽉 찬 줄이다(문서 단 폭으로 재면 미주가
+    줄마다 끊겼다 — right_page 10쪽). 번호 머리를 OCR이 「〔6)」로 읽어도, 가타카나 「(イ)」여도
+    내어쓴 둘째 줄은 그 항목의 이어짐이다."""
+    body = _cols("上", 900, 0, 3)
+    body += [("次の如く例示する。", 780, "本文", 3, (150, 400), 30),
+             ("(イ)唐書房玄齢善始以終大宗十漸不克", 740, "本文", 4, None, 30),
+             ("終。則未為尽善也。", 700, "本文", 5, (180, 400), 30),
+             ("(ロ)唐書曰。弁以鹿皮為之。", 660, "本文", 6, (150, 500), 30),
+             ("註", 620, _TT, 7, (150, 175), 30)]
+    heads = ["(1)", "〔2)", "(3)", "(4)"]
+    notes = []
+    for k, head in enumerate(heads):
+        x = 900 - 80 * k
+        notes.append((f"{head}第一行の注が端まで達す", x, "本文", 10 + 2 * k, (760, 1150), 30))
+        notes.append((f"{head}の続きの行。", x - 40, "本文", 11 + 2 * k, (790, 1000), 30))
+    p1 = _typed_two_tiers(body, notes, no=2)
+    p0 = _typed_two_tiers(_cols("P1上", 900, 0, 8), _cols("P1下", 900, 10, 8), no=1)
+    md = _md_modes(tmp_path, [p0, p1])["remove"]["markdown"]
+    for head in heads:
+        assert f"{head}第一行の注が端まで達す{head}の続きの行。" in md, md
+    assert "(イ)唐書房玄齢善始以終大宗十漸不克終。則未為尽善也。" in md, md
