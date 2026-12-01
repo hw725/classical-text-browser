@@ -3009,3 +3009,115 @@ def test_work_splitter_script_limits_keys_memory_and_redraw():
     obs = src[src.index("new ResizeObserver"):][:200]
     assert "splitDragging" in obs, obs
     assert "initSplitters()" in src
+
+
+# ── 인용 블록(2026-12-01): 들여 쓴 두 줄 이상 덩어리는 「> 」, 그 줄은 제목 후보가 아니다 ──
+_QF = "本文の段落が始まり右端まで続いていて次の行へ流れる長い文である"
+
+
+def _q_page(quote_rows, tail_gap=60):
+    """본문 꽉 찬 줄 셋 + 짧은 끝 줄, 위아래가 벌어진 인용 줄들, 다시 본문 둘.
+
+    quote_rows: [(글, x0, x1, h)]
+    """
+    ls = [_md_line(_QF, 150, 200 + 40 * i, 900) for i in range(3)]
+    ls.append(_md_line("と述べている。", 150, 320, 400))
+    y = 320 + 22 + 50
+    for t, x0, x1, h in quote_rows:
+        ls.append(_md_line(t, x0, y, x1, h=h))
+        y += h + 18
+    y += tail_gap - 18
+    ls += [_md_line(_QF, 172, y, 900), _md_line("ここで終わる。", 150, y + 40, 400)]
+    return _pg(1, ls)
+
+
+def test_mdclean_indented_narrow_block_is_blockquote_not_heading(tmp_path):
+    """본문 단 왼쪽보다 1.5자 이상 들여 쓰고 줄이 좁은 연속 두 줄 이상은 인용 블록 「> 」이다.
+
+    첫 줄이 가운데쯤 놓여 홀로 선 줄로 보여도 제목(##)이 되지 않는다(사용자 보고).
+    인용 안 줄은 문단 규칙대로 잇는다(꽉 찬 줄 → 이음, 인용 오른쪽 끝 기준).
+    """
+    q1 = "孔子曰く学びて時に之を習ふ亦説ばしからずや朋有り"
+    q2 = "遠方より来たる亦楽しからずや。"
+    out = _md_modes(tmp_path, [_q_page([(q1, 300, 740, 22), (q2, 300, 520, 22)])])
+    md = out["remove"]["markdown"]
+    rep = out["remove"]["report"]
+    assert rep["headings"] == [], rep["headings"]
+    assert f"\n\n> {q1}{q2}\n\n" in md, md
+    assert len(rep["quotes"]) == 1
+    # 작은 글자 인용(폭은 넓어도 글자가 0.92배 미만)도 인용이다
+    q3 = "これは小さな活字で組まれた引用文であって右の端まで続いていく"
+    rows = [(q3, 200, 900, 18), (q3, 200, 900, 18), ("終わり。", 200, 400, 18)]
+    md2 = _md_modes(tmp_path, [_q_page(rows)])["remove"]["markdown"]
+    assert f"\n\n> {q3}{q3}終わり。\n\n" in md2, md2
+
+
+def test_mdclean_verse_quote_keeps_line_breaks(tmp_path):
+    """시구처럼 짧고 고른 줄의 인용은 줄바꿈을 지킨다(마크다운 강제 개행)."""
+    verse = ["春眠不覚暁処処聞啼鳥", "夜来風雨声花落知多少",
+             "白日依山尽黄河入海流", "欲窮千里目更上一層楼"]
+    rows = [(v, 300, 640 + 5 * (k % 2), 22) for k, v in enumerate(verse)]
+    md = _md_modes(tmp_path, [_q_page(rows)])["remove"]["markdown"]
+    assert "  \n".join(f"> {v}" for v in verse) + "\n" in md, md
+
+
+def test_mdclean_single_inset_line_is_not_blockquote(tmp_path):
+    """들여 쓴 줄 하나(절 제목·짧은 줄)는 인용이 아니다 — 두 줄 이상일 때만."""
+    md = _md_modes(tmp_path, [_q_page([("二、独立請願書の提出", 200, 450, 22)])])["remove"]
+    assert "> " not in md["markdown"]
+    assert md["report"]["quotes"] == []
+
+
+def test_mdclean_inset_numbered_list_and_hanging_entries_are_not_blockquotes(tmp_path):
+    """들여 쓴 번호 목록(목차)은 인용이 아니다.
+
+    같은 쪽에 셋 이상 되풀이되는 내어쓰기 둘째 줄(참고문헌)도 인용이 아니다.
+    """
+    toc = [("1. 들어가며 연구사 정리", 300, 640, 22), ("2. 자료와 방법의 검토", 300, 620, 22),
+           ("3. 분석 결과와 논의", 300, 600, 22)]
+    md = _md_modes(tmp_path, [_q_page(toc)])["remove"]
+    assert "> " not in md["markdown"] and md["report"]["quotes"] == []
+    # 참고문헌: 첫 줄은 왼쪽 끝, 둘째·셋째 줄은 2자 들임(크기·오른쪽 끝은 본문과 같다) — 항목 넷
+    first = "저자, 「어느 논문의 제목과 부제」, 학회지 제1호, 학회 이름, 연도, 쪽수가 이어진다"
+    second = "둘째 줄은 내어 써서 들여 놓았고 오른쪽 끝까지 꽉 차서 다음 줄로 이어진다"
+    ls = []
+    y = 200
+    for _ in range(4):
+        ls.append(_md_line(first, 150, y, 900))
+        ls.append(_md_line(second, 194, y + 40, 900))
+        ls.append(_md_line("셋째 줄도 마찬가지로 들여 놓았고 끝까지 간다", 194, y + 80, 900))
+        y += 130
+    md2 = _md_modes(tmp_path, [_pg(1, ls)])["remove"]
+    assert "> " not in md2["markdown"] and md2["report"]["quotes"] == []
+
+
+def test_mdclean_centered_small_or_sentence_line_is_not_heading(tmp_path):
+    """가운데 놓였을 뿐 크지 않은 홀로 줄이 작거나 마침표로 끝나면 제목이 아니다(옮긴 한 줄 인용).
+
+    마침표 없이 본문 크기면 지금처럼 제목이다.
+    """
+    def page(t, h):
+        ls = [_md_line(_QF, 150, 200 + 40 * i, 900) for i in range(3)]
+        ls.append(_md_line("と述べている。", 150, 320, 400))
+        ls.append(_md_line(t, 430, 400, 620, h=h))
+        ls += [_md_line(_QF, 150, 480, 900), _md_line("ここで終わる。", 150, 520, 400)]
+        return _pg(1, ls)
+    for t, h in (("大星忽墜山河震動。", 22), ("大星忽墜山河震動", 18)):
+        rep = _md_modes(tmp_path, [page(t, h)])["remove"]["report"]
+        assert rep["headings"] == [], (t, h, rep["headings"])
+    rep = _md_modes(tmp_path, [page("日記文学の問題性", 22)])["remove"]["report"]
+    assert [h["text"] for h in rep["headings"]] == ["日記文学の問題性"]
+
+
+def test_mdclean_inset_block_without_left_neighbour_is_not_blockquote(tmp_path):
+    """덩어리 앞뒤 줄이 덩어리와 거의 같은 자리(한 자 안)에서 시작하면 인용이 아니다.
+
+    왼쪽 끝 L이 흔들려 보통 문단이 들어가 보인 것이다(신상후 2015 2쪽).
+    """
+    small = "小さな字で組んだ段落の続きで右の端まで続いていく長い文である"
+    ls = [_md_line(_QF, 150, 200, 900), _md_line(_QF, 150, 240, 900)]
+    ls += [_md_line(_QF, 176, 280 + 40 * k, 900) for k in range(3)]
+    ls += [_md_line(small, 190, 400 + 36 * k, 900, h=19) for k in range(3)]
+    ls += [_md_line(_QF, 176, 510, 900), _md_line("終わる。", 176, 550, 400)]
+    md = _md_modes(tmp_path, [_pg(1, ls)])["remove"]
+    assert "> " not in md["markdown"] and md["report"]["quotes"] == []

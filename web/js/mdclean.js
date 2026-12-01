@@ -20,6 +20,9 @@
 //   6. 세로쓰기 쪽은 열 좌표를 90° 돌려(오른쪽 열 = 맨 위 줄) 위 규칙을 그대로 쓴다 — 펼침은 오른쪽 쪽부터, 2단 조판은
 //      위 단부터. 줄 상자가 없거나(LLM 판독) 교정으로 줄 수가 바뀐 쪽은 글 길이로 판정한다(이웃 줄보다 짧게 끝난 줄 뒤가
 //      문단 끝, 들여 쓴 줄은 새 문단). 어느 쪽으로도 못 하는 쪽만 줄바꿈을 그대로 두고 알린다.
+//   7. 인용: 본문 단보다 1.5자 이상 들여 쓴 두 줄 이상 덩어리(앞뒤 줄보다 왼쪽이 들어가고, 가지런하고, 목록·표가 아닌)는
+//      「> 」로 낸다 — 그 줄은 제목이 되지 않는다. 시구처럼 줄 끝이 들쭉날쭉하거나 짧고 고르면 줄바꿈을 지킨다.
+//      제목은 보수적으로 — 가운데 놓였을 뿐 크지 않은 줄이 작거나 마침표로 끝나면 문단이다.
 // 글자는 한 자도 바꾸지 않는다 — plainOf()로 견주면 지운 머리말·쪽 번호만 빠진다(시험이 본다).
 
 const ROMAN = /^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|[IVXLC]+|[ivxlc]+)$/;
@@ -234,6 +237,8 @@ function escapeStart(text) {
  */
 export function plainOf(md) {
   return String(md || "")
+    // 인용 블록 표지 「> 」(정리본이 넣은 말). 원문 줄 머리의 「>」는 escapeStart가 「\>」로 막아 두어 여기 걸리지 않는다
+    .replace(/^>[ \t]?/gm, "")
     .replace(/\[p\.[^\]\s]{1,12}\]/g, "")
     // 본문 뒤 각주 묶음의 머리(정리본이 넣은 말이지 원문 글자가 아니다 — [p.N] 표지와 같다)
     .replace(new RegExp(`^#{1,6}[ \\t]+${NOTES_HEAD}[ \\t]*$`, "gm"), "")
@@ -770,7 +775,10 @@ export function buildCleanMarkdown(pages, opts = {}) {
       // 글자(한글·한자·가나·로마자)가 둘 이상 — 「21)」 같은 각주 번호만 있는 줄은 제목이 아니다
       const letters = letterCount(r.text);
       r.foot = FOOTNOTE.test(r.text.trim()) && r.y0 > H * 0.5;
-      r.cand = n >= 2 && n <= 40 && letters >= 2 && !r.foot && (r.centered || r.big);
+      // 가운데 놓였을 뿐 크지 않은 줄은 더 따진다(애매하면 문단 — 잘못 단 제목이 놓친 제목보다 해롭다): 글자가 본문보다
+      // 작거나(0.92배 미만 — 옮긴 한 줄 인용·캡션) 문장부호로 끝나면(「…其所。」 — 제목은 마침표로 끝나지 않는다) 제목이 아니다
+      const quietCenter = r.centered && !r.big && (r.h < 0.92 * hMed || /[。．.,，、!?！？」』"”]$/u.test(r.text.trim()));
+      r.cand = n >= 2 && n <= 40 && letters >= 2 && !r.foot && ((r.centered && !quietCenter) || r.big);
     }
     for (let i = 1; i < b.length; i++) if (b[i - 1].full && !b[i - 1].cand) contGaps.push(b[i].y0 - b[i - 1].y1);
   }
@@ -847,6 +855,70 @@ export function buildCleanMarkdown(pages, opts = {}) {
       }
     }
   }
+  // ── 인용 블록: 본문 단 왼쪽보다 1.5자 이상 들여 쓴 줄이 두 줄 이상 붙어 있으면 인용이다. 그 줄은 제목 후보에서 뺀다 —
+  // 들여 쓴 인용의 첫 줄이 가운데쯤 홀로 선 줄로 보여 ##가 됐다(사용자 보고). 문서 제목 덩어리·목차·각주 번호 줄은 인용이
+  // 아니다. 시구처럼 줄 끝이 들쭉날쭉하거나 줄이 짧고 고르면 줄바꿈을 지킨다(verse)
+  report.quotes = [];
+  for (const x of flow) {
+    const b = x.body;
+    if (!b.length || x.page.isolated) continue;
+    const inset = (r) => r.x0 >= x.L + 1.5 * hMed;
+    const narrow = (r) => r.x1 < x.R - 1.5 * hMed;
+    // 같은 높이에 다른 상자가 있는 줄은 표의 칸이다(김미선 2023 6·7쪽 통계 표)
+    const shared = (r) => b.some((o) => o !== r && Math.abs(o.y0 - r.y0) < 0.5 * hMed);
+    // 글자가 둘 이상인 줄만 — 문장부호·각주 번호만 남은 조각 상자(「.」「920)」)는 인용이 아니다
+    const quoteish = (r) => inset(r) && letterCount(r.text) >= 2 && !shared(r) &&
+      r.titleText == null && !r.titleMember && !r.toc && !r.foot && !r.big;
+    // 붙어 있는 후보 줄 덩어리(줄 간격이 문단 나눔 문턱 안)
+    const runs = [];
+    for (let i = 0; i < b.length; ) {
+      let e = i;
+      while (quoteish(b[i]) && e + 1 < b.length && quoteish(b[e + 1]) && b[e + 1].y0 - b[e].y1 <= gapBreak) e++;
+      if (quoteish(b[i]) && e > i) runs.push({ i, e, run: b.slice(i, e + 1) });
+      i = e + 1;
+    }
+    for (const { i, e, run } of runs) {
+      const lo = Math.min(...run.map((r) => r.x0));
+      // 덩어리가 좁거나(절반 넘는 줄이 단 오른쪽 끝에 못 미친다) 글자가 작다(줄 높이 중앙값이 0.92배 미만). 줄마다 보지 않고
+      // 덩어리로 본다 — 글자 높이는 OCR 상자마다 0.87~0.93으로 흔들려 줄마다 따지면 인용 한가운데가 끊겼다(신상후 8쪽 문답)
+      const distinct = run.filter(narrow).length > run.length / 2 || median(run.map((r) => r.h)) < 0.92 * hMed;
+      // 보수적으로(애매하면 본문으로 둔다 — 잘못 다는 것보다 놓치는 쪽이 낫다). 아래가 다 맞아야 인용이다:
+      // ① 앞뒤 본문 줄 가운데 하나는 덩어리보다 한 자 이상 왼쪽에 있다 — 덩어리 전체가 같은 들여쓰기면 그냥 그 자리의
+      //    단이다(신상후 2015 2쪽: 왼쪽 끝 L이 흔들려 보통 문단이 1.8자 들어가 보였다)
+      const nb = [b[i - 1], b[e + 1]].filter(Boolean);
+      const contrast = nb.some((r) => r.x0 <= lo - hMed);
+      // ② 왼쪽 끝이 가지런하다 — 줄의 3분의 2 이상이 한 자 안에 모인다. 서지 한 항목이 여러 칸으로 흩어진 줄·표처럼
+      //    줄마다 시작이 다른 덩어리는 인용이 아니다(학술대회 자료집 16쪽 참고문헌, 신상후 7쪽 도식)
+      const xs = run.map((r) => r.x0);
+      const near = (a) => xs.filter((c) => Math.abs(c - a) <= hMed).length;
+      const qL = xs.reduce((a, c) => (near(c) > near(a) ? c : a), xs[0]); // 덩어리의 왼쪽 끝(가장 많이 모인 자리)
+      const aligned = near(qL) >= (2 * run.length) / 3;
+      // ③ 번호 목록이 아니다 — 줄 절반 이상이 번호 꼴(「1.」「2)」)로 시작하면 목차·목록이다(자료집 1·19쪽 목차)
+      const listy = run.filter((r) => numberingOf(r.text) !== "none").length >= run.length / 2;
+      // ④ 글자 크기·오른쪽 끝이 본문과 같은 덩어리(왼쪽만 들인 인용 — 谷光隆 1984 3쪽 『翠雲亭』 인용)는, 같은 쪽에 같은
+      //    들여쓰기 덩어리가 셋 이상이면 내어쓰기 목록(참고문헌 따위의 둘째 줄들)이지 인용이 아니다
+      const peers = runs.filter((o) => Math.abs(Math.min(...o.run.map((r) => r.x0)) - lo) <= hMed).length;
+      const plainOk = distinct || peers < 3;
+      if (!(contrast && aligned && !listy && plainOk)) continue;
+      const Rq = Math.max(...run.map((r) => r.x1));
+      // 시구(줄바꿈을 지킨다), 둘 중 하나: (가) 줄 끝이 들쭉날쭉하다 — 마지막 줄을 뺀 줄 가운데 인용 오른쪽 끝까지 간 줄이
+      // 절반이 안 된다(산문 인용은 인용 오른쪽 끝에서 꺾이므로 대부분 끝까지 간다). (나) 세 줄 이상이 모두 단 폭의 60%
+      // 안쪽으로 짧다(고른 한시 구). 애매하면 줄을 지키는 쪽이다 — 원래 줄이 그대로 남는다
+      const reach = run.slice(0, -1).filter((r) => r.x1 >= Rq - 1.5 * hMed).length;
+      const verse = reach < (run.length - 1) / 2 ||
+        (run.length >= 3 && Math.max(...run.map((r) => r.x1 - r.x0)) < 0.6 * x.W);
+      for (const r of run) {
+        r.quote = true;
+        r.verse = verse;
+        r.qL = qL;
+        r.heading = false;
+        // 인용 안에서 「꽉 찬 줄」은 인용 오른쪽 끝까지 간 줄이다
+        r.full = r.x1 >= Rq - 1.5 * hMed;
+      }
+      report.quotes.push({ page: x.page.pageNo, lines: run.length, verse });
+    }
+  }
+
   if (opts.debug) {
     // 진단용(시험·실측) — 줄마다 판정 재료
     report.rowFlags = flow.map((x) => ({
@@ -855,7 +927,8 @@ export function buildCleanMarkdown(pages, opts = {}) {
       rows: (x.body || []).map((r) => {
         const { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot } = r;
         const title = r.titleText != null ? "first" : r.titleMember ? "member" : null;
-        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot, title };
+        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot, title,
+          quote: !!r.quote, verse: !!r.verse };
       }),
     }));
   }
@@ -985,9 +1058,21 @@ export function buildCleanMarkdown(pages, opts = {}) {
           // 있으면 그 항목의 둘째 줄이다 — 들여쓰기로 보면 각주·목록 항목이 첫 줄에서 끊겼다(정구복 1996, 묶음스캔 ①~④)
           const mk = cur.first === prev ? ITEM_HEAD.exec(prev.text) : null;
           const hanging = !!mk && r.x0 > prev.x0 && r.x0 - prev.x0 <= (textWidth(mk[0].trim()) + 1.5) * hMed;
-          const indent = !hanging && r.x0 > x.L + 0.6 * hMed && r.x0 > prev.x0 + 0.6 * hMed;
+          // 인용 안에서는 인용의 왼쪽 끝이 기준이다 — 본문 단 왼쪽 L로 재면 인용 줄은 모두 들여 쓴 줄이고, 첫 줄만 덜 들인
+          // 문답 인용(「답: …」 다음 줄이 더 들어간다)이 줄마다 끊겼다(신상후 8쪽)
+          const left = r.quote && prev.quote ? Math.max(x.L, r.qL) : x.L;
+          const indent = !hanging && r.x0 > left + 0.6 * hMed && r.x0 > prev.x0 + 0.6 * hMed;
           cont = sameRow || (prev.full && !indent && r.y0 - prev.y1 <= gapBreak && !r.foot);
+          // 시구 인용: 같은 덩어리 안 줄은 길이와 상관없이 한 인용으로 두되 줄바꿈을 지킨다(아래 잇기에서 \n)
+          if (r.verse && prev.verse && cur.verse) cont = r.y0 - prev.y1 <= gapBreak;
         }
+        // 인용과 본문은 서로 잇지 않는다
+        if (!!r.quote !== !!cur.quote) cont = false;
+      }
+      if (cont && cur.verse && r.verse) {
+        cur.text = `${cur.text.replace(/\s+$/, "")}\n${r.text.trim()}`;
+        prev = r;
+        continue;
       }
       // 같은 줄에 붙은 작은 숫자 상자(높이가 본문의 0.7배 미만, 「7」「7)」)는 위첨자 각주 번호 후보다 — 띄우지 않고 붙여
       // 표지를 둘러 둔다. 아래 각주 짝짓기가 [^7]로 바꾸거나 표지만 걷는다
@@ -1026,7 +1111,7 @@ export function buildCleanMarkdown(pages, opts = {}) {
         blocks.push({ kind: "h", text: r.text.trim(), cls: numberingOf(r.text), big: r.big, page: x.page.pageNo });
         continue;
       }
-      cur = { kind: "p", text: r.text.trim(), first: r };
+      cur = { kind: "p", text: r.text.trim(), first: r, quote: !!r.quote, verse: !!r.verse };
       prev = r;
     }
     if (markPending) {
@@ -1233,6 +1318,12 @@ export function buildCleanMarkdown(pages, opts = {}) {
       out.push([`[^${bl.key}]: ${bl.text.replace(/\s+$/, "")}`, ...more].join("\n\n"));
     } else if (bl.kind === "notesHead") {
       out.push(`${"#".repeat(1 + shift)} ${NOTES_HEAD}`);
+    } else if (bl.kind === "p" && bl.quote) {
+      report.paragraphs++;
+      // 인용 블록: 줄마다 「> 」. 시구는 줄 끝 두 칸(마크다운 강제 개행)으로 줄을 지킨다. 「> 」 뒤 글도 마크다운으로
+      // 읽히므로 줄 머리는 escapeStart로 막는다 — plainOf가 「> 」와 \ 를 함께 걷는다
+      const ls = bl.text.split("\n").map((t) => `> ${escapeStart(t.replace(/\s+$/, ""))}`);
+      out.push(ls.join("  \n"));
     } else if (bl.kind === "p") {
       if (!bl.note) report.paragraphs++;
       // 문단 끝 공백은 걷는다 — 두 칸 이상이면 마크다운 강제 개행이 됐다(한자가 빠진 줄에 남은 공백, 권오돈 1960 — 쓸기 G10)
