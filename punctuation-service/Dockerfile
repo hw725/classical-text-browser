@@ -16,8 +16,9 @@
 #   # 이미 torch+CUDA 이미지가 있다면 그것을 베이스로
 #   BASE_IMAGE=<그 이미지> docker compose up -d --build
 #
-# CUDA 12.4 / cuDNN 9 런타임 — 본체 pyproject의 pytorch-cu124 인덱스와 맞췄다.
-ARG BASE_IMAGE=pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
+# CUDA 13.0 / cuDNN 9 런타임, torch 2.14.1 — 본체 pyproject의 pytorch-cu130 인덱스와 맞췄다
+# (D-164·D-165). NVIDIA 드라이버 580 이상이 필요하다. 옛 판은 2.6.0-cuda12.4였다.
+ARG BASE_IMAGE=pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime
 FROM ${BASE_IMAGE}
 
 # 의존성.

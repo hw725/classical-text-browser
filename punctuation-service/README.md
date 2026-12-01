@@ -32,8 +32,8 @@ LLM 표점과 동일한 UI 흐름에서 결과가 표시된다.
 ## 빠른 시작 — Docker (권장)
 
 전제는 **NVIDIA GPU와 Docker Desktop**뿐이다. 베이스 이미지는 PyTorch 공식
-CUDA 이미지(`pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime`)라 **누구나 그대로
-빌드할 수 있다.** 처음 빌드에서 약 3.5GB를 내려받는다.
+CUDA 13 이미지(`pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime`)라 **누구나 그대로
+빌드할 수 있다.** 처음 빌드에서 약 3.3GB를 내려받는다. NVIDIA 드라이버 580 이상이 필요하다.
 
 베이스를 고정하지 않고 `BASE_IMAGE`로 받는 이유: 특정 이미지를 박아 두면
 그것이 없는 PC에서는 **빌드 자체가 불가능**하다. 공식 이미지를 기본으로 두고,

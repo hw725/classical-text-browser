@@ -143,6 +143,18 @@ classical-gpu = [
     "torch>=2.6.0,<2.8; sys_platform == 'darwin'",
     "torchvision>=0.29.1; sys_platform == 'win32' or sys_platform == 'linux'",
     "torchvision>=0.21.0; sys_platform == 'darwin'",
+    # Linux torch 2.14.1+cu130 휠이 요구하는 CUDA 런타임을 **직접 적는다**(D-165).
+    # uv는 한 판의 휠 메타데이터를 하나로 보는데, 이 판의 Windows 휠에는 아래 요구가 없어
+    # lock에서 통째로 빠졌다 — Linux에서 `import torch`가 libnvshmem_host.so.3 없음으로 죽었다
+    # (2026-12-01 WSL 실측). 값은 그 휠 METADATA 그대로다. torch를 올리면 함께 고친다
+    # (tests/test_cuda13_migration.py가 짝을 본다).
+    "cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.0.3; sys_platform == 'linux'",
+    "cuda-bindings>=13.0.3,<14; sys_platform == 'linux'",
+    "nvidia-cudnn-cu13==9.24.0.43; sys_platform == 'linux'",
+    "nvidia-cusparselt-cu13==0.8.1; sys_platform == 'linux'",
+    "nvidia-nccl-cu13==2.30.7; sys_platform == 'linux'",
+    "nvidia-nvshmem-cu13==3.4.5; sys_platform == 'linux'",
+    "triton~=3.8.0; sys_platform == 'linux'",
     "transformers>=4.47.0",
     "onnxruntime>=1.20.0",
     "opencv-contrib-python>=4.8.0",  # headless판과 섞지 말 것 — 아래 주석 참조
