@@ -176,47 +176,45 @@ const text = (n) => {
 """
 
 
-def test_split_parent_card_shows_only_text_before_first_fragment(tmp_path):
-    r = run_js(
-        tmp_path,
-        "composition-editor.js",
-        ["_renderUnits"],
-        FAKE_DOM,
-        """
-        compState.units = [
-          { id: "p", sequence_index: 0, original_text: "序文甲乙丙丁戊己庚辛壬癸", source_refs: [],
-            metadata: { level: 2 } },
-          { id: "c1", sequence_index: 1, original_text: "甲乙丙丁戊", source_refs: [],
-            metadata: { level: 3, role: "fragment" } },
-          { id: "c2", sequence_index: 2, original_text: "己庚辛壬癸", source_refs: [],
-            metadata: { level: 3, role: "fragment" } },
-        ];
-        _renderUnits();
-        console.log(JSON.stringify({ cards: container.children.map(text) }));
-        """,
-    )
-    parent = r["cards"][0]
-    assert "序文" in parent and not any("甲乙丙" in t for t in parent), parent
-    assert any("조각 2개" in t for t in parent)
-    assert not any("품음" in t for t in parent)  # 조각은 경고 대상이 아니다
-    assert any("甲乙丙丁戊" in t for t in r["cards"][1])
+# 3. 쪼갠 부모 카드 중복(D-166)을 지키던 시험은 D-167 3단계에서 카드 목록과 함께 걷어냈다 —
+# 「경계 목록」은 단위 본문을 싣지 않고 한 줄에 제목·자리만 보인다.
 
 
 # ── 4. 리셋 뒤 화면 상태 ───────────────────────────
 
 
-def test_reset_drops_stale_selection_and_rebuilds_candidates():
-    js = _read("src/app/static/js/composition-editor.js")
-    body = re.search(r"^async function _resetComposition\(.*?^\}$", js, re.M | re.S).group(0)
-    tail = body.split("await _loadCompositionData();")[-1]
-    for needle in (
-        "selectedUnitId = null",
-        "refreshContentsTree",
-        "currentBoundariesTag = null",
-        "_proposeBoundaries()",
-    ):
-        assert needle in tail, needle
-    assert "권 전체" in body  # 확인창이 《지금 쪽만》으로 읽히지 않게
+def test_reset_is_auto_only_and_reloads(tmp_path):
+    """「처음부터 다시」(D-167)는 scope=auto로 자동으로 생긴 경계만 지우고, 다시 읽게 알린다.
+
+    옛 리셋(`_resetComposition`, 권 전체 — D-166의 선택 풀기·후보 다시 세기)은 3단계에서
+    걷어냈다. 다시 읽기는 `boundaries-changed` 신호 하나로 한다 — 목록·①②③·사이드바가 듣는다.
+    """
+    from tests.js_harness import run_js
+
+    setup = """
+const viewerState = { docId: "d1", partId: "v1" };
+const compListState = {
+  rows: [{ id: "a", auto: true }, { id: "m", auto: false }], preview: null, busy: false,
+};
+const calls = []; const events = [];
+const window = { confirm: () => true };
+function showToast() {}
+class CustomEvent { constructor(t) { this.type = t; } }
+const document = { dispatchEvent: (e) => events.push(e.type) };
+async function fetch(url, opt) {
+  calls.push([url, JSON.parse(opt.body)]);
+  return { ok: true, json: async () => ({ deprecated_count: 1 }) };
+}
+"""
+    names = ["_clResetAuto", "_clIsAuto", "_clUrl", "_clToast"]
+    out = run_js(
+        tmp_path, "composition-list.js", names, setup,
+        "await _clResetAuto(); console.log(JSON.stringify({ calls, events }));",
+    )
+    url, body = out["calls"][0]
+    assert url.endswith("/composition/reset") and body["scope"] == "auto", out
+    assert "unit_ids" not in body
+    assert out["events"] == ["boundaries-changed"]
 
 
 # ── 2. 편성 탭 줄 찍기 ─────────────────────────────

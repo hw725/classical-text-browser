@@ -400,13 +400,6 @@
                   >CSV</a
                 >
                 <button
-                  id="contents-auto-btn"
-                  class="section-action-btn"
-                  title="규칙만 (LLM 안 씀): 이 책에서 찾은 규약(목차 → 시각 신호 → 텍스트 패턴)으로 개요를 세웁니다 — 규칙이 아직 없으면 전문에서 먼저 찾아 저장합니다. 목차 항목을 LLM으로 구조화하려면 편성 탭 「더 묻기…」에서 구조화한 뒤 「적용」하세요. 이 권의 기존 경계는 새로 세워집니다 (Git으로 되돌릴 수 있음)"
-                >
-                  자동 트리
-                </button>
-                <button
                   id="contents-refresh-btn"
                   class="section-action-btn"
                   title="내용 트리 다시 불러오기"
@@ -2099,12 +2092,11 @@
                  단추는 「말로 넣기」·「더 묻기」·「후보 보기」·「적용」 넷뿐이다. 탭을 열면 ①이 스스로 센다
                  (규칙만, LLM 아님). 저장은 ③「적용」 한 곳 — 규칙과 경계를 한 요청으로. -->
             <div class="comp-container">
-              <!-- 경계 목록 (D-167 2단계, 새 화면) — 목록 하나 + 자동으로 나누기. 옛 구역(아래)과 나란히 두고
-                   사용자가 써 본 뒤 3단계에서 옛 구역을 걷어낸다. composition-list.js가 채운다 -->
+              <!-- 경계 목록 (D-167) — 경계를 보고 고치는 유일한 자리. 목록 하나 + 자동으로 나누기.
+                   옛 ①②③은 아래 「나누는 방식」 펼침 안에 있다. composition-list.js가 채운다 -->
               <section id="comp-list" class="comp-list">
                 <div class="comp-list-head">
                   <span class="comp-list-title">경계 목록</span>
-                  <span class="comp-list-badge" title="D-167 — 옛 화면은 아래에 그대로 있습니다">새 화면</span>
                   <span id="comp-list-stats" class="comp-propose-stats"></span>
                   <div style="flex: 1"></div>
                   <button id="comp-list-auto" class="text-btn text-btn-sm comp-list-auto" type="button"
@@ -2124,19 +2116,167 @@
                   <button id="comp-list-batch-clear" class="text-btn text-btn-sm" type="button">고르기 풀기</button>
                 </div>
                 <div id="comp-list-rows" class="comp-list-rows"></div>
+                <!-- 넣기 셋: 이미지에서 줄 누르기·교정 텍스트에서 글자 누르기(찍기 켠 동안)·숫자로 적기.
+                     contents-tree.js::mountBoundaryInsertBox가 채운다 -->
+                <div id="comp-insert-host" class="comp-insert-host"></div>
                 <div class="comp-list-help">줄을 누르면 그 쪽으로 갑니다 · Shift·Ctrl로 여러 줄 고르기 · 제목은 두 번 눌러 고치기</div>
                 <details id="comp-list-more" class="comp-list-more">
-                  <summary>나누는 방식</summary>
+                  <summary title="규칙·목차·말로 알려 주기·LLM 묻기·후보를 하나씩 고르기">나누는 방식</summary>
                   <div class="comp-list-more-body">
-                    <p>목차·규칙·말로 알려 주기·LLM 묻기·애매한 후보 판정은 지금은 아래 옛 화면 ①②③에 그대로 있습니다
-                      (다음 단계에서 이 안으로 옮깁니다). 「자동으로 나누기」는 ②에 저장된 규칙과 목차 설정을 따릅니다.</p>
-                    <button id="comp-list-reset" class="text-btn text-btn-sm" type="button"
-                      title="자동으로 생긴 경계만 지웁니다. 손으로 넣은 경계는 남습니다">처음부터 다시</button>
+                    <div class="comp-list-more-tools">
+                      <span class="comp-list-more-note">「자동으로 나누기」는 아래 ②의 규칙과 목차 설정을 따릅니다.</span>
+                      <div style="flex: 1"></div>
+                      <button id="comp-list-reset" class="text-btn text-btn-sm" type="button"
+                        title="자동으로 생긴 경계만 지웁니다. 손으로 넣은 경계는 남습니다">처음부터 다시</button>
+                    </div>
+                    <div id="comp-propose-panel" class="comp-flow">
+                      <!-- ① 찾은 규약 한 줄(D-117) + 아는 것을 말로(D-121) -->
+                      <section class="comp-step" id="comp-step-say">
+                        <div class="comp-step-head" title="누르면 접고 폅니다">
+                          <span class="comp-step-caret" aria-hidden="true">▾</span>
+                          <span class="comp-step-num">1</span>
+                          <span class="comp-step-title">이 책은 어떻게 나뉘나</span>
+                          <span id="comp-signals-summary" class="comp-propose-stats"></span>
+                          <div style="flex: 1"></div>
+                          <button id="comp-signals-refresh" class="text-btn text-btn-sm" type="button" title="전문을 다시 셉니다 (규칙만)">↻</button>
+                        </div>
+                        <div id="comp-verdict" class="comp-verdict">
+                          <span id="comp-verdict-text">전문을 세는 중…</span>
+                        </div>
+                        <!-- 두 길(규칙·판정 모델)이 얼마나 어긋나는가 — 판정 모델을 돌린 뒤에만 선다.
+                             **판정이 아니라 모름의 표시다**: 어느 쪽이 틀렸는지는 이 값이 말해 주지 않으므로
+                             아무것도 자동으로 바꾸지 않고, 사람이 표본을 볼 자리를 고르게만 한다. -->
+                        <div id="comp-divergence" class="comp-divergence" hidden></div>
+                        <!-- 해제·서지 설명도 이 칸에 붙여 넣는다 — 따로 두던 해제 칸을 없앴다(D-122 덧붙임 2026-09-11).
+                             「말로 넣기」는 규칙 문장만 옮기고 나머지는 참고로 읽으며, 「더 묻기…」도 이 글을 읽는다.
+                             저장은 「적용」이 규칙과 함께 한다(reference_text). -->
+                        <textarea id="comp-llm-say" rows="3"
+                          placeholder="이 책에 대해 아는 것 — 해제·서지 설명을 붙여 넣고, 어떻게 나뉘는지 한 줄씩. 예) 목차와 제목이 없다. 기사는 ○ 뒤의 날짜로 시작한다 / 제목 행은 ○○로 끝난다"
+                          title="해제(解題)를 통째로 붙여 넣어도 됩니다(2만 자여도). 「말로 넣기」는 《어떻게 나뉘는지》를 말한 문장만 ②의 규칙으로 옮기고 나머지는 참고로 읽습니다. 「더 묻기…」의 선택지도 이 글을 읽습니다. 저장은 「적용」이 규칙과 함께 합니다"></textarea>
+                        <div class="comp-step-foot">
+                          <button id="comp-say-btn" class="text-btn text-btn-sm" type="button" title="쓴 것을 규칙 칸으로 옮깁니다. 저장하지 않습니다">말로 넣기 <span class="llm-tag">LLM</span></button>
+                          <button id="comp-llm-btn" class="text-btn text-btn-sm" type="button" title="목차 항목 구조화 · 표제 어휘 뽑기 · 시작 표지 묻기">더 묻기… <span class="llm-tag">LLM</span></button>
+                          <!-- 두 단추가 같은 모델을 쓴다 — 창 안에 두면 「말로 넣기」만 쓰는 사람은 못 본다(2026-09-09) -->
+                          <label class="comp-llm-model">모델
+                            <select id="comp-llm-model-select" class="props-select llm-model-select"
+                              title="「말로 넣기」와 「더 묻기…」의 글 쓰는 선택지들이 함께 씁니다. 《자동》은 사용 가능한 프로바이더 순서(Ollama kimi-k3:cloud → ChatGPT 계정 gpt-6.1-sol → Gemini …, 기본 모델은 설정 ▸ LLM 연결에서 고름)로 넘어가고, 넘어가면 알림이 뜹니다. 「판정 모델로 고르기」는 예외입니다 — 그것은 글을 만들지 않는 전용 모델(설정 《판정 모델》에서 고른 OpenRouter 텍스트 모델, 실패한 호출만 폴백 모델)을 쓰므로 이 고름과 무관합니다"></select>
+                          </label>
+                          <span id="comp-say-count" class="comp-rules-count"></span>
+                          <span id="comp-llm-pattern-out" class="comp-rules-suggest-out"></span>
+                        </div>
+                        <div id="comp-talk-out" class="comp-talk-out" hidden></div>
+                      </section>
+                      <!-- ② 이 책의 신호(D-116·D-117): 전문에서 센 규약 후보 + 말로 옮긴 것. 체크한 것이 규칙 -->
+                      <section class="comp-step" id="comp-signals">
+                        <div class="comp-step-head" title="누르면 접고 폅니다">
+                          <span class="comp-step-caret" aria-hidden="true">▾</span>
+                          <span class="comp-step-num">2</span>
+                          <span class="comp-step-title">규칙 고르기</span>
+                          <span class="comp-step-hint">체크한 것이 이 책의 규칙</span>
+                        </div>
+                        <!-- 목차 줄 (D-089) — 체크박스가 곧 규칙의 signals.toc(D-122) -->
+                        <div id="comp-toc-row" class="comp-sig-row comp-toc-row">
+                          <label class="comp-sig-main">
+                            <input id="comp-toc-use" type="checkbox" checked />
+                            <span class="comp-sig-label">목차</span>
+                            <span id="comp-toc-summary" class="comp-sig-count">확인 전</span>
+                          </label>
+                          <label class="comp-sig-opt">쪽
+                            <input id="comp-toc-pages" type="text" placeholder="자동" style="width: 56px; font-size: 11px" title="쉼표로 구분 (예: 3,4). 비우면 자동 판별" />
+                          </label>
+                          <!-- 목차 항목 구조화에 LLM을 쓸지(문헌 설정 toc_llm). 켜고 끄는 자리는 「더 묻기」 창이다 -->
+                          <input id="comp-toc-llm" type="checkbox" hidden />
+                          <span id="comp-toc-llm-mark" class="comp-sig-aux" hidden title="「더 묻기」에서 목차 항목 구조화를 켜 두었습니다">LLM 구조화 켬</span>
+                        </div>
+                        <div id="comp-signals-list" class="comp-signals-list">
+                          <div class="placeholder">전문을 세는 중…</div>
+                        </div>
+                        <div class="comp-signals-foot">
+                          <label class="comp-sig-opt">어휘 더하기
+                            <input id="comp-signals-add-word" type="text" placeholder="예: 筆談" style="width: 70px; font-size: 11px" title="제목 행을 끝맺는 말을 넣습니다. 행 첫머리 어휘는 앞에 ^를 붙이고(^有), 기호 한 글자(●)는 그대로 넣습니다" />
+                          </label>
+                          <button id="comp-signals-add-btn" class="text-btn text-btn-sm" type="button">넣기</button>
+                          <span id="comp-rules-suggest-out" class="comp-rules-suggest-out"></span>
+                        </div>
+                        <details class="comp-rules-advanced">
+                          <summary title="억제는 표제로 보지 않을 행, 글자수는 별행 표제의 상한입니다">억제·글자수</summary>
+                          <div id="comp-propose-rules" class="comp-propose-rules">
+                            <label title="표제로 보지 않을 행. 한 줄에 하나">억제 목록
+                              <textarea id="comp-rules-suppress" rows="2"></textarea>
+                            </label>
+                            <label title="이보다 긴 행은 별행 표제로 보지 않습니다">표제 최대 글자수
+                              <input id="comp-rules-maxchars" type="number" min="2" max="60" value="14" style="width: 60px" />
+                            </label>
+                          </div>
+                        </details>
+                        <div class="comp-step-foot">
+                          <button id="comp-signals-propose-btn" class="text-btn text-btn-sm text-btn-primary" type="button" title="체크한 규칙으로 후보를 다시 셉니다. 저장하지 않습니다">후보 보기 ↓</button>
+                        </div>
+                      </section>
+                      <!-- ③ 후보(D-088): 체크 = 경계가 될 것, 행 선택 = 한꺼번에 고칠 것(Shift 범위) -->
+                      <section class="comp-step" id="comp-step-list">
+                        <div class="comp-step-head" title="누르면 접고 폅니다">
+                          <span class="comp-step-caret" aria-hidden="true">▾</span>
+                          <span class="comp-step-num">3</span>
+                          <span class="comp-step-title">후보 고르기</span>
+                          <span id="comp-propose-stats" class="comp-propose-stats"></span>
+                          <!-- 체크와 행 선택은 다른 상태다(D-122 §3) — 처음 보는 사람은 여기서 안다 -->
+                          <span class="comp-step-hint" title="체크(☑)한 행이 경계가 됩니다 — 저장된 경계는 처음부터 체크돼 있고, 체크를 빼면 「적용」 때 지워집니다. 행을 누르면 그 옆에 도구가 뜨고, Shift 범위·Ctrl 하나씩으로 여러 행을 잡으면 한꺼번에 바꿉니다">☑ = 경계가 됨(저장된 것은 처음부터 ☑) · 행을 누르면 그 옆에 고치는 도구</span>
+                        </div>
+                        <!-- 《바뀐 것》 (D-121 관문): 「적용」이 쓸 것(체크한 행) vs 지금 저장된 경계 — _planApply 하나로 센다 -->
+                        <div id="comp-preview-out" class="comp-preview-out" hidden></div>
+                        <div id="comp-toc-unmatched" class="comp-toc-unmatched" style="display: none"></div>
+                        <!-- 애매한 후보 2차 판정(D-137): 앱은 모델을 부르지 않는다. 「애매한 후보 내보내기」로 복사한 글을
+                             채팅 LLM에 붙여 넣고, 그 답을 여기 붙인다. 결과는 체크 제안뿐 — 저장은 「적용」 -->
+                        <div id="comp-escalate-panel" class="comp-escalate-panel" hidden>
+                          <div class="comp-escalate-note">채팅 LLM의 답(JSON — 앞뒤 설명·```가 섞여도 됩니다)만 붙여 넣으세요. 내보낸 글(지시문·후보)을 그대로 붙이거나 다른 권의 답(묶음 표지 batch가 다름)을 붙이면 들이지 않습니다. 《예》는 체크되고 《아니오》는 체크 없이 표시됩니다. 저장은 「적용」을 눌러야 됩니다.</div>
+                          <textarea id="comp-escalate-answer" rows="5" placeholder='{"batch":"esc-…-1","answers":[{"id":"…","start":"yes","conf":0.9}, ...]}'></textarea>
+                          <div class="comp-escalate-actions">
+                            <button type="button" id="comp-escalate-import-btn" class="text-btn">들이기</button>
+                            <button type="button" id="comp-escalate-load-btn" class="text-btn" title="Claude 세션이 scripts/escalate_review.py로 들인 판정을 불러옵니다">저장된 판정 불러오기</button>
+                            <button type="button" id="comp-escalate-close-btn" class="text-btn">닫기</button>
+                            <span id="comp-escalate-out" class="comp-propose-stats"></span>
+                          </div>
+                        </div>
+                        <!-- 모델 후보를 《몇 개까지 볼지》 — 문턱(0.7 같은 숫자)은 사람에게 뜻이 없고 책마다
+                             다르다(천진담초는 조합 0.6, 운양집은 단독 0.7~0.8이 좋았다). 그래서 개수로 묻고
+                             코드가 확률 내림차순으로 자른다. 규칙 후보는 이 손잡이와 무관하게 늘 보인다. -->
+                        <div id="comp-topn-bar" class="comp-topn-bar" hidden>
+                          <label for="comp-topn">모델 후보 상위</label>
+                          <input id="comp-topn" type="range" min="0" max="100" value="100" />
+                          <span id="comp-topn-note" class="comp-propose-stats"></span>
+                        </div>
+                        <div class="comp-batch-bar">
+                          <label class="comp-sig-opt" title="보이는 후보 전부를 경계로 삼거나 뺍니다"><input id="comp-check-all" type="checkbox" /> 전체 ☑</label>
+                          <span id="comp-sel-count" class="comp-propose-stats" title="행을 누르면 고릅니다. Shift로 범위, Ctrl로 하나씩"></span>
+                          <!-- 도구는 누른 행 《옆》에 뜬다(D-122 덧붙임 2) — JS가 고른 행 아래로 옮긴다. 안 고르면 여기(숨김)에 둔다 -->
+                          <span id="comp-batch-holder" hidden>
+                          <span id="comp-batch-tools" hidden>
+                            <span id="comp-batch-count"></span>
+                            <input id="comp-batch-level" type="number" min="1" class="prop-level" placeholder="깊이" title="고른 행의 깊이(1부터). 비우면 그대로" />
+                            <button id="comp-batch-apply" class="text-btn text-btn-sm" type="button">바꾸기</button>
+                            <button id="comp-batch-check" class="text-btn text-btn-sm" type="button" title="고른 행을 경계로 삼습니다(체크)">☑ 경계로</button>
+                            <button id="comp-batch-uncheck" class="text-btn text-btn-sm" type="button" title="고른 행을 경계에서 뺍니다(체크 해제)">☐ 경계에서 빼기</button>
+                            <button id="comp-batch-suppress" class="text-btn text-btn-sm" type="button" title="고른 행을 표제로 보지 않도록 억제 목록에 넣고 다시 셉니다">억제</button>
+                          </span>
+                          </span>
+                        </div>
+                        <div id="comp-propose-list" class="comp-propose-list">
+                          <div class="placeholder">①이 끝나면 후보가 보입니다.</div>
+                        </div>
+                        <div class="comp-step-foot comp-apply-foot">
+                          <div style="flex: 1"></div>
+                          <span id="comp-apply-note" class="comp-propose-stats"></span>
+                          <button id="comp-propose-apply-btn" class="text-btn text-btn-primary" type="button" title="②의 규칙을 저장하고 체크한 후보로 경계를 세웁니다 (Git으로 되돌릴 수 있음)">적용</button>
+                        </div>
+                      </section>
+                    </div>
                   </div>
                 </details>
               </section>
-              <!-- 지금 경계 — 이미 저장된 것. 접어 두고 수만 보인다(목록은 사이드바 「내용」에도 있다) -->
-              <details id="comp-current" class="comp-current">
+              <!-- 지금 경계 — D-167 3단계부터 감춘다. 「경계 목록」이 같은 것을 보이고, ③이 이 데이터를
+                   《지금 경계 + 새 후보》 합치기에 쓰므로 요소는 남긴다 -->
+              <details id="comp-current" class="comp-current" hidden>
                 <summary>
                   <span class="comp-current-title">지금 경계</span>
                   <span id="comp-current-stats" class="comp-propose-stats"></span>
@@ -2145,205 +2285,7 @@
                 </summary>
                 <div id="comp-current-list" class="comp-current-list"></div>
               </details>
-              <!-- 줄 찍어 경계 넣기 — 펼치면 PDF에서 줄을 눌러 그 자리에 경계를 넣는다(사이드바 「내용」과 같은 폼).
-                   contents-tree.js::mountBoundaryInsertBox가 채운다(2026-12-01 사용자 요청) -->
-              <div id="comp-insert-host" class="comp-insert-host"></div>
-              <div id="comp-propose-panel" class="comp-flow">
-                <!-- ① 찾은 규약 한 줄(D-117) + 아는 것을 말로(D-121) -->
-                <section class="comp-step" id="comp-step-say">
-                  <div class="comp-step-head" title="누르면 접고 폅니다">
-                    <span class="comp-step-caret" aria-hidden="true">▾</span>
-                    <span class="comp-step-num">1</span>
-                    <span class="comp-step-title">이 책은 어떻게 나뉘나</span>
-                    <span id="comp-signals-summary" class="comp-propose-stats"></span>
-                    <div style="flex: 1"></div>
-                    <button id="comp-signals-refresh" class="text-btn text-btn-sm" type="button" title="전문을 다시 셉니다 (규칙만)">↻</button>
-                  </div>
-                  <div id="comp-verdict" class="comp-verdict">
-                    <span id="comp-verdict-text">전문을 세는 중…</span>
-                  </div>
-                  <!-- 두 길(규칙·판정 모델)이 얼마나 어긋나는가 — 판정 모델을 돌린 뒤에만 선다.
-                       **판정이 아니라 모름의 표시다**: 어느 쪽이 틀렸는지는 이 값이 말해 주지 않으므로
-                       아무것도 자동으로 바꾸지 않고, 사람이 표본을 볼 자리를 고르게만 한다. -->
-                  <div id="comp-divergence" class="comp-divergence" hidden></div>
-                  <!-- 해제·서지 설명도 이 칸에 붙여 넣는다 — 따로 두던 해제 칸을 없앴다(D-122 덧붙임 2026-09-11).
-                       「말로 넣기」는 규칙 문장만 옮기고 나머지는 참고로 읽으며, 「더 묻기…」도 이 글을 읽는다.
-                       저장은 「적용」이 규칙과 함께 한다(reference_text). -->
-                  <textarea id="comp-llm-say" rows="3"
-                    placeholder="이 책에 대해 아는 것 — 해제·서지 설명을 붙여 넣고, 어떻게 나뉘는지 한 줄씩. 예) 목차와 제목이 없다. 기사는 ○ 뒤의 날짜로 시작한다 / 제목 행은 ○○로 끝난다"
-                    title="해제(解題)를 통째로 붙여 넣어도 됩니다(2만 자여도). 「말로 넣기」는 《어떻게 나뉘는지》를 말한 문장만 ②의 규칙으로 옮기고 나머지는 참고로 읽습니다. 「더 묻기…」의 선택지도 이 글을 읽습니다. 저장은 「적용」이 규칙과 함께 합니다"></textarea>
-                  <div class="comp-step-foot">
-                    <button id="comp-say-btn" class="text-btn text-btn-sm" type="button" title="쓴 것을 규칙 칸으로 옮깁니다. 저장하지 않습니다">말로 넣기 <span class="llm-tag">LLM</span></button>
-                    <button id="comp-llm-btn" class="text-btn text-btn-sm" type="button" title="목차 항목 구조화 · 표제 어휘 뽑기 · 시작 표지 묻기">더 묻기… <span class="llm-tag">LLM</span></button>
-                    <!-- 두 단추가 같은 모델을 쓴다 — 창 안에 두면 「말로 넣기」만 쓰는 사람은 못 본다(2026-09-09) -->
-                    <label class="comp-llm-model">모델
-                      <select id="comp-llm-model-select" class="props-select llm-model-select"
-                        title="「말로 넣기」와 「더 묻기…」의 글 쓰는 선택지들이 함께 씁니다. 《자동》은 사용 가능한 프로바이더 순서(Ollama kimi-k3:cloud → ChatGPT 계정 gpt-6.1-sol → Gemini …, 기본 모델은 설정 ▸ LLM 연결에서 고름)로 넘어가고, 넘어가면 알림이 뜹니다. 「판정 모델로 고르기」는 예외입니다 — 그것은 글을 만들지 않는 전용 모델(설정 《판정 모델》에서 고른 OpenRouter 텍스트 모델, 실패한 호출만 폴백 모델)을 쓰므로 이 고름과 무관합니다"></select>
-                    </label>
-                    <span id="comp-say-count" class="comp-rules-count"></span>
-                    <span id="comp-llm-pattern-out" class="comp-rules-suggest-out"></span>
-                  </div>
-                  <div id="comp-talk-out" class="comp-talk-out" hidden></div>
-                </section>
-                <!-- ② 이 책의 신호(D-116·D-117): 전문에서 센 규약 후보 + 말로 옮긴 것. 체크한 것이 규칙 -->
-                <section class="comp-step" id="comp-signals">
-                  <div class="comp-step-head" title="누르면 접고 폅니다">
-                    <span class="comp-step-caret" aria-hidden="true">▾</span>
-                    <span class="comp-step-num">2</span>
-                    <span class="comp-step-title">규칙 고르기</span>
-                    <span class="comp-step-hint">체크한 것이 이 책의 규칙</span>
-                  </div>
-                  <!-- 목차 줄 (D-089) — 체크박스가 곧 규칙의 signals.toc(D-122) -->
-                  <div id="comp-toc-row" class="comp-sig-row comp-toc-row">
-                    <label class="comp-sig-main">
-                      <input id="comp-toc-use" type="checkbox" checked />
-                      <span class="comp-sig-label">목차</span>
-                      <span id="comp-toc-summary" class="comp-sig-count">확인 전</span>
-                    </label>
-                    <label class="comp-sig-opt">쪽
-                      <input id="comp-toc-pages" type="text" placeholder="자동" style="width: 56px; font-size: 11px" title="쉼표로 구분 (예: 3,4). 비우면 자동 판별" />
-                    </label>
-                    <!-- 목차 항목 구조화에 LLM을 쓸지(문헌 설정 toc_llm). 켜고 끄는 자리는 「더 묻기」 창이다 -->
-                    <input id="comp-toc-llm" type="checkbox" hidden />
-                    <span id="comp-toc-llm-mark" class="comp-sig-aux" hidden title="「더 묻기」에서 목차 항목 구조화를 켜 두었습니다">LLM 구조화 켬</span>
-                  </div>
-                  <div id="comp-signals-list" class="comp-signals-list">
-                    <div class="placeholder">전문을 세는 중…</div>
-                  </div>
-                  <div class="comp-signals-foot">
-                    <label class="comp-sig-opt">어휘 더하기
-                      <input id="comp-signals-add-word" type="text" placeholder="예: 筆談" style="width: 70px; font-size: 11px" title="제목 행을 끝맺는 말을 넣습니다. 행 첫머리 어휘는 앞에 ^를 붙이고(^有), 기호 한 글자(●)는 그대로 넣습니다" />
-                    </label>
-                    <button id="comp-signals-add-btn" class="text-btn text-btn-sm" type="button">넣기</button>
-                    <span id="comp-rules-suggest-out" class="comp-rules-suggest-out"></span>
-                  </div>
-                  <details class="comp-rules-advanced">
-                    <summary title="억제는 표제로 보지 않을 행, 글자수는 별행 표제의 상한입니다">억제·글자수</summary>
-                    <div id="comp-propose-rules" class="comp-propose-rules">
-                      <label title="표제로 보지 않을 행. 한 줄에 하나">억제 목록
-                        <textarea id="comp-rules-suppress" rows="2"></textarea>
-                      </label>
-                      <label title="이보다 긴 행은 별행 표제로 보지 않습니다">표제 최대 글자수
-                        <input id="comp-rules-maxchars" type="number" min="2" max="60" value="14" style="width: 60px" />
-                      </label>
-                    </div>
-                  </details>
-                  <div class="comp-step-foot">
-                    <button id="comp-signals-propose-btn" class="text-btn text-btn-sm text-btn-primary" type="button" title="체크한 규칙으로 후보를 다시 셉니다. 저장하지 않습니다">후보 보기 ↓</button>
-                  </div>
-                </section>
-                <!-- ③ 후보(D-088): 체크 = 경계가 될 것, 행 선택 = 한꺼번에 고칠 것(Shift 범위) -->
-                <section class="comp-step" id="comp-step-list">
-                  <div class="comp-step-head" title="누르면 접고 폅니다">
-                    <span class="comp-step-caret" aria-hidden="true">▾</span>
-                    <span class="comp-step-num">3</span>
-                    <span class="comp-step-title">후보 고르기</span>
-                    <span id="comp-propose-stats" class="comp-propose-stats"></span>
-                    <!-- 체크와 행 선택은 다른 상태다(D-122 §3) — 처음 보는 사람은 여기서 안다 -->
-                    <span class="comp-step-hint" title="체크(☑)한 행이 경계가 됩니다 — 저장된 경계는 처음부터 체크돼 있고, 체크를 빼면 「적용」 때 지워집니다. 행을 누르면 그 옆에 도구가 뜨고, Shift 범위·Ctrl 하나씩으로 여러 행을 잡으면 한꺼번에 바꿉니다">☑ = 경계가 됨(저장된 것은 처음부터 ☑) · 행을 누르면 그 옆에 고치는 도구</span>
-                  </div>
-                  <!-- 《바뀐 것》 (D-121 관문): 「적용」이 쓸 것(체크한 행) vs 지금 저장된 경계 — _planApply 하나로 센다 -->
-                  <div id="comp-preview-out" class="comp-preview-out" hidden></div>
-                  <div id="comp-toc-unmatched" class="comp-toc-unmatched" style="display: none"></div>
-                  <!-- 애매한 후보 2차 판정(D-137): 앱은 모델을 부르지 않는다. 「애매한 후보 내보내기」로 복사한 글을
-                       채팅 LLM에 붙여 넣고, 그 답을 여기 붙인다. 결과는 체크 제안뿐 — 저장은 「적용」 -->
-                  <div id="comp-escalate-panel" class="comp-escalate-panel" hidden>
-                    <div class="comp-escalate-note">채팅 LLM의 답(JSON — 앞뒤 설명·```가 섞여도 됩니다)만 붙여 넣으세요. 내보낸 글(지시문·후보)을 그대로 붙이거나 다른 권의 답(묶음 표지 batch가 다름)을 붙이면 들이지 않습니다. 《예》는 체크되고 《아니오》는 체크 없이 표시됩니다. 저장은 「적용」을 눌러야 됩니다.</div>
-                    <textarea id="comp-escalate-answer" rows="5" placeholder='{"batch":"esc-…-1","answers":[{"id":"…","start":"yes","conf":0.9}, ...]}'></textarea>
-                    <div class="comp-escalate-actions">
-                      <button type="button" id="comp-escalate-import-btn" class="text-btn">들이기</button>
-                      <button type="button" id="comp-escalate-load-btn" class="text-btn" title="Claude 세션이 scripts/escalate_review.py로 들인 판정을 불러옵니다">저장된 판정 불러오기</button>
-                      <button type="button" id="comp-escalate-close-btn" class="text-btn">닫기</button>
-                      <span id="comp-escalate-out" class="comp-propose-stats"></span>
-                    </div>
-                  </div>
-                  <!-- 모델 후보를 《몇 개까지 볼지》 — 문턱(0.7 같은 숫자)은 사람에게 뜻이 없고 책마다
-                       다르다(천진담초는 조합 0.6, 운양집은 단독 0.7~0.8이 좋았다). 그래서 개수로 묻고
-                       코드가 확률 내림차순으로 자른다. 규칙 후보는 이 손잡이와 무관하게 늘 보인다. -->
-                  <div id="comp-topn-bar" class="comp-topn-bar" hidden>
-                    <label for="comp-topn">모델 후보 상위</label>
-                    <input id="comp-topn" type="range" min="0" max="100" value="100" />
-                    <span id="comp-topn-note" class="comp-propose-stats"></span>
-                  </div>
-                  <div class="comp-batch-bar">
-                    <label class="comp-sig-opt" title="보이는 후보 전부를 경계로 삼거나 뺍니다"><input id="comp-check-all" type="checkbox" /> 전체 ☑</label>
-                    <span id="comp-sel-count" class="comp-propose-stats" title="행을 누르면 고릅니다. Shift로 범위, Ctrl로 하나씩"></span>
-                    <!-- 도구는 누른 행 《옆》에 뜬다(D-122 덧붙임 2) — JS가 고른 행 아래로 옮긴다. 안 고르면 여기(숨김)에 둔다 -->
-                    <span id="comp-batch-holder" hidden>
-                    <span id="comp-batch-tools" hidden>
-                      <span id="comp-batch-count"></span>
-                      <input id="comp-batch-level" type="number" min="1" class="prop-level" placeholder="깊이" title="고른 행의 깊이(1부터). 비우면 그대로" />
-                      <button id="comp-batch-apply" class="text-btn text-btn-sm" type="button">바꾸기</button>
-                      <button id="comp-batch-check" class="text-btn text-btn-sm" type="button" title="고른 행을 경계로 삼습니다(체크)">☑ 경계로</button>
-                      <button id="comp-batch-uncheck" class="text-btn text-btn-sm" type="button" title="고른 행을 경계에서 뺍니다(체크 해제)">☐ 경계에서 빼기</button>
-                      <button id="comp-batch-suppress" class="text-btn text-btn-sm" type="button" title="고른 행을 표제로 보지 않도록 억제 목록에 넣고 다시 셉니다">억제</button>
-                    </span>
-                    </span>
-                  </div>
-                  <div id="comp-propose-list" class="comp-propose-list">
-                    <div class="placeholder">①이 끝나면 후보가 보입니다.</div>
-                  </div>
-                  <div class="comp-step-foot comp-apply-foot">
-                    <div style="flex: 1"></div>
-                    <span id="comp-apply-note" class="comp-propose-stats"></span>
-                    <button id="comp-propose-apply-btn" class="text-btn text-btn-primary" type="button" title="②의 규칙을 저장하고 체크한 후보로 경계를 세웁니다 (Git으로 되돌릴 수 있음)">적용</button>
-                  </div>
-                </section>
-              </div>
             </div>
-          <!-- 손질 도구 — 패널 《맨 아래》에 붙어 위로 펼쳐진다(기본 접힘).
-               여기 있는 것은 《기사 하나 안에서 문단 나누기》와 그 언저리다. 기사 단위 자체는
-               경계만 정하면 저절로 정해지므로(D-092), 이 도구는 주 흐름이 아니다. -->
-            <details id="comp-manual" class="comp-manual">
-              <summary title="단위 하나를 골라 그 《안》을 한 단 깊게 나눕니다">단위 손보기 <small id="comp-block-count"></small></summary>
-              <div class="comp-manual-body">
-              <!-- 옛 「자동 편성」(쪽의 레이아웃 블록마다 경계 하나)은 D-116에서 없앴다 —
-                   경계는 ① 신호 → ② 규칙 → ③ 후보 체크 → 「적용」이 세운다(D-122) -->
-              <div class="comp-manual-tools">
-                <button
-                  id="comp-split-btn"
-                  class="text-btn text-btn-sm"
-                  disabled
-                  title="고른 단위 《안》을 구분선(===) 자리에서 한 단 깊은 단위로 나눕니다. 나란한 단위는 만들지 않습니다 — 그것은 사이드바 「경계 넣기」의 몫입니다"
-                >쪼개기</button>
-                <button
-                  id="comp-reset-btn"
-                  class="text-btn text-btn-sm text-btn-danger"
-                  title="이 권의 단위를 모두 물립니다 (경계는 deprecated로 남아 되돌릴 수 있음)"
-                >리셋</button>
-              </div>
-            <!-- 생성된 단위 목록 -->
-            <div class="comp-section">
-              <div
-                class="comp-section-title"
-                style="
-                  font-size: 11px;
-                  font-weight: 600;
-                  color: var(--text-muted);
-                  margin-bottom: 6px;
-                "
-              >
-                단위 (원본 저장소의 경계가 정한다)
-              </div>
-              <div
-                id="comp-textblock-list"
-                class="comp-block-list"
-                style="display: flex; flex-direction: column; gap: 6px"
-              >
-                <div
-                  class="placeholder"
-                  style="
-                    padding: 20px;
-                    text-align: center;
-                    color: var(--text-muted);
-                  "
-                >
-                  문헌과 권을 고르면 단위가 나옵니다
-                </div>
-              </div>
-            </div>
-              </div>
-            </details>
           </div>
 
           <!-- 우측 패널: 해석 (interpretation 모드에서만 표시) -->
@@ -4091,7 +4033,7 @@
           </div>
           <label class="comp-llm-opt">
             <input id="comp-llm-opt-toc" type="checkbox" />
-            <span title="목차 쪽 텍스트와 해제를 보내 항목을 구조화합니다. 결과는 이번 「후보 보기」·「적용」에 쓰입니다 — 사이드바 「자동 트리」는 규칙만 씁니다"><b>목차 항목 구조화</b>
+            <span title="목차 쪽 텍스트와 해제를 보내 항목을 구조화합니다. 결과는 이번 「후보 보기」·「적용」에 쓰입니다 — 「자동으로 나누기」는 규칙만 씁니다"><b>목차 항목 구조화</b>
               <span id="comp-llm-opt-toc-note" class="comp-llm-opt-note"></span></span>
           </label>
           <label class="comp-llm-opt">
@@ -4205,7 +4147,7 @@
 
       <!-- Phase 6: 교정 다이얼로그 오버레이 -->
       <!-- 쪼개기 모달 — 기사 《안》을 문단으로 나눈다. 별도 기사를 만들지 않는다:
-           그것은 사이드바 「경계 넣기」의 몫이다(한 곳에서만 되게 해야 헷갈리지 않는다). -->
+           그것은 「줄 찍어 경계 넣기」의 몫이다(한 곳에서만 되게 해야 헷갈리지 않는다). -->
       <div
         class="corr-dialog-overlay"
         id="comp-split-overlay"
@@ -5171,7 +5113,7 @@
     <script src="/static/js/variant-manager.js?v=20260221b"></script>
     <script src="/static/js/batch-correction.js?v=20260221"></script>
     <script src="/static/js/composition-editor.js?v=20260930c"></script>
-    <script src="/static/js/composition-list.js?v=20261202a"></script>
+    <script src="/static/js/composition-list.js?v=20261202b"></script>
     <script src="/static/js/punctuation-editor.js?v=20260717a"></script>
     <script src="/static/js/hyeonto-editor.js?v=20260220c"></script>
     <script src="/static/js/translation-editor.js?v=20260930b"></script>

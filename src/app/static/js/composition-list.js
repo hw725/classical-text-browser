@@ -5,6 +5,9 @@
  * 있었다. 이 목록이 그 일을 한 곳으로 모은다. 2단계에서는 옛 화면과 나란히 두어 사용자가 써 보고
  * 판단하고, 3단계에서 옛 구역을 걷어낸다.
  *
+ * 3단계(같은 날): 옛 ①②③은 「나누는 방식」 펼침 안으로 옮겼고, 「단위 손보기」 구역과 사이드바의
+ * 고치기 도구·「자동 트리」는 걷어냈다 — 쪼개기는 줄 도구 ✂, 리셋은 「처음부터 다시」가 맡는다.
+ *
  * 두 가지 모드:
  *   보통 — 목록에서 고친 것(깊이·시작 줄·제목·지우기)은 바로 저장된다(서버 `boundaries/batch`, 한 번 커밋).
  *   미리 보기 — 「자동으로 나누기」를 누르면 서버가 아무것도 저장하지 않고 세울 것·지울 것을 돌려준다
@@ -189,6 +192,7 @@ function _clRender() {
             '<button type="button" data-act="up" title="시작 줄을 한 줄 위로">▲</button>' +
             '<button type="button" data-act="down" title="시작 줄을 한 줄 아래로">▼</button>' +
             '<button type="button" data-act="rename" title="제목 고치기">✎</button>' +
+            '<button type="button" data-act="split" title="이 단위 《안》을 한 단 깊은 조각으로 나누기">✂</button>' +
             '<button type="button" data-act="del" title="이 경계 지우기(앞 단위에 합쳐짐)">✕</button>' +
             "</span>";
         const data = r.type === "new" ? `data-idx="${r.idx}"` : `data-id="${_clEsc(r.id)}"`;
@@ -343,6 +347,7 @@ async function _clRowAction(id, act) {
     return _clBatch([{ op: "move", id, shift: act === "up" ? -1 : 1 }], "시작 줄을 옮겼습니다");
   }
   if (act === "rename") return _clStartRename(id);
+  if (act === "split") return _clOpenSplit(id);
 }
 
 async function _clShiftLevel(group, delta) {
@@ -399,6 +404,20 @@ function _clStartRename(id) {
     else if (e.key === "Escape") finish(false);
   });
   input.addEventListener("blur", () => finish(true));
+}
+
+/**
+ * 쪼개기 창을 연다 — 단위 본문에 === 를 넣어 그 안을 조각으로 나눈다(composition-editor.js의 창).
+ * 본문은 편성 화면이 읽어 둔 단위 목록(compState.units, 본문 포함)에서 꺼낸다.
+ */
+function _clOpenSplit(id) {
+  const units = (typeof compState !== "undefined" && compState.units) || [];
+  const tb = units.find((u) => u.id === id);
+  if (!tb || typeof _selectUnit !== "function") {
+    _clToast("이 단위의 본문을 아직 읽지 못했습니다. 잠시 뒤 다시 눌러 주세요.", "warning");
+    return;
+  }
+  _selectUnit(tb);
 }
 
 /* ── 자동으로 나누기 (미리 보기 → 저장) ── */

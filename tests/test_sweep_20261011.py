@@ -626,30 +626,9 @@ def test_b019_part_ocr_uses_the_selected_llm_model():
     assert 'getLlmModelSelection("ocr-llm-model-select")' in body
 
 
-def test_b025_shift_boundary_works_without_an_interpretation(tmp_path):
-    """B-025: 시작 행 ▲▼는 해석 저장소 없이도 경계를 옮긴다(편성은 문헌의 것, D-097)."""
-    setup = """
-const calls = [];
-const contentsState = {interpId: null, docId: "d1", partId: "v1"};
-async function _shiftPreview() { return ""; }
-function confirm() { return true; }
-function _boundaryUrl(id) { return "/api/documents/d1/boundaries/" + id; }
-async function fetch(url, opts) { calls.push([url, opts && opts.method]); return {ok: true, json: async () => ({})}; }
-function showToast() {}
-async function refreshContentsTree() {}
-function _notifyBoundaryChanged() {}
-const document = {dispatchEvent() {}};
-class CustomEvent { constructor(n, o) { this.n = n; this.o = o; } }
-"""
-    out = run_js(
-        tmp_path,
-        "contents-tree.js",
-        ["_shiftBoundary"],
-        setup,
-        'await _shiftBoundary({id: "b1", anchor: {page: 1, line: 0}}, 1);'
-        "console.log(JSON.stringify({calls}));",
-    )
-    assert out["calls"] and out["calls"][0][1] == "PUT", out
+# B-025(시작 행 ▲▼가 해석 저장소 없이도 옮긴다)를 지키던 사이드바 `_shiftBoundary` 시험은 D-167 3단계에서
+# 그 단추와 함께 걷어냈다. ▲▼는 편성 탭 「경계 목록」이 `boundaries/batch`(move·shift)로 하며, 그 라우트는
+# 문헌만 본다 — `tests/test_composition_redesign_d167.py::test_batch_move_by_shift_and_stale_base`.
 
 
 def test_b026_variant_dictionary_can_be_activated_from_the_screen(tmp_path):
@@ -1785,7 +1764,7 @@ globalThis._renderCorrectionView = () => {}; globalThis._renderCorrList = () => 
 
 
 def test_split_and_delete_report_partial_failure(tmp_path):
-    """B-069: 서버가 207(일부 실패)을 주면 쪼개기·단위 삭제가 《완료》라 하지 않고 오류를 알린다."""
+    """B-069: 서버가 207(일부 실패)을 주면 쪼개기가 《완료》라 하지 않고 오류를 알린다."""
     setup = """
 const toasts = []; const status = [];
 globalThis.showToast = (m, kind) => toasts.push(kind + ":" + m);
@@ -1798,12 +1777,12 @@ globalThis._cancelSplit = () => {}; globalThis._loadCompositionData = async () =
 globalThis.refreshContentsTree = async () => {}; globalThis.confirm = () => true;
 globalThis.fetch = async () => ({ ok: true, status: 207, json: async () => ({ created_count: 1, errors: ["조각 2: 못 찾음"] }) });
 """
-    out = run_js(tmp_path, "composition-editor.js", ["_executeSplit", "_deleteUnit"], setup,
-                 "await _executeSplit(); await _deleteUnit({ id: 'u1', sequence_index: 1, original_text: '가' }); console.log(JSON.stringify({ toasts, status }));")
+    # 단위 카드의 개별 삭제(`_deleteUnit`)는 D-167 3단계에서 카드 목록과 함께 걷어냈다 — 지우기는
+    # 「경계 목록」의 ✕가 `boundaries/batch`로 하고, 하나라도 실패하면 아무것도 지우지 않는다.
+    out = run_js(tmp_path, "composition-editor.js", ["_executeSplit"], setup,
+                 "await _executeSplit(); console.log(JSON.stringify({ toasts, status }));")
     assert any("일부 실패" in t and "조각 2" in t for t in out["toasts"]), out
     assert not any("쪼개기 완료" in s for s in out["status"])
-    assert any(t.startswith("error:삭제 실패") for t in out["toasts"]), out
-    assert not any("삭제 완료" in s for s in out["status"]), out
 
 
 def test_annotation_card_type_is_escaped():
