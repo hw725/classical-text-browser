@@ -76,6 +76,14 @@
                 "string",
                 "null"
               ]
+            },
+            "char_boxes": {
+              "type": "object",
+              "description": "글자 상자(characters[].bbox)를 어떻게 정했는지 줄 수. engine: 엔진이 낸 상자, ctc: 인식기가 글자를 낸 자리(웹 PaddleOCR), ink: 줄 그림의 먹 분포(글자 사이 틈), even: 줄 상자 균등 분할, line_only: 글자를 나눌 수 없어 줄 단위만(D-163).",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
           }
         }

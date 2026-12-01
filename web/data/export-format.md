@@ -87,10 +87,13 @@ translation/vol1_p0003.txt      번역(있는 쪽만)
 - `ocr_engine`·`ocr_config.engine`: `<엔진>@<판>` — `ndlocr-lite-web@2.0.0` · `ndlkotenocr-lite-web@1.4.3` ·
   `paddleocr-korean-web@PP-OCRv5`, LLM은 `llm:<회사 id>/<모델>`(예 `llm:openai/gpt-…`). 판을 모르는 옛 결과는 `@` 없이.
   로컬 앱의 엔진 이름과 섞이지 않게 `-web`을 붙였다(모델은 같아도 실행기가 다르다).
-- `ocr_config`에는 스키마가 이름을 적은 키(`engine`·`language`·`direction`)만 쓴다.
+- `ocr_config`에는 스키마가 이름을 적은 키(`engine`·`language`·`direction`·`char_boxes`)만 쓴다.
+- `ocr_config.char_boxes`: 글자 상자를 어떻게 정했는지 방법별 줄 수 — `ctc`(인식기가 글자를 낸 위치)·`ink`(줄 그림의 먹 분포)·`even`(먹이 없어 고르게 나눔)·`line_only`(글자 상자 없음, 줄 상자만). D-163.
 - `ocr_config.direction`: 줄 상자가 반 넘게 세로로 길면 `vertical_rtl`, 아니면 `horizontal_ltr`.
 - `ocr_results`: 블록 하나(`layout_block_id: "pNN_b01"`). `lines[].text`는 **인식기가 읽은 그대로**(교정 전)다.
-- `lines[].characters`: 글자별 확신도가 있을 때만(엔진 판독). 글자 상자는 웹 엔진이 내지 않아 `bbox: null`. 글자는 코드포인트 단위.
+- `lines[].characters`: 글자별 확신도나 글자 상자가 있을 때. 글자 상자는 **가능한 한 글자 단위로** 정한다(D-163) —
+  PaddleOCR은 인식기 위치(CTC), NDL 엔진은 줄 그림의 먹 분포, 먹이 안 보이면 고르게 나눔. 이체자 선택자·결합 부호처럼
+  글자 수와 상자를 맞출 수 없는 줄만 `characters`의 `bbox: null`(또는 `characters: null`)로 줄 단위에 남는다. 글자는 코드포인트 단위.
   스키마의 `char`는 한 코드포인트라, 이체자 선택자(U+E0100~·U+FE00~)나 결합 문자가 붙어 두 코드포인트가 되는 글자가 있는 줄은
   `characters: null`이다(글은 `text`에 그대로).
 - LLM 판독은 줄 상자가 없어 `bbox: null`이다.
@@ -99,13 +102,15 @@ translation/vol1_p0003.txt      번역(있는 쪽만)
 {
   "part_id": "vol1", "page_number": 3, "image_width": 1200, "image_height": 1600, "rotation": 0,
   "ocr_engine": "ndlkotenocr-lite-web@1.4.3",
-  "ocr_config": { "engine": "ndlkotenocr-lite-web@1.4.3", "language": "classical_japanese_chinese", "direction": "vertical_rtl" },
+  "ocr_config": { "engine": "ndlkotenocr-lite-web@1.4.3", "language": "classical_japanese_chinese", "direction": "vertical_rtl",
+                  "char_boxes": { "ctc": 0, "ink": 1, "even": 0, "line_only": 0 } },
   "ocr_results": [{
     "layout_block_id": "p03_b01",
     "lines": [
       { "text": "天地玄", "bbox": [900, 100, 960, 400],
-        "characters": [{ "char": "天", "bbox": null, "confidence": 0.99 }, { "char": "地", "bbox": null, "confidence": 0.5 },
-                       { "char": "玄", "bbox": null, "confidence": 1 }] }
+        "characters": [{ "char": "天", "bbox": [900, 100, 960, 198], "confidence": 0.99 },
+                       { "char": "地", "bbox": [900, 198, 960, 301], "confidence": 0.5 },
+                       { "char": "玄", "bbox": [900, 301, 960, 400], "confidence": 1 }] }
     ]
   }]
 }
@@ -119,3 +124,17 @@ translation/vol1_p0003.txt      번역(있는 쪽만)
 ## 판 올리기
 
 필드를 더하기만 하면 `format_version`을 그대로 두고, 뜻을 바꾸거나 빼면 올린다. 들이는 쪽은 모르는 `format_version`이면 거부한다.
+
+## 로컬 앱에서 들이기
+
+로컬 앱 「새 문헌 → 로컬 파일」에 이 zip **하나만** 올리면(끌어다 놓아도 된다) `POST /api/documents/import-web-bundle`이 새 문헌으로 연다.
+
+| 묶음 | 로컬 앱 |
+|---|---|
+| `source/*.pdf`·`images/*` | 권마다 L1 PDF(그림 권은 한 PDF로 묶고, 빠진 그림은 빈 쪽) |
+| `ocr/*.json` | L2 — 좌표계는 `image_width` 그대로. 글자 상자가 빈 줄은 이 PC에서 그린 쪽 그림의 먹 분포로 채운다 |
+| `layout/*.json` | L3 |
+| `text/*.txt` | L4 확정본 |
+| `translation/*.txt` | 해석 저장소 쪽 「비고」 — 번역(L6)은 편성 단위에 묶이고 경계는 사람이 정하므로 들이기가 만들지 않는다 |
+
+모르는 `format`·`format_version`, 폴더를 벗어나는 이름, SHA-256 불일치, PDF가 아닌 PDF는 거부하고 문헌을 만들지 않는다. 원본 PDF가 묶음에 없는 권은 건너뛰고 경고로 알린다.

@@ -26,6 +26,7 @@ from core.safe_path import check_part_id as _safe_part
 from core.safe_path import check_repo_id as _safe_repo
 
 from .base import OcrBlockResult, OcrEngineError
+from .char_boxes import fill_char_boxes
 from .image_utils import (
     DEFAULT_RENDER_SCALE,
     crop_block,
@@ -39,6 +40,12 @@ from .ocr_prompt import load_document_guidance
 from .registry import OcrEngineRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def _add_counts(into: dict, counts: dict) -> None:
+    """글자 상자 방법별 줄 수를 더한다(into를 제자리에서)."""
+    for k, v in (counts or {}).items():
+        into[k] = into.get(k, 0) + v
 
 
 @dataclass
@@ -59,6 +66,9 @@ class OcrPageResult:
     skipped_blocks: int = 0
     elapsed_sec: float = 0.0
     errors: list[str] = field(default_factory=list)
+    # 글자 상자를 어떻게 정했는지 줄 수(ocr/char_boxes.py) — 저장할 때 ocr_config.char_boxes로
+    # 적는다
+    char_boxes: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """ocr_page.schema.json 호환 딕셔너리.
@@ -342,6 +352,13 @@ class OcrPipeline:
                     **engine_kwargs,
                 )
                 result.ocr_results = page_results
+                # 글자 상자 — 쪽 단위 엔진의 줄 bbox는 쪽 그림 좌표다(먹 분포 > 균등 분할)
+                _add_counts(
+                    result.char_boxes,
+                    fill_char_boxes(
+                        page_results, page_image, getattr(engine, "char_boxes_estimated", False)
+                    ),
+                )
                 result.processed_blocks = len(page_results)
                 result.elapsed_sec = time.time() - start_time
 
@@ -394,7 +411,9 @@ class OcrPipeline:
                 )
 
             try:
-                ocr_dict = self._process_block(engine, page_image, block, **engine_kwargs)
+                ocr_dict = self._process_block(
+                    engine, page_image, block, char_box_counts=result.char_boxes, **engine_kwargs
+                )
                 ocr_dict["layout_block_id"] = block_id
                 result.ocr_results.append(ocr_dict)
                 result.processed_blocks += 1
@@ -508,12 +527,14 @@ class OcrPipeline:
         engine,
         page_image,
         block: dict,
+        char_box_counts: Optional[dict] = None,
         **engine_kwargs,
     ) -> dict:
         """단일 블록을 OCR 처리한다.
 
-        입력: 엔진, 페이지 이미지, 블록 정보(L3)
-        출력: OCR 결과 딕셔너리 (ocr_page.schema.json 형식)
+        입력: 엔진, 페이지 이미지, 블록 정보(L3), char_box_counts(글자 상자 방법별 줄 수를 더해 갈
+        dict, 없어도 된다)
+        출력: OCR 결과 딕셔너리 (ocr_page.schema.json 형식) — 줄마다 글자 상자를 채워서
 
         engine_kwargs는 엔진의 recognize()에 그대로 전달된다.
         LlmOcrEngine의 경우 force_provider, force_model 등을 받을 수 있다.
@@ -554,7 +575,24 @@ class OcrPipeline:
             **block_kwargs,
         )
 
-        return ocr_result.to_dict()
+        out = ocr_result.to_dict()
+        # 글자 상자 — 블록 경로의 줄 bbox는 엔진에 넘긴 전처리 그림(processed)의 좌표라 그 그림으로
+        # 잰다
+        try:
+            from io import BytesIO
+
+            from PIL import Image
+
+            with Image.open(BytesIO(processed)) as im:
+                counts = fill_char_boxes(
+                    [out], im, getattr(engine, "char_boxes_estimated", False)
+                )
+        except Exception as e:  # 그림을 못 열면 균등 분할로라도(줄 단위보다는 낫다)
+            logger.warning(f"글자 상자 먹 분포 실패 — 균등 분할로: {e}")
+            counts = fill_char_boxes([out], None, getattr(engine, "char_boxes_estimated", False))
+        if char_box_counts is not None:
+            _add_counts(char_box_counts, counts)
+        return out
 
     def _load_layout(
         self,
@@ -699,6 +737,15 @@ class OcrPipeline:
             for bid, rec in old_blocks.items():
                 if bid in kept_ids and bid not in script_records:
                     script_records[bid] = rec
+
+        # 글자 상자를 어떻게 정했는지(engine: 엔진이 본 자리, ink: 먹 분포, even: 균등 분할,
+        # line_only: 줄 단위만).
+        # 다시 인식한 블록만 센다 — 병합으로 남은 옛 블록은 이 수에 없다.
+        if result.char_boxes:
+            data["ocr_config"] = {
+                **(data.get("ocr_config") or {}),
+                "char_boxes": dict(result.char_boxes),
+            }
 
         if any(r["changed"] or r["ambiguous"] for r in script_records.values()):
             data["ocr_config"] = {

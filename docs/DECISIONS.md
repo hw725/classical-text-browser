@@ -9835,3 +9835,32 @@ C는 변화 없음. 회귀 대조 J(가로 실물 다섯, 5ae6fff와 바이트 �
   - `::test_mdclean_inline_note_branches_read_right_first_on_vertical_pages`
   - `::test_mdclean_typed_narrow_tier_endnotes_and_ocr_bracket_heads_join`
   - `::test_mdclean_vertical_typed_tier_reads_right_column_first`: 단 안 좌표 차례를 끈 판에서 실패한다.
+
+## D-163: 글자 상자는 가능한 한 글자 단위로 — 웹 판·들이기·로컬 엔진 (2026-12-01)
+
+**왜.** 사용자 지시: 《가능한 한 글자 단위까지 매핑하고 도저히 안 될 경우에만 줄 단위로》. 그런데 웹 판은 글자 상자를
+언제나 `null`로 내보냈고, 로컬 PaddleOCR은 줄 상자를 글자 수로 고르게 나눈 짐작값을 썼으며, 웹 판 묶음을 로컬 앱이
+들이는 코드는 아예 없었다(단추와 형식 문서만 있었다).
+
+**무엇.** 한 줄의 글자 상자는 아래 순서에서 처음 되는 것으로 정한다. 같은 셈이 두 곳에 있다 — `web/js/engine/charbox.js`와
+`src/ocr/char_boxes.py`. `tests/test_char_boxes.py`가 같은 그림으로 두 결과가 같은지 본다.
+
+1. `ctc` — 인식기가 글자를 낸 시점(CTC 탐욕 풀이). 글자 사이 가운데를 자르고, 양 끝은 글자 간격 중앙값의 반만큼 연다.
+2. `ink` — 줄 그림의 먹 분포(Otsu 문턱). 고르게 나눈 자리 ±0.4칸 안에서 먹이 가장 적은 곳을 자른다.
+3. `even` — 그림에 먹 대비가 없으면(최대−최소 < 40) 고르게 나눈다.
+4. `line_only` — 이체자 선택자·결합 부호처럼 글자 수와 상자를 맞출 수 없을 때만 줄 단위.
+
+L2 `ocr_config.char_boxes`에 방법별 줄 수를 남긴다(엔진이 직접 낸 상자는 `engine`).
+
+**어디서.** 웹 판 PaddleOCR은 `ctc`, NDL 엔진 둘은 `ink`. 로컬 파이프라인은 엔진이 상자를 안 냈거나 짐작값
+(`char_boxes_estimated = True`)이면 쪽 그림(또는 블록 자른 그림)으로 채운다. 들이기(`core/web_import.py`)는 웹 판이 정한 상자는
+그대로 두고 빈 줄만 이 PC에서 그린 쪽 그림을 웹 판 좌표계 크기로 맞춰 채운다. `image_width`가 없는 옛 결과는 좌표계를
+몰라 먹 분포를 쓰지 않는다(`even`).
+
+**한계 — 로컬 PaddleOCR은 CTC가 아니다.** PaddleX의 글자 상자(`return_word_box`)는 한글·라틴을 낱말로 묶고 상자를 다시
+정렬해 글자와 1:1로 맞지 않는다. 그래서 로컬 PaddleOCR은 `ink`를 쓴다. 인식기 위치를 쓰려면 PaddleX 후처리 전의
+출력 확률을 받아야 한다 — 미결.
+
+**번역은 비고로.** 웹 판 번역은 쪽 단위인데 로컬 앱 번역(L6)은 편성 단위에 묶인다. 편성 경계는 사람이 정하는 자리라
+들이기가 만들지 않고, 쪽 「비고」에 `[웹 판 번역 · 모델]` 머리를 달아 둔다.
+

@@ -221,6 +221,7 @@ a { color: var(--accent); }
 
 .foot { grid-column: 1 / -1; color: var(--muted); font-size: 0.84rem; }
 .privacy { margin: 0 0 8px; }
+.feedback { margin: 0 0 8px; }
 .foot summary { cursor: pointer; color: var(--ink); }
 .credits { margin: 8px 0; padding-left: 20px; }
 

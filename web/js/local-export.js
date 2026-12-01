@@ -46,13 +46,29 @@ const JOINS_PREVIOUS = /[\u{E0100}-\u{E01EF}︀-️\p{M}]/u;
 /**
  * 글자별 기록(characters). 스키마의 char는 한 코드포인트(maxLength 1)라, 두 코드포인트로 된 글자
  * (이체자 선택자·결합 문자)가 있는 줄은 글자를 나눌 수 없어 null로 둔다 — 글은 text에 그대로 있다.
- * 확신도가 없거나 글자 수와 맞지 않아도 null.
+ * 글자 상자(boxes, engine/charbox.js)와 확신도(conf) 가운데 글자 수와 맞는 것만 싣는다. 둘 다 없으면 null.
  */
-export function lineCharacters(text, conf) {
+export function lineCharacters(text, conf, boxes) {
   const chars = Array.from(text || "");
-  if (!Array.isArray(conf) || conf.length !== chars.length || !chars.length) return null;
-  if (chars.some((c) => JOINS_PREVIOUS.test(c))) return null;
-  return chars.map((c, i) => ({ char: c, bbox: null, confidence: Math.min(1, Math.max(0, conf[i])) }));
+  if (!chars.length || chars.some((c) => JOINS_PREVIOUS.test(c))) return null;
+  const okConf = Array.isArray(conf) && conf.length === chars.length;
+  const okBox = Array.isArray(boxes) && boxes.length === chars.length;
+  if (!okConf && !okBox) return null;
+  return chars.map((c, i) => ({
+    char: c,
+    bbox: okBox ? boxes[i] : null,
+    confidence: okConf ? Math.min(1, Math.max(0, conf[i])) : null,
+  }));
+}
+
+/** 쪽의 글자 상자 방법별 줄 수 — ocr_config.char_boxes. 로컬 앱이 《짐작한 자리》와 《본 자리》를 가릴 수 있게 */
+export function charBoxSummary(lines) {
+  const out = { ctc: 0, ink: 0, even: 0, line_only: 0 };
+  for (const l of lines || []) {
+    if (l.cbm && out[l.cbm] !== undefined) out[l.cbm]++;
+    else out.line_only++;
+  }
+  return out;
 }
 
 /** 쪽 하나의 L2 ocr_page. 글은 인식기가 읽은 그대로(lines[i].text) — 사람이 고친 글은 text/에 따로 둔다 */
@@ -71,6 +87,8 @@ export function ocrPageJson(it, partId, pageNumber) {
     engine: id,
     language: (it.engine && ENGINE_LANG[it.engine.id]) || null,
     direction: vertical ? "vertical_rtl" : "horizontal_ltr",
+    // 글자 상자를 어떻게 정했는지 줄 수로(ctc: 인식기가 본 자리, ink: 먹 분포, even: 균등 분할, line_only: 줄 단위만)
+    char_boxes: charBoxSummary(it.lines),
   };
   out.ocr_results = [
     {
@@ -79,8 +97,8 @@ export function ocrPageJson(it, partId, pageNumber) {
       lines: (it.lines || []).map((l) => ({
         text: l.text || "",
         bbox: l.bbox || null,
-        // 글자별 확신도가 있을 때만(엔진 판독). 글자 상자는 웹 엔진이 내지 않아 null
-        characters: lineCharacters(l.text, l.conf),
+        // 글자마다 상자(engine/charbox.js — CTC 자리 > 먹 분포 > 균등 분할)와 확신도(엔진 판독)
+        characters: lineCharacters(l.text, l.conf, l.cb),
       })),
     },
   ];

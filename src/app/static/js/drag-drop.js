@@ -33,7 +33,7 @@ const _DD_MAX_DEPTH = 4;
  *  폴더 순회 중 Thumbs.db 등 잡파일을 걸러내는 용도로만 쓰고,
  *  최상위 드롭 파일은 그대로 넘겨 create-document 쪽에서 "지원 안 함"
  *  메시지를 보여주게 한다 (조용히 사라지면 사용자가 원인을 모른다). */
-const _DD_ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png", "tif", "tiff"];
+const _DD_ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png", "tif", "tiff", "zip"];
 
 
 /**

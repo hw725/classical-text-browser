@@ -3721,6 +3721,8 @@ body[data-workspace-profile="extract"] #right-panel-label::after {
   font-size: 12px;
   color: var(--text-secondary);
   padding: 8px 0;
+  /* 웹 판 묶음 들이기의 경고 목록은 줄마다 한 건 */
+  white-space: pre-line;
 }
 
 /* ====================================

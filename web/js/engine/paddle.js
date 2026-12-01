@@ -24,6 +24,7 @@
  */
 
 import { resizeCvLinear, rotate90ccw } from "./imageops.js";
+import { ctcCuts } from "./charbox.js";
 
 const f32 = Math.fround;
 
@@ -749,7 +750,8 @@ export function paddleRecPreprocess(crop, { height = 48, baseWidth = 320, maxWid
       }
     }
   }
-  return { data: out, width: imgW, height };
+  // textWidth: 글이 실제로 놓인 폭(나머지는 0 채움) — CTC 시점을 조각 안 자리로 바꿀 때 쓴다
+  return { data: out, width: imgW, height, textWidth: resizedW };
 }
 
 /**
@@ -764,6 +766,9 @@ export function ctcDecode(probs, T, C, dict) {
   let n = 0;
   let prev = -1;
   const conf = [];
+  // 글자마다 [첫 시점, 끝 시점] — 글자 상자의 자리(charbox.js ctcCuts). 코드포인트마다 하나
+  const spans = [];
+  let open = null;
   for (let t = 0; t < T; t++) {
     let best = 0;
     let bv = probs[t * C];
@@ -778,13 +783,20 @@ export function ctcDecode(probs, T, C, dict) {
       const ch = best <= dict.length ? dict[best - 1] : " ";
       text += ch;
       // 사전 항목 하나가 코드포인트 여럿일 수 있다(드물다) — 코드포인트마다 같은 값을 둔다
-      for (let k = Array.from(ch).length; k > 0; k--) conf.push(bv);
+      open = [];
+      for (let k = Array.from(ch).length; k > 0; k--) {
+        conf.push(bv);
+        const sp = [t, t];
+        spans.push(sp);
+        open.push(sp);
+      }
       sum += bv;
       n++;
-    }
+    } else if (best !== 0 && open) for (const sp of open) sp[1] = t;
+    if (best === 0) open = null;
     prev = best;
   }
-  return { text, score: n ? sum / n : 0, conf };
+  return { text, score: n ? sum / n : 0, conf, spans };
 }
 
 /** PaddleX OCR.yaml의 인식 묶음 크기 */
@@ -812,7 +824,7 @@ export function paddleRecBatches(crops, batchSize = PADDLE_REC_BATCH, recCfg = {
           data.set(x.data.subarray(src, src + x.width), ((b * 3 + c) * H + y) * W);
         }
     });
-    out.push({ ids, data, width: W, height: H, n: ids.length });
+    out.push({ ids, data, width: W, height: H, n: ids.length, textWidths: xs.map((x) => x.textWidth) });
   }
   return out;
 }
@@ -836,6 +848,8 @@ export async function paddlePage(img, run, dict, onProgress, cfg = PADDLE_DET_DE
     const per = out.T * out.C;
     batch.ids.forEach((id, b) => {
       res[id] = ctcDecode(out.data.subarray(b * per, (b + 1) * per), out.T, out.C, dict);
+      // 시점 하나의 폭 = 묶음 입력 폭 / 시점 수. 조각을 돌렸으면(세로 줄) 조각의 가로가 원래 위→아래다
+      res[id].ctc = ctcCuts(res[id].spans, batch.width / out.T, batch.textWidths[b]);
     });
     done += batch.n;
   }
@@ -847,6 +861,7 @@ export async function paddlePage(img, run, dict, onProgress, cfg = PADDLE_DET_DE
       text: res[i].text,
       score: res[i].score,
       conf: res[i].conf,
+      ctc: res[i].ctc,
       box: b.box,
       bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
     };

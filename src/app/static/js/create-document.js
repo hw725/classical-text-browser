@@ -477,8 +477,14 @@ function _renderAssets(assets) {
    로컬 파일 모드
    ────────────────────────── */
 
-/** 허용 확장자 — 백엔드 add_document와 일치해야 한다. */
-const _LOCAL_ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png", "tif", "tiff"];
+/** 허용 확장자 — 백엔드 add_document와 일치해야 한다.
+ *  zip은 웹 판 「로컬 앱으로 이어 작업 (zip)」 묶음 — 혼자 올 때만 받아 /api/documents/import-web-bundle로 보낸다. */
+const _LOCAL_ALLOWED_EXT = ["pdf", "jpg", "jpeg", "png", "tif", "tiff", "zip"];
+
+/** 파일 이름이 zip(웹 판 묶음)인가 */
+function _isZipName(name) {
+  return (String(name || "").split(".").pop() || "").toLowerCase() === "zip";
+}
 
 
 /**
@@ -547,11 +553,20 @@ function _acceptIncomingLocalFiles(incoming) {
     if (ext === "pdf") existingPdfNames.add(f.name);
   }
 
-  _localFiles = _localFiles.concat(accepted);
+  // 웹 판 묶음(zip)은 그것 하나로 문헌 하나다 — 다른 파일과 섞으면 무엇을 만들지 정할 수 없다
+  const merged = _localFiles.concat(accepted);
+  const zipMixed = merged.some((f) => _isZipName(f.name)) && merged.length > 1;
+  if (zipMixed) {
+    for (const f of accepted) invalid.push(f.name);
+  } else {
+    _localFiles = merged;
+  }
 
   if (statusEl) {
     const msgs = [];
-    if (invalid.length > 0) msgs.push(`지원 안 함: ${invalid.join(", ")}`);
+    if (zipMixed) {
+      msgs.push("웹 판 묶음(zip)은 다른 파일 없이 하나만 올려 주세요 — 「전체 비우기」 뒤 다시 고르세요");
+    } else if (invalid.length > 0) msgs.push(`지원 안 함: ${invalid.join(", ")}`);
     if (pdfDuplicates.length > 0) {
       msgs.push(`같은 이름의 PDF는 추가하지 못했습니다: ${pdfDuplicates.join(", ")}`);
     }
@@ -849,6 +864,11 @@ async function _createFromFiles() {
     return;
   }
 
+  if (_localFiles.length === 1 && _isZipName(_localFiles[0].name)) {
+    await _importWebBundle(_localFiles[0], title, statusEl, createBtn);
+    return;
+  }
+
   // FormData로 multipart 업로드 — doc_id는 입력된 경우에만 보낸다 (없으면 서버 자동 생성)
   const formData = new FormData();
   if (docId) formData.append("doc_id", docId);
@@ -915,6 +935,52 @@ async function _createFromFiles() {
       statusEl.style.color = "var(--color-danger)";
     }
     // 사이드바 갱신 시도 — 부분 성공일 수 있다.
+    await _refreshSidebar();
+  } finally {
+    if (createBtn) createBtn.disabled = false;
+  }
+}
+
+
+/**
+ * 웹 판 묶음(zip)을 새 문헌으로 들인다 — /api/documents/import-web-bundle.
+ *
+ * 들이는 것: PDF·그림(L1), 인식 결과와 줄·글자 상자(L2), 레이아웃(L3), 고친 글(L4), 번역(쪽 「비고」).
+ * 끝나면 들인 수와 경고(원본 PDF가 묶음에 없는 권 등)를 알린다 — 경고가 있으면 창을 닫지 않는다.
+ */
+async function _importWebBundle(file, title, statusEl, createBtn) {
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+  if (title) formData.append("title", title);
+  _showCreateDocProgress("웹 판 묶음 올리는 중...", null);
+  if (createBtn) createBtn.disabled = true;
+  try {
+    const result = await _xhrPostFormData(
+      "/api/documents/import-web-bundle",
+      formData,
+      (loaded, total) => {
+        const pct = total > 0 ? Math.min(50, Math.round((loaded / total) * 50)) : null;
+        _showCreateDocProgress("웹 판 묶음 올리는 중...", pct);
+      },
+      () => _showCreateDocProgress("묶음을 풀어 문헌으로 만드는 중... (쪽이 많으면 1-2분 걸립니다)", null),
+    );
+    if (!result.ok) throw new Error(result.data?.error || `들이기 실패 (status ${result.status})`);
+    const d = result.data;
+    const n = d.imported || {};
+    let msg =
+      `문헌 '${d.document_id}'로 들였습니다 — ${n.pages || 0}쪽` +
+      ` (인식 결과 ${n.ocr || 0} · 고친 글 ${n.text || 0} · 번역→비고 ${n.notes || 0})`;
+    const warns = d.warnings || [];
+    if (warns.length) msg += `\n경고 ${warns.length}건:\n· ` + warns.join("\n· ");
+    _showCreateDocProgress(msg, 100);
+    await _refreshSidebar();
+    if (!warns.length) setTimeout(() => _closeCreateDocDialog(), 2500);
+  } catch (err) {
+    _hideCreateDocProgress();
+    if (statusEl) {
+      statusEl.textContent = err.message;
+      statusEl.style.color = "var(--color-danger)";
+    }
     await _refreshSidebar();
   } finally {
     if (createBtn) createBtn.disabled = false;
