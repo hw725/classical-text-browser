@@ -159,6 +159,10 @@ transformers 5.24.1을 한 환경에 깔았다(의존성 해석 성립, 6.3GB). 
 **2026-12-01 — Windows는 끝(D-164).** ①②④⑤를 했다(⑤는 `scripts/gpu_smoke.py`로 엔진마다 실제 장치·글자 지문; 정답 대조인
 `eval_cer.py`는 L4가 있는 문헌이 필요해 하지 않았다). 남은 것: ③ Linux·Docker(cu126 그대로), 긴 배치의 메모리.
 
+**2026-12-01 — Linux·표점 Docker도 끝(D-165).** Linux는 torch·onnxruntime-gpu가 CUDA 13, PaddleOCR은 CPU(paddlepaddle-gpu가
+torch와 한 환경에 못 든다). `start_server.sh`가 `.venv-gpu`를 고르게 했다. 표점 Docker 베이스는
+`pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime`. 남은 것: 긴 배치의 메모리.
+
 ## B-087 패키지를 묶음으로 나눠 올린다 — 순서 2→3→1→4 (2026-11-29 사용자 결정)
 
 잠금 파일을 통째로 올리면 91개가 바뀌고 18개는 큰 판이 바뀐다(2026-11-29 `uv lock --upgrade --dry-run`). 한 번에 올리지 않는다
@@ -172,7 +176,7 @@ transformers 5.24.1을 한 환경에 깔았다(의존성 해석 성립, 6.3GB). 
 
 보안 수정이 필요한 패키지가 있는지는 확인하지 않았다.
 
-**진행.** ② LLM 클라이언트 — PR #13(D-152). ③ 웹 서버 — D-158. ① GPU 스택 — Windows CUDA 13(D-164, 2026-12-01; Linux는 B-086에 남음). 남은 것: ④ 나머지.
+**진행.** ② LLM 클라이언트 — PR #13(D-152). ③ 웹 서버 — D-158. ① GPU 스택 — CUDA 13(Windows D-164, Linux·표점 Docker D-165, 2026-12-01). 남은 것: ④ 나머지.
 
 ## 닫힌 항목
 

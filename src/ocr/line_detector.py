@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import logging
 import os
-import platform
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
@@ -82,17 +81,18 @@ def is_available() -> bool:
     return True
 
 
-def _configure_windows_cpu() -> None:
-    """Windows CPU 환경에서 OneDNN을 끈다.
+def _disable_onednn() -> None:
+    """CPU 경로에서 OneDNN을 끈다 — Windows·Linux 모두.
 
     paddlepaddle 3.x는 Windows에서 OneDNN 경로가 PIR 속성 변환을 지원하지 않아
     `ConvertPirAttribute2RuntimeAttribute not support` 로 추론이 실패한다
     (실측 2026-07-25, paddlepaddle 3.3.1). 생성자 인자만으로는 늦는 경우가 있어
-    환경 변수로도 못 박는다.
+    환경 변수로도 못 박는다. OS를 가리지 않는다(옛 이름 `_configure_windows_cpu`) —
+    Linux도 같은 판에서
+    같은 오류가 난다(2026-12-01 WSL 실측. 처음엔 Windows만 피해서 Linux CPU가 실제 그림에서 죽었다).
     """
-    if platform.system() == "Windows":
-        os.environ.setdefault("FLAGS_use_mkldnn", "0")
-        os.environ.setdefault("FLAGS_enable_pir_api", "0")
+    os.environ.setdefault("FLAGS_use_mkldnn", "0")
+    os.environ.setdefault("FLAGS_enable_pir_api", "0")
 
 
 _detector = None
@@ -108,15 +108,13 @@ def _get_detector():
     if _detector is not None:
         return _detector
 
-    _configure_windows_cpu()
+    _disable_onednn()
     from .cuda_dlls import ensure_cu13_dll_dir
 
     ensure_cu13_dll_dir()  # CUDA 13 판(D-164) — paddle을 이 프로세스에서 처음 읽는 자리
     from paddleocr import TextDetection
 
-    kwargs = {}
-    if platform.system() == "Windows":
-        kwargs["enable_mkldnn"] = False
+    kwargs = {"enable_mkldnn": False}  # OS를 가리지 않는다(위 _disable_onednn 참조)
 
     # 인식과 같은 장치를 쓰게 맞춘다. 이걸 안 넘기면 `--paddle-device cpu`를 줘도
     # 검출만 GPU로 가서, 「CPU로 재본다」가 성립하지 않는다.

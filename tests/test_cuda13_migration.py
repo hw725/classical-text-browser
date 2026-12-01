@@ -185,3 +185,74 @@ def test_full_engine_rtmdet_gets_ort_device():
     for c in calls:
         dev = next((k.value for k in c.keywords if k.arg == "device"), None)
         assert isinstance(dev, ast.Call) and getattr(dev.func, "id", None) == "ort_device"
+
+
+# ── 5. Linux torch의 CUDA 런타임 (D-165) ────────────────────────────────
+
+
+def _linux_pins() -> dict[str, str]:
+    """pyproject classical-gpu에서 `sys_platform == 'linux'` 전용 고정(==)을 {이름: 판}으로."""
+    import re
+
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pins = {}
+    for spec in data["project"]["optional-dependencies"]["classical-gpu"]:
+        req, _, marker = spec.partition(";")
+        if "sys_platform == 'linux'" not in marker or "win32" in marker:
+            continue
+        m = re.match(r"\s*([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*==\s*([^\s,]+)\s*$", req)
+        if m:
+            pins[m.group(1)] = m.group(2)
+    return pins
+
+
+def test_linux_torch_runtime_pins_are_in_lock_and_match_torch():
+    """Linux torch 휠의 CUDA 런타임 요구가 lock에 그대로 있는가.
+
+    uv는 한 판의 휠 메타데이터를 하나로 보는데 torch 2.14.1+cu130의 Windows 휠에는
+    Linux 요구가 없어 lock에서 통째로 빠졌다 — Linux에서 `import torch`가
+    libnvshmem_host.so.3 없음으로 죽었다(2026-12-01 WSL). 그래서 pyproject에 직접 적었다.
+    torch를 올리면 이 시험이 깨져 그 값도 함께 고치게 한다.
+    """
+    import tomllib
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    by_name: dict[str, set[str]] = {}
+    for pkg in lock["package"]:
+        by_name.setdefault(pkg["name"], set()).add(pkg["version"])
+
+    cu130_torch = {v for v in by_name.get("torch", set()) if v.endswith("+cu130")}
+    assert cu130_torch == {"2.14.1+cu130"}, (
+        f"cu130 torch가 {sorted(cu130_torch)}로 바뀌었다 — 그 판 Linux 휠 METADATA의 "
+        "nvidia-*·cuda-toolkit·triton 요구로 pyproject classical-gpu의 linux 고정을 고친 뒤 "
+        "이 값을 바꾼다"
+    )
+    pins = _linux_pins()
+    for name in ("nvidia-cudnn-cu13", "nvidia-nvshmem-cu13", "nvidia-nccl-cu13", "cuda-toolkit"):
+        assert name in pins, f"{name} Linux 고정이 pyproject에 없다"
+    from packaging.version import Version
+
+    for name, ver in pins.items():
+        have = by_name.get(name, set())
+        assert any(Version(v) == Version(ver) for v in have), (
+            f"lock에 {name}=={ver}가 없다(있는 판: {sorted(have)})"
+        )
+
+    # `==`가 아닌 범위 고정(triton~=·cuda-bindings>=,<)도 lock에 그 범위의 판이 있어야 한다.
+    # 위 _linux_pins()는 `==`만 모아 이 둘이 lock에서 빠져도 초록이었다(Codex 리뷰 2026-12-01).
+    from packaging.requirements import Requirement
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    ranged = {}
+    for spec in data["project"]["optional-dependencies"]["classical-gpu"]:
+        req = Requirement(spec)
+        if req.marker and "linux" in str(req.marker) and "win32" not in str(req.marker):
+            ranged[req.name] = req.specifier
+    for name in ("triton", "cuda-bindings"):
+        assert name in ranged, f"{name} Linux 고정이 pyproject에 없다"
+        have = by_name.get(name, set())
+        assert any(Version(v) in ranged[name] for v in have), (
+            f"lock에 {name}{ranged[name]}에 맞는 판이 없다(있는 판: {sorted(have)})"
+        )

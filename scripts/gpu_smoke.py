@@ -90,8 +90,21 @@ def _device(engine, before_sessions: dict, before_torch: int) -> str:
     return " ".join(parts) or "알 수 없음(cpu로 보임)"
 
 
+def _reason(item: dict) -> str:
+    """엔진이 사용 불가인 이유 — list_engines() 항목의 `unavailable_reason`(ocr/base.py::get_info).
+
+    처음엔 reg.get_engine()으로 엔진을 꺼내 읽었는데, 레지스트리는 사용 불가 엔진에 예외를 던져
+    이유가 언제나 《이유 없음(OcrEngineUnavailableError)》로 사라졌다(Codex 리뷰 2026-12-01).
+    """
+    return item.get("unavailable_reason") or "이유 없음"
+
+
 def run(args) -> dict:
-    os.environ.setdefault("CTB_PADDLE_PYTHON", str(ROOT / ".venv" / "Scripts" / "python.exe"))
+    # start_server.bat과 같게 PaddleOCR 워커의 CPU 대비 파이썬을 .venv로 둔다 — Windows만.
+    # Linux(start_server.sh)는 워커를 쓰지 않고 한 프로세스로 돈다. 여기에 Windows 경로를 박아 두었더니
+    # Linux에서 없는 파이썬을 워커로 잡아 PaddleOCR이 《사용 불가》로 나왔다(2026-12-01 WSL).
+    if sys.platform == "win32":
+        os.environ.setdefault("CTB_PADDLE_PYTHON", str(ROOT / ".venv" / "Scripts" / "python.exe"))
     from ocr.registry import OcrEngineRegistry
 
     image = _page_png(args)
@@ -112,7 +125,7 @@ def run(args) -> dict:
             report["engines"][eid] = {
                 "ok": False,
                 "status": "unavailable",
-                "error": f"사용 불가: {item.get('reason') or '이유 없음'}"[:300],
+                "error": f"사용 불가: {_reason(item)}"[:300],
             }
             print(eid, report["engines"][eid], flush=True)
             continue

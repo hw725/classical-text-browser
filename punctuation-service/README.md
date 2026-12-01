@@ -32,8 +32,8 @@ LLM 표점과 동일한 UI 흐름에서 결과가 표시된다.
 ## 빠른 시작 — Docker (권장)
 
 전제는 **NVIDIA GPU와 Docker Desktop**뿐이다. 베이스 이미지는 PyTorch 공식
-CUDA 이미지(`pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime`)라 **누구나 그대로
-빌드할 수 있다.** 처음 빌드에서 약 3.5GB를 내려받는다.
+CUDA 13 이미지(`pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime`)라 **누구나 그대로
+빌드할 수 있다.** 처음 빌드에서 약 3.3GB를 내려받는다. NVIDIA 드라이버 580 이상이 필요하다.
 
 베이스를 고정하지 않고 `BASE_IMAGE`로 받는 이유: 특정 이미지를 박아 두면
 그것이 없는 PC에서는 **빌드 자체가 불가능**하다. 공식 이미지를 기본으로 두고,
@@ -242,11 +242,13 @@ Google Drive 링크에서 `.ckpt`를 받는다. 두 버전 중 v2.5 (SikuRoBERTa
 - 기본 URL이 아닌 곳에 서비스를 띄웠다면 본체 재시작 시 `EXTERNAL_PUNCT_URL`이
   환경에 있는지 확인.
 
-## 검증 상태 (2026-05-08 시점, Docker 항목은 2026-07-26 실측)
+## 검증 상태 (2026-05-08 시점, Docker 항목은 2026-12-01 실측)
 
-- ✅ Docker 빌드 성공 — **공식 베이스**(`pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime`)에서
-  실측 확인(2026-07-26): torch 2.6.0+cu124 · CUDA 사용가능 True · RTX 3070 Ti 인식 ·
-  transformers 4.57.6 · 컨테이너 기동 후 `/health` 200, `/punctuate` 200
+- ✅ Docker 빌드 성공 — **공식 베이스**(`pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime`)에서
+  실측 확인(2026-12-01): torch 2.14.1+cu130 · CUDA 사용가능 True · RTX 3070 Ti 인식 ·
+  transformers 4.57.6 · v2.5 가중치로 `/punctuate` 200(첫 호출 100초 — 모델 적재, 둘째 0.02초).
+  이 베이스부터 시스템 파이썬이 PEP 668로 잠겨 Dockerfile이 `PIP_BREAK_SYSTEM_PACKAGES=1`을 둔다.
+  옛 베이스(2.6.0-cuda12.4)도 2026-07-26에 같은 확인을 거쳤다
 - ✅ 컨테이너 안에서 `punctuation_service.sikurroberta` 모듈 import 정상
 - ✅ Mock 엔진으로 본체 ↔ 서비스 HTTP 통합 동작 확인
 - ✅ v2.5 가중치 다운로드 및 `PUNCT_MODEL_HOST_PATH` 방식 확인

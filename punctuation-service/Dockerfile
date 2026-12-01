@@ -16,8 +16,9 @@
 #   # 이미 torch+CUDA 이미지가 있다면 그것을 베이스로
 #   BASE_IMAGE=<그 이미지> docker compose up -d --build
 #
-# CUDA 12.4 / cuDNN 9 런타임 — 본체 pyproject의 pytorch-cu124 인덱스와 맞췄다.
-ARG BASE_IMAGE=pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
+# CUDA 13.0 / cuDNN 9 런타임, torch 2.14.1 — 본체 pyproject의 pytorch-cu130 인덱스와 맞췄다
+# (D-164·D-165). NVIDIA 드라이버 580 이상이 필요하다. 옛 판은 2.6.0-cuda12.4였다.
+ARG BASE_IMAGE=pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime
 FROM ${BASE_IMAGE}
 
 # 의존성.
@@ -33,6 +34,11 @@ FROM ${BASE_IMAGE}
 # transformers 4.x다. `AutoModel`·`AutoTokenizer` import는 5.x에서도 되지만
 # 가중치(.ckpt)를 불러 추론한 적은 없다. NLP 스택의 메이저 상승은 예외가
 # 아니라 **조용한 오작동**으로 나타난다 — 확인한 뒤에 올린다.
+#
+# PIP_BREAK_SYSTEM_PACKAGES: torch 2.14 공식 이미지부터 시스템 파이썬이 「외부 관리 환경」(PEP 668)으로
+# 표시돼 pip install이 externally-managed-environment로 거부된다(2026-12-01 빌드 실측). 이 컨테이너는
+# 이 서비스 하나만 돌므로 시스템 파이썬에 넣어도 된다. 옛 pip는 이 변수를 무시하므로 다른 베이스에도 안전하다.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
 RUN pip install --no-cache-dir \
         "transformers>=4.30,<5" \
         "fastapi>=0.110" \

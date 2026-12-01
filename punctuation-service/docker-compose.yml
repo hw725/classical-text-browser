@@ -15,7 +15,7 @@
 #   docker compose down            # 정지
 #
 # GPU가 없다면 이 컨테이너를 쓰지 않는다 — README의 「로컬 설치」 경로를 쓴다
-# (`uv sync --extra real`, PUNCT_DEVICE=cpu). PyTorch 공식 이미지는 2.6.0에
+# (`uv sync --extra real`, PUNCT_DEVICE=cpu). PyTorch 공식 이미지는
 # CUDA판만 있어서 CPU 전용 compose를 유지할 근거가 없다.
 #
 # 본체는 기본적으로 http://127.0.0.1:8765 를 사용하므로 별도 환경변수 없이 자동 연결.
@@ -27,7 +27,7 @@ services:
         # 기본은 PyTorch 공식 CUDA 이미지 — 어느 PC에서나 빌드된다.
         # 이미 torch+CUDA 이미지를 갖고 있으면 .env에 BASE_IMAGE를 적어
         # 재사용한다(내려받기 수 GB 절약). 자세한 이유는 Dockerfile 머리말 참조.
-        BASE_IMAGE: ${BASE_IMAGE:-pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime}
+        BASE_IMAGE: ${BASE_IMAGE:-pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime}
     image: classical-text-punctuation-service:latest
     container_name: classical-text-punctuation
     restart: unless-stopped
