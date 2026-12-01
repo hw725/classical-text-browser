@@ -4533,6 +4533,18 @@ details[open] > .punct-section-summary::before {
   background: rgba(59, 130, 246, 0.25);
 }
 
+/* 키보드 커서 — 방향키로 옮기는 지금 글자(2026-12-01) */
+.hyeonto-char-cursor {
+  outline: 2px solid #f59e0b;
+  outline-offset: -1px;
+}
+
+#hyeonto-char-area:focus,
+#punct-char-area:focus {
+  outline: 1px dashed var(--accent-primary, #3b82f6);
+  outline-offset: 2px;
+}
+
 .hyeonto-char-annotated {
   border-bottom: 2px solid #3b82f6;
 }

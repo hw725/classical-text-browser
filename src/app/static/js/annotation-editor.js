@@ -2168,6 +2168,9 @@ function initDictAnnotation() {
   const exportBtn = document.getElementById("ann-dict-export-btn");
   if (exportBtn) exportBtn.addEventListener("click", _exportDictionary);
 
+  const toTrBtn = document.getElementById("ann-dict-to-translation-btn");
+  if (toTrBtn) toTrBtn.addEventListener("click", _sendDictionaryToTranslation);
+
   const importBtn = document.getElementById("ann-dict-import-btn");
   if (importBtn) importBtn.addEventListener("click", _importDictionary);
 
@@ -2424,6 +2427,45 @@ async function _exportDictionary() {
   } catch (e) {
     console.error("사전 내보내기 실패:", e);
     showToast("사전 내보내기 실패: " + e.message, "error");
+  }
+}
+
+/**
+ * 주석 사전을 번역 탭 「참조 사전」에 바로 등록한다 (사용자 요청 2026-12-01).
+ *
+ * 왜: 전에는 「내보내기」로 JSON을 내려받고, 번역 탭 「사전 관리」에서 "등록"을 치고 그 파일을 다시
+ * 골라야 했다 — 사용자는 이 길을 찾지 못해 《주석 사전을 번역에 반영하는 기능이 없어졌다》고 여겼다.
+ * 같은 두 API(내보내기 → 참조 사전 등록)를 한 번에 부른다. 새 저장 형식은 없다.
+ * 파일 이름을 고정해(from_annotation_<해석id>) 다시 보내면 쌓이지 않고 새것으로 바뀐다.
+ * (번역 탭의 AI 번역은 이와 별도로 같은 단위의 사전형 주석을 이미 프롬프트에 넣는다 — D-131.)
+ */
+async function _sendDictionaryToTranslation() {
+  const interpId = _annInterpId(false);
+  if (!interpId) return;
+  try {
+    const resp = await fetch(`/api/interpretations/${encodeURIComponent(interpId)}/export/dictionary`);
+    if (!resp.ok) throw new Error(`사전을 읽지 못했습니다(HTTP ${resp.status})`);
+    const data = await resp.json();
+    const count = data.entries ? data.entries.length : 0;
+    if (!count) {
+      showToast("보낼 사전 항목이 없습니다 — 먼저 사전형 주석을 만드세요.", "warning");
+      return;
+    }
+    const reg = await fetch(`/api/interpretations/${encodeURIComponent(interpId)}/reference-dicts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dictionary_data: data, filename: `from_annotation_${interpId}` }),
+    });
+    const r = await reg.json().catch(() => ({}));
+    if (!reg.ok) throw new Error(r.error || r.detail || `HTTP ${reg.status}`);
+    showToast(
+      `번역 탭 참조 사전에 ${count}개 항목을 보냈습니다(${r.filename || ""}). 번역 탭 「참조 사전」에서 골라 쓰세요.`,
+      "success",
+    );
+    _showSaveStatus(`번역에 보냄: ${count}개 항목`);
+  } catch (e) {
+    console.error("번역에 사전 보내기 실패:", e);
+    showToast("번역에 사전 보내기 실패: " + e.message, "error");
   }
 }
 

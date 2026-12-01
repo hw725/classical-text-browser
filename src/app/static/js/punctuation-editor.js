@@ -427,39 +427,40 @@ function _renderCharArea() {
   const chars = _puChars(punctState.originalText);
   const n = chars.length;
 
-  // 각 위치의 before/after 표점을 미리 계산
-  const beforeMarks = new Array(n).fill(null);
-  const afterMarks = new Array(n).fill(null);
+  // 각 위치의 before/after 표점을 미리 계산 — 한 자리에 여럿일 수 있다(「…」。처럼 닫는 괄호 뒤 마침표).
+  // 전에는 칸 하나에 마지막 것만 담아, 같은 자리의 앞 부호가 화면에서 사라졌다(저장에는 남아 있었다).
+  const beforeMarks = Array.from({ length: n }, () => []);
+  const afterMarks = Array.from({ length: n }, () => []);
 
   for (const mark of punctState.marks) {
     const start = mark.target?.start ?? 0;
     const end = mark.target?.end ?? start;
     if (mark.before && start >= 0 && start < n) {
-      beforeMarks[start] = { text: mark.before, markId: mark.id };
+      beforeMarks[start].push({ text: mark.before, markId: mark.id });
     }
     if (mark.after && end >= 0 && end < n) {
-      afterMarks[end] = { text: mark.after, markId: mark.id };
+      afterMarks[end].push({ text: mark.after, markId: mark.id });
     }
   }
+  const markSpan = (m, side) =>
+    `<span class="punct-mark punct-mark-${side}" data-mark-id="${_escHtml(m.markId)}" title="클릭하여 삭제">${_escHtml(m.text)}</span>`;
 
   let html = '<div class="punct-chars">';
+  // 첫 글자 앞 슬롯(-1) — 여는 괄호를 글머리에 넣는 자리. 키보드 커서도 여기까지 간다.
+  html += `<span class="punct-slot${punctState.selectedSlot === -1 ? " punct-slot-active" : ""}" data-slot="-1" title="글머리에 표점 삽입">┊</span>`;
 
   for (let i = 0; i < n; i++) {
     const ch = chars[i];
 
     // before 표점 표시
-    if (beforeMarks[i]) {
-      html += `<span class="punct-mark punct-mark-before" data-mark-id="${_escHtml(beforeMarks[i].markId)}" title="클릭하여 삭제">${_escHtml(beforeMarks[i].text)}</span>`;
-    }
+    for (const m of beforeMarks[i]) html += markSpan(m, "before");
 
     // 글자 span (선택 가능)
     const selectedClass = _isCharInSelection(i) ? " punct-char-selected" : "";
     html += `<span class="punct-char${selectedClass}" data-idx="${i}">${_escHtml(ch)}</span>`;
 
     // after 표점 표시
-    if (afterMarks[i]) {
-      html += `<span class="punct-mark punct-mark-after" data-mark-id="${_escHtml(afterMarks[i].markId)}" title="클릭하여 삭제">${_escHtml(afterMarks[i].text)}</span>`;
-    }
+    for (const m of afterMarks[i]) html += markSpan(m, "after");
 
     // 삽입 슬롯 (글자 사이, 마지막 글자 뒤에도)
     const slotClass = punctState.selectedSlot === i ? " punct-slot-active" : "";
@@ -469,8 +470,120 @@ function _renderCharArea() {
   html += "</div>";
   area.innerHTML = html;
 
-  // 이벤트 위임: 글자 클릭, 슬롯 클릭, 표점 클릭
-  area.addEventListener("click", _handleCharAreaClick);
+  // 이벤트 위임: 글자 클릭, 슬롯 클릭, 표점 클릭. 같은 요소에 그릴 때마다 붙이면 처리기가 쌓여
+  // 클릭 한 번이 여러 번 돌았다 — 한 번만 붙인다. 키보드(방향키·부호 키)도 여기서 받는다.
+  if (!area.dataset.punctBound) {
+    area.dataset.punctBound = "1";
+    area.addEventListener("click", _handleCharAreaClick);
+    area.addEventListener("keydown", _handlePunctKeydown);
+    area.tabIndex = 0;
+    area.title = "←→로 글자 사이를 옮기고 , . ; : ? ! 를 치면 전각 부호가 들어갑니다(Shift+←→로 범위, Backspace로 지우기)";
+  }
+  const active = area.querySelector(".punct-slot-active");
+  if (active && document.activeElement === area) active.scrollIntoView({ block: "nearest" });
+}
+
+
+/* ──────────────────────────
+   키보드 입력 (2026-12-01 사용자 요청 — 《방향키로 이동하며 키보드로 부호 넣기》)
+   ────────────────────────── */
+
+/**
+ * 반각 키 → 전각 부호. 팔레트가 「반각」 탭이면 반각 그대로 넣는다(PUNCT_KEYS.half).
+ * 여는·닫는 짝은 범위를 골랐으면 감싸기로, 아니면 그 자리에 하나만 넣는다.
+ * `\`·`/`는 나열점(、) — 한국어 자판에서 `\`가 ₩로 찍히는 경우가 있어 둘 다 받는다.
+ */
+const PUNCT_KEYS = {
+  full: {
+    ",": "，", ".": "。", ";": "；", ":": "：", "?": "？", "!": "！",
+    "\\": "、", "/": "、", "₩": "、",
+    "(": "（", ")": "）", "<": "《", ">": "》", "[": "「", "]": "」", "{": "『", "}": "』",
+  },
+  half: { ",": ",", ".": ".", ";": ";", ":": ":", "?": "?", "!": "!" },
+  // 범위를 골랐을 때 감싸는 짝 — 여는 키·닫는 키 어느 쪽을 쳐도 같다
+  pairs: {
+    "(": ["（", "）"], ")": ["（", "）"], "<": ["《", "》"], ">": ["《", "》"],
+    "[": ["「", "」"], "]": ["「", "」"], "{": ["『", "』"], "}": ["『", "』"],
+  },
+  openers: ["（", "《", "〈", "「", "『"],
+};
+
+/**
+ * 표점 글자 영역의 키 입력. 커서는 punctState.selectedSlot(-1 = 글머리, i = i번째 글자 뒤)이다.
+ */
+function _handlePunctKeydown(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const n = _puChars(punctState.originalText).length;
+  if (!n) return;
+  const cur = punctState.selectedSlot ?? (punctState.selectionRange ? Math.max(punctState.selectionRange.start, punctState.selectionRange.end) : -1);
+  const move = (to, extend) => {
+    to = Math.max(-1, Math.min(n - 1, to));
+    if (extend) {
+      // 범위는 글자 단위 — 커서가 지나간 글자들을 고른다
+      const anchor = punctState._kbAnchor ?? cur;
+      punctState._kbAnchor = anchor;
+      const lo = Math.min(anchor, to) + 1;
+      const hi = Math.max(anchor, to);
+      punctState.selectionRange = hi >= lo ? { start: lo, end: hi } : null;
+    } else {
+      punctState._kbAnchor = null;
+      punctState.selectionRange = null;
+    }
+    punctState.selectedSlot = to;
+    _renderCharArea();
+  };
+
+  switch (e.key) {
+    case "ArrowLeft": e.preventDefault(); move(cur - 1, e.shiftKey); return;
+    case "ArrowRight": e.preventDefault(); move(cur + 1, e.shiftKey); return;
+    case "Home": e.preventDefault(); move(-1, e.shiftKey); return;
+    case "End": e.preventDefault(); move(n - 1, e.shiftKey); return;
+    case "Escape": move(cur, false); return;
+    case "Backspace":
+    case "Delete": {
+      e.preventDefault();
+      // 커서 자리의 부호(앞 글자의 after, 뒤 글자의 before) 가운데 마지막 것 하나를 지운다.
+      // 지울 것이 없으면 Backspace는 커서를 왼쪽으로 옮긴다(글을 지우는 편집기가 아니다 — 원문은 그대로).
+      const here = punctState.marks.filter(
+        (m) => (m.after && (m.target?.end ?? m.target?.start) === cur) || (m.before && m.target?.start === cur + 1),
+      );
+      if (here.length) _removeMark(here[here.length - 1].id);
+      else if (e.key === "Backspace") move(cur - 1, false);
+      return;
+    }
+    default:
+      break;
+  }
+
+  const key = e.key;
+  const half = punctState.activePaletteTab === "halfwidth";
+  let sym = (half && PUNCT_KEYS.half[key]) || PUNCT_KEYS.full[key];
+  // IME로 전각 부호를 직접 쳤으면 그대로 받는다(프리셋에 있는 글자만)
+  if (!sym && punctState.presets.some((p) => p.after === key || p.before === key)) sym = key;
+  if (!sym) return;
+  e.preventDefault();
+
+  const range = punctState.selectionRange;
+  if (range && PUNCT_KEYS.pairs[key]) {
+    const [open, close] = PUNCT_KEYS.pairs[key];
+    const lo = Math.min(range.start, range.end);
+    const hi = Math.max(range.start, range.end);
+    punctState.marks.push({ id: _genTempId(), target: { start: lo, end: hi }, before: open, after: close });
+    punctState.selectedSlot = hi;
+    punctState.selectionRange = null;
+    punctState._kbAnchor = null;
+  } else if (PUNCT_KEYS.openers.includes(sym)) {
+    // 여는 괄호는 《다음 글자 앞》에 붙인다 — 글머리(-1)에서도 넣을 수 있게
+    if (cur + 1 >= n) return;
+    punctState.marks.push({ id: _genTempId(), target: { start: cur + 1, end: cur + 1 }, before: sym, after: null });
+  } else {
+    if (cur < 0) return; // 글머리에는 닫는 부호를 넣지 않는다
+    punctState.marks.push({ id: _genTempId(), target: { start: cur, end: cur }, before: null, after: sym });
+  }
+  punctState.isDirty = true;
+  _renderCharArea();
+  _renderMarksList();
+  _renderPreview();
 }
 
 
@@ -672,17 +785,22 @@ function _insertPreset(preset) {
       return;
     }
     const idx = punctState.selectedSlot ?? punctState.selectionRange?.end ?? 0;
-    const mark = {
-      id: _genTempId(),
-      target: { start: idx, end: idx },
-      before: preset.before || null,
-      after: preset.after || null,
-    };
+    // 글머리 슬롯(-1)은 첫 글자 《앞》이다 — 부호를 첫 글자의 before로 넣는다
+    const mark =
+      idx < 0
+        ? { id: _genTempId(), target: { start: 0, end: 0 }, before: preset.after || preset.before || null, after: null }
+        : {
+            id: _genTempId(),
+            target: { start: idx, end: idx },
+            before: preset.before || null,
+            after: preset.after || null,
+          };
     punctState.marks.push(mark);
   }
 
   punctState.isDirty = true;
-  punctState.selectedSlot = null;
+  // 커서(슬롯)는 그 자리에 둔다 — 팔레트로 넣은 뒤 키보드로 이어 갈 때 글머리로 튀지 않게(2026-12-01)
+  if (isPaired) punctState.selectedSlot = Math.max(punctState.selectionRange.start, punctState.selectionRange.end);
   punctState.selectionRange = null;
   _renderCharArea();
   _renderMarksList();
@@ -851,6 +969,39 @@ async function _savePunctuation() {
    AI 표점 요청
    ────────────────────────── */
 
+/**
+ * 꺼져 있는 외부 표점 서비스(Docker)를 켜고 답할 때까지 기다린다.
+ *
+ * 입력: aiBtn·statusEl — 진행을 보일 단추와 상태 칸(없어도 된다).
+ * 출력: 없음. 켜지 못했거나 90초 안에 답이 없으면 Error를 던진다(호출부가 알림으로 보인다).
+ * 왜: 서버 시작 때 컨테이너를 띄우지 않게 바꿨다(2026-12-01). 그래서 첫 외부 표점이 켜는 자리다.
+ */
+async function _startExternalPunctService(aiBtn, statusEl) {
+  const say = (msg) => {
+    if (statusEl) statusEl.textContent = msg;
+    if (typeof showEditorProgress === "function") showEditorProgress("punct", true, msg);
+  };
+  say("외부 표점 서비스를 켜는 중…");
+  if (aiBtn) aiBtn.textContent = "서비스 켜는 중…";
+  const res = await fetch("/api/llm/punctuation/external/start", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(`외부 표점 서비스를 켜지 못했습니다 — ${data.error || `HTTP ${res.status}`}`);
+  }
+  const started = Date.now();
+  while (Date.now() - started < 90000) {
+    await new Promise((r) => setTimeout(r, 2000));
+    try {
+      const h = await (await fetch("/api/llm/punctuation/external/health")).json();
+      if (h.reachable) return;
+    } catch {
+      // 기동 중에는 연결이 끊길 수 있다 — 다음 확인으로 넘긴다
+    }
+    say(`외부 표점 서비스를 켜는 중… ${Math.round((Date.now() - started) / 1000)}초`);
+  }
+  throw new Error("외부 표점 서비스가 90초 안에 준비되지 않았습니다. 잠시 뒤 다시 시도하세요.");
+}
+
 async function _requestAiPunctuation() {
   if (!punctState.originalText) {
     showToast("원문이 없습니다. 블록을 선택하세요.", 'warning');
@@ -930,10 +1081,9 @@ async function _requestAiPunctuation() {
         // 상태 확인 자체가 실패하면 본 호출의 오류 처리에 맡긴다
       }
       if (health && health.configured && !health.reachable) {
-        throw new Error(
-          "외부 표점 서비스에 연결할 수 없습니다 — Docker 컨테이너가 아직 시작 중이거나 꺼져 있습니다.\n" +
-          "start_server.bat이 함께 시작하는 표점 서비스가 준비된 뒤 다시 시도하세요.",
-        );
+        // 서버를 켤 때는 표점 컨테이너를 띄우지 않는다(시작 속도 — 2026-12-01 사용자 요청).
+        // 여기서 처음 부를 때 켜고, /health가 답할 때까지(보통 10~30초) 기다린다.
+        await _startExternalPunctService(aiBtn, statusEl);
       }
 
       // ── 경과 시간 진행 표시 ──

@@ -99,7 +99,7 @@ OCR 스택 셋(**paddlepaddle+paddleocr** / **onnxruntime+opencv** / **torch+tra
 
 ## 백엔드 모듈 구조 (src/app/)
 server.py는 FastAPI 앱 생성 + 라우터 마운트 + 미들웨어만 담당하는 조립 파일.
-실제 API 엔드포인트 236개가 9개 라우터 모듈에 분산 (2026-10-17 기준 실측):
+실제 API 엔드포인트 237개가 9개 라우터 모듈에 분산 (2026-10-17 기준 실측):
 
 ```
 src/app/
@@ -113,7 +113,7 @@ src/app/
     ├── interpretations.py ← 해석 CRUD/레이어/의존/엔티티/관계·태그 + 개념 병합·커넥톰 대조 (24 라우트)
     ├── llm_ocr.py       ← LLM 상태 + OCR 엔진·실행·권단위 일괄·백업 되돌리기·판독 지침·LLM 교정 패스·판독 계획·말로 작업 지시·노트 틀 (27 라우트)
     ├── alignment.py     ← 이체자 사전/정렬/일괄교정/문헌별 승인 (20 라우트)
-    ├── reading.py       ← L5 표점·현토 + L6 번역 + 비고 + AI보조 (24 라우트)
+    ├── reading.py       ← L5 표점·현토 + L6 번역 + 비고 + AI보조 + 외부 표점 켜기 (25 라우트)
     ├── annotation.py    ← L7 주석·사전형·인용마크 + AI보조 (34 라우트)
     └── version.py       ← Git 그래프/되돌리기/스냅샷/가져오기 (7 라우트)
 ```
@@ -245,11 +245,12 @@ src/app/
 > 동작 결함은 `docs/backlog.md` B-012~ — **시험이 초록인데 틀린 자리**가 대부분이다.
 
 ### 실제 하는 일 (문서에 없는 층위)
-- "서버 시작" = 최대 3개 프로세스: start_server.bat가 uvicorn 외에 OpenAI OAuth 프록시
-  (`npx -y openai-oauth`, 포트 10531–10540 스캔, Bearer 토큰 `oauth-proxy` 하드코딩)와
-  SikuRoBERTa 표점 Docker(punctuation-service/.env 존재 시)를 자동 기동.
+- "서버 시작" = 최대 2개 프로세스: start_server.bat가 uvicorn 외에 OpenAI OAuth 프록시
+  (`npx -y openai-oauth`, 포트 10531–10540 스캔, Bearer 토큰 `oauth-proxy` 하드코딩)를 자동 기동.
+  SikuRoBERTa 표점 Docker는 2026-12-01부터 시작 때 띄우지 않는다 — 표점 탭의 첫 외부 표점 호출이
+  `POST /api/llm/punctuation/external/start`(`core/punct_service.py`)로 켠다(`PUNCT_AUTO_START=1`이면 예전처럼 시작 때).
 - 프론트(static/)가 약 4.7만 줄 — index.html 약 5.1천 줄 단일 파일, workspace.css 약 8.2천 줄,
-  JS 35개(약 3.3만 줄). 테스트 138파일 — 그중 화면 JS를 node로 돌리는 것(`tests/js_harness.py`)은
+  JS 35개(약 3.3만 줄). 테스트 139파일 — 그중 화면 JS를 node로 돌리는 것(`tests/js_harness.py`)은
   `tests/test_annotation_editor_js.py`(2026-09-16 Codex 교차검증 반영 때 처음)·
   `tests/test_entity_manager_js.py`(D-128)·`tests/test_structure_jev.py`·
   `tests/test_read_path_writes.py`(화면을 열기만 해도 쓰던 것, 2026-09-30)·

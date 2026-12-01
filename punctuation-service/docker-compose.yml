@@ -30,7 +30,7 @@ services:
         BASE_IMAGE: ${BASE_IMAGE:-pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime}
     image: classical-text-punctuation-service:latest
     container_name: classical-text-punctuation
-    restart: unless-stopped
+    restart: "no"  # 표점 탭이 필요할 때 켠다 — Docker가 켜질 때마다 따라 뜨지 않게(2026-12-01)
     ports:
       # 호스트 루프백에만 바인딩 — 외부 접근 차단.
       - "127.0.0.1:8765:8765"

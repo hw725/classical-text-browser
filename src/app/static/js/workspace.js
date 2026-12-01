@@ -2206,15 +2206,13 @@ window.addEventListener("focus", () => {
  *
  * 입력: 그 서비스의 `<option>` 요소.
  *
- * 컨테이너가 아직 올라오는 중이면 몇 초 간격으로 다시 확인한다 —
- * 앱을 열어 둔 채 기다리면 라벨이 스스로 「준비됨」으로 바뀐다.
+ * 한 번만 확인한다. 꺼져 있으면 《꺼짐(쓰면 켭니다)》 — 서버 시작 때 컨테이너를 띄우지 않으므로
+ * 기다려도 저절로 켜지지 않는다(2026-12-01). 켜는 것은 표점 편집기의 첫 외부 표점 호출이다.
  */
 function _annotateExternalPunctStatus(opt) {
   const BASE = "● 외부 표점 서비스 (SikuRoBERTa, 양정현 2025)";
-  let tries = 0;
 
   const check = async () => {
-    tries += 1;
     let h = null;
     try {
       const res = await fetch("/api/llm/punctuation/external/health");
@@ -2237,10 +2235,11 @@ function _annotateExternalPunctStatus(opt) {
       return;
     }
 
-    opt.textContent = `${BASE} — 시작 중…`;
-    // 컨테이너 기동은 보통 10~30초다. 2초 간격으로 30번(약 1분)까지 지켜본다.
-    if (tries < 30) setTimeout(check, 2000);
-    else opt.textContent = `${BASE} — 응답 없음`;
+    // 서버 시작 때 컨테이너를 띄우지 않는다(2026-12-01) — 꺼져 있는 것이 기본이다.
+    // 고를 수는 있게 두고, 「AI 표점」을 누르면 표점 편집기가 켠다(_startExternalPunctService).
+    opt.disabled = false;
+    opt.textContent = `${BASE} — 꺼짐(쓰면 켭니다)`;
+    opt.title = "처음 표점을 돌릴 때 Docker 컨테이너를 켭니다(10~30초, 첫 호출은 모델 로딩으로 더 걸립니다).";
   };
 
   check();
