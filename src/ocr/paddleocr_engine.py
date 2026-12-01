@@ -154,6 +154,9 @@ class PaddleOcrEngine(BaseOcrEngine):
     engine_id = "paddleocr"
     display_name = "PaddleOCR (오프라인)"
     requires_network = False
+    # _split_line_to_chars의 글자 상자는 줄 상자 균등 분할(짐작값) — 파이프라인이 먹 분포로 다시
+    # 정한다
+    char_boxes_estimated = True
 
     def __init__(self, lang: str | None = None, use_gpu: bool | None = None):
         """PaddleOCR 엔진 초기화.

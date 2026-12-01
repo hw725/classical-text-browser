@@ -15,9 +15,14 @@
 //      번호가 문서 하나로 이어지면 앞 참조보다 큰 번호만, 쪽마다 다시 시작하면 키에 쪽을 붙인다([^p6-7]). 짝 못 지은
 //      각주는 「각주」 아래 평문으로 두고 알린다(참조 없는 정의는 마크다운이 그리지 않는다). 바꾼 번호 토막은
 //      report.footnoteMarks에 있다 — 글자 보존 대조에서 지운 머리말처럼 센다.
+//      글 끝 미주(「註」「Notes」 홀로 줄 뒤 (1)부터 차례로 이어지는 문단)도 같은 규칙으로 잇는다. 본문 참조는 붙은 「(6)」도
+//      받되, 이은 줄의 머리였던 「(6)」(개요 번호)는 줄 머리 표지로 막는다. 짝 못 지은 미주는 제자리에 평문으로 둔다.
 //   6. 세로쓰기 쪽은 열 좌표를 90° 돌려(오른쪽 열 = 맨 위 줄) 위 규칙을 그대로 쓴다 — 펼침은 오른쪽 쪽부터, 2단 조판은
 //      위 단부터. 줄 상자가 없거나(LLM 판독) 교정으로 줄 수가 바뀐 쪽은 글 길이로 판정한다(이웃 줄보다 짧게 끝난 줄 뒤가
 //      문단 끝, 들여 쓴 줄은 새 문단). 어느 쪽으로도 못 하는 쪽만 줄바꿈을 그대로 두고 알린다.
+//   7. 인용: 본문 단보다 1.5자 이상 들여 쓴 두 줄 이상 덩어리(앞뒤 줄보다 왼쪽이 들어가고, 가지런하고, 목록·표가 아닌)는
+//      「> 」로 낸다 — 그 줄은 제목이 되지 않는다. 시구처럼 줄 끝이 들쭉날쭉하거나 짧고 고르면 줄바꿈을 지킨다.
+//      제목은 보수적으로 — 가운데 놓였을 뿐 크지 않은 줄이 작거나 마침표로 끝나면 문단이다.
 // 글자는 한 자도 바꾸지 않는다 — plainOf()로 견주면 지운 머리말·쪽 번호만 빠진다(시험이 본다).
 
 const ROMAN = /^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|[IVXLC]+|[ivxlc]+)$/;
@@ -179,7 +184,9 @@ const numberingOf = (text) => (NUMBERING.find(([, re]) => re.test(text.trim())) 
 // 제목)가 글자 하나로 세어져 제목이 못 됐다(쓸기 G6 c — 정구복 1996)
 const letterCount = (s) => (String(s).match(/[\p{L}\p{Nl}]/gu) || []).length;
 // 번호 머리(각주·목록 항목) — 내어쓰기 판정(G2)과 글만 있는 쪽의 새 문단 판정(G8)에 쓴다
-const ITEM_HEAD = /^[\s　]*(?:\(?\d{1,3}\)|\([一二三四五六七八九十]+\)|[①-⑳⑴-⒇]|[一二三四五六七八九十]+[、.．])/u;
+// 「〔6)」: OCR이 여는 괄호 「(」를 「〔」로 읽은 번호 머리(right_page 10쪽 미주 (6))
+// 「(イ)」「(ロ)」: 일본어 논문의 가타카나 목록 머리(right_page 6쪽 — 둘째 줄이 떨어졌다)
+const ITEM_HEAD = /^[\s　]*(?:[(〔]?\d{1,3}\)|\([イロハニホヘトチリヌ]\)|\([一二三四五六七八九十]+\)|[①-⑳⑴-⒇]|[一二三四五六七八九十]+[、.．])/u;
 
 const FOOTNOTE = /^\(?\d{1,3}\)/;
 // 각주 묶음 안 각주 머리 꼴: 「7)」「(7)」「7.」「注7」「*7」. 「7.」 뒤가 숫자면(「7.5」) 머리가 아니다
@@ -195,12 +202,21 @@ function noteHeadOf(text) {
 // 앞이 숫자면(「1998)」) 해·쪽 수이고, 앞이 「(」이면 「(3)」 목록이다. 숫자 범위의 끝(「(918~935)」「pp.140-142)」)도
 // 아니다. 공백 뒤 「1) 2)」 목록은 앞 글자가 공백이라 걸리지 않는다
 const NOTE_REF = /(?<=[\p{L}\p{M}\p{P}\p{S}])(?<![(（[])(?<!\d[~\-–～])(\d{1,3})\)/gu;
+// 괄호를 두른 참조 「(6)」: 같은 조건(글자·문장부호 바로 뒤). 줄 머리·공백 뒤의 「(1)」은 개요 번호라 걸리지 않고,
+// 숫자 아닌 괄호(「(年代不詳)」)·네 자리 해(「(1998)」)·범위(「(1513~1577)」)는 꼴이 달라 걸리지 않는다
+const NOTE_REF_PAREN = /(?<=[\p{L}\p{M}\p{P}\p{S}])(?<![(（[])[(（](\d{1,3})[)）]/gu;
 // 작은 숫자 상자(위첨자 각주 번호가 따로 읽힌 상자)를 문단에 넣을 때 두르는 표지 — 각주 짝짓기 뒤 반드시 걷는다
 const SUP_OPEN = "";
 const SUP_CLOSE = "";
 const SUP_TOKEN = /([^]*)/g;
+// 이은 줄의 머리 번호 앞에 두는 표지(「(6)」이 줄 머리였다) — 각주 짝짓기 뒤 반드시 걷는다
+const LINE_HEAD = "";
 // 각주 묶음 머리 글(plainOf가 이 줄을 뺀다)
 const NOTES_HEAD = "각주";
+// 글 끝 미주 구역의 머리(홀로 선 줄)와 미주 번호 머리. 「(N)」은 본문 개요 번호(「(1)恩頼堂蔵…」)와 꼴이 같아
+// 이 머리 아래에서 1부터 차례로 이어질 때만 미주로 본다
+const ENDNOTE_HEAD = /^\s*[[<〈(（]?\s*(?:註|注|주|각\s*주|미\s*주|notes?)\s*[\]>〉)）]?\s*$/i;
+const ENDNOTE_ITEM = /^[\s　]*(?:[(（]\d{1,3}[)）]|\d{1,3}\)|注\s*\d{1,3})/;
 // 목차 머리(「<목차>」「목 차」「차례」「Contents」)
 const TOC_HEAD = /^\s*[<[〈(]?\s*(?:목\s*차|차\s*례|contents)\s*[>\]〉)]?\s*$/i;
 // 실제 절 이름 — 글자 크기가 본문과 같아도 홀로 서 있으면 제목이다
@@ -223,6 +239,8 @@ function escapeStart(text) {
  */
 export function plainOf(md) {
   return String(md || "")
+    // 인용 블록 표지 「> 」(정리본이 넣은 말). 원문 줄 머리의 「>」는 escapeStart가 「\>」로 막아 두어 여기 걸리지 않는다
+    .replace(/^>[ \t]?/gm, "")
     .replace(/\[p\.[^\]\s]{1,12}\]/g, "")
     // 본문 뒤 각주 묶음의 머리(정리본이 넣은 말이지 원문 글자가 아니다 — [p.N] 표지와 같다)
     .replace(new RegExp(`^#{1,6}[ \\t]+${NOTES_HEAD}[ \\t]*$`, "gm"), "")
@@ -255,7 +273,12 @@ function classifyPage(page) {
   }
   const rows = lines.map((l, i) => {
     const [x0, y0, x1, y1] = l.bbox;
-    return { text: texts[i], x0, y0, x1, y1, h: y1 - y0, w: x1 - x0, idx: i };
+    const r = { text: texts[i], x0, y0, x1, y1, h: y1 - y0, w: x1 - x0, idx: i };
+    // 엔진·AI가 준 역할(없으면 덧붙이지 않는다 — 줄 상자만 있는 쪽의 행 꼴을 그대로 둔다)
+    const role = roleOfLine(lines[i]);
+    if (role) Object.assign(r, { role, paraStart: !!lines[i].para_start });
+    if (lines[i].ord != null) r.ord = lines[i].ord;
+    return r;
   });
   if (isVerticalLines(lines)) {
     return { mode: "keep", reason: "세로쓰기 — 열 좌표를 돌리지 못함", texts };
@@ -334,7 +357,7 @@ function rotateVertical(page) {
  *   - 골 양쪽에 각각 상자가 3개 이상, 전체의 25% 이상
  *   - 고친 글이 있으면 줄 수가 줄 상자 수와 같다(아니면 줄을 어느 쪽에 줄지 모른다)
  */
-function splitSpread(page, { vertical = false, ignoreThick = false } = {}) {
+function splitSpread(page, { vertical = false, ignoreThick = false, keepThick = false } = {}) {
   const lines = page.lines || [];
   if (lines.length < 6 || !lines.every((l) => Array.isArray(l.bbox) && l.bbox.length === 4)) return [page];
   const texts = page.text != null ? String(page.text).split("\n") : null;
@@ -371,7 +394,11 @@ function splitSpread(page, { vertical = false, ignoreThick = false } = {}) {
   }
   if (!best || (best.b - best.a + 1) / BINS < 0.015 || ((best.b - best.a + 1) * W) / BINS < minGap) return [page];
   const cut = (((best.a + best.b + 1) / 2) * W) / BINS;
-  const side = lines.map((l, i) => (thick[i] ? "X" : (l.bbox[0] + l.bbox[2]) / 2 < cut ? "L" : "R"));
+  // keepThick: 굵은 상자도 골 찾기에서만 빼고 가운데가 놓인 단에 넣는다. 엔진이 줄 종류를 준 쪽(typed)은 큰 제목을 엔진이
+  // 가리므로 따로 떼어 둘 까닭이 없다 — 떼면 그 상자만 다른 좌표계의 한 줄 조각이 되어, 조금 굵게 잡힌 미주 첫 줄이 둘째 줄과
+  // 끊겼다(right_page 10쪽 (7))
+  const centerSide = (l) => ((l.bbox[0] + l.bbox[2]) / 2 < cut ? "L" : "R");
+  const side = lines.map((l, i) => (thick[i] && !keepThick ? "X" : centerSide(l)));
   const nL = side.filter((s) => s === "L").length;
   const nR = side.filter((s) => s === "R").length;
   if (Math.min(nL, nR) < 3 || Math.min(nL, nR) < 0.25 * (nL + nR)) return [page];
@@ -476,12 +503,124 @@ function findFusedPageNumbers(flow, mode) {
  * 출력: { markdown, report: { headers:[{page,text}], pageNumbers:[{page,text,value}], headings:[{level,text,page}],
  *         paragraphs, keptBreaks:[{page,reason}] } }
  */
+// ── 줄의 구조 역할(role) — 구조는 엔진·AI가 정한다(2026-12-01 사용자 결정) ──
+// 출처 우선순위: ① AI 이름표(line.role) ② 엔진 줄 종류(line.type, NDLOCR 레이아웃) ③ 좌표 규칙. 좌표 규칙(제목·쪽 각주
+// 구역·인용)은 가로쓰기 쪽이고 ①②가 없을 때만 돈다 — 순한글 엔진은 줄 종류를 주지 않으므로 그 경로에선 좌표가 유일한
+// 판정자다. 세로쓰기 쪽에서 좌표로 짐작한 구조는 틀린 적이 많았다(right_page 합치기: 표가 638자 제목, 개요 목록이 각주).
+export const ROLES = [
+  "body", "heading1", "heading2", "heading3", "footnote", "quote", "table", "header", "page_number", "caption", "inline_note",
+];
+// NDLOCR-Lite 줄 종류(TYPE) → role. 頭注(머리 여백 주)는 자리를 정할 근거가 없어 따로 선 문단(caption)으로 둔다
+// 「表組」는 엔진 줄 종류가 아니라 웹 판 pipeline이 표 BLOCK 안의 줄에 붙이는 표지다(pipeline.js lineKinds)
+const TYPE_ROLE = {
+  "本文": "body", "タイトル本文": "heading", "割注": "inline_note", "頭注": "caption", "キャプション": "caption", "表組": "table",
+};
+const roleOfLine = (l) => (l.role && ROLES.includes(l.role) ? l.role : TYPE_ROLE[l.type] || null);
+// 제목 길이 상한(모든 경로 공통): 공백 뺀 글자가 CJK·한글이 섞이면 40자, 라틴만이면 120자를 넘으면 제목이 아니다 —
+// 표 한 덩어리가 638자 제목이 됐다(right_page 합치기 8쪽, 사용자 보고)
+function headingTooLong(text) {
+  const s = String(text).replace(/\s/g, "");
+  return Array.from(s).length > (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(s) ? 40 : 120);
+}
+
+/**
+ * 엔진·AI가 구조를 준 쪽을 표시한다(typed — 줄 하나라도 type·role이 있으면). 고친 글이 줄 수와 같으면 줄에 넣고(쪽 글은 비운다),
+ * 줄마다 엔진 읽기 차례(ord)를 단다 — 좌표로 펼침·단을 나눈 뒤에도 차례는 엔진 것을 쓴다.
+ */
+function markTyped(p) {
+  const ls = p.lines || [];
+  if (!ls.some((l) => l.type || l.role)) return p;
+  const texts = p.text != null ? String(p.text).split("\n") : null;
+  if (texts && texts.length !== ls.length) return p; // 줄과 짝지을 수 없으면 종류도 못 쓴다 — 글 길이 판정으로
+  return {
+    ...p,
+    text: null,
+    typed: true,
+    ai: ls.some((l) => l.role && ROLES.includes(l.role)),
+    // 엔진의 원래 읽기 차례(NDLOCR ORDER — line.order)가 있으면 그것, 없으면 받은 줄 차례
+    lines: ls.map((l, i) => ({ ...l, text: texts ? texts[i] : l.text, ord: Number.isFinite(l.order) ? l.order : i })),
+  };
+}
+
+/**
+ * 좌표로 나눈 조각(펼침 반쪽·단·따로 선 굵은 상자)의 줄을 엔진 읽기 차례로 다시 늘어놓는다. 차례대로 걸으며 조각이 바뀌는
+ * 자리에서 끊어 새 조각을 만든다 — 조각 안 좌표 판정(꽉 참·들여쓰기)은 그대로 쓰고, 읽는 차례만 엔진 것이 된다.
+ * 왜: 좌표 재정렬은 쪽 머리의 큰 제목 열을 위 단 본문 뒤로 보냈다(right_page 1쪽 「本邦旧伝注千字文攷」 — 엔진 차례 0).
+ */
+/**
+ * 세로쓰기 표(돌린 공간의 줄들)를 읽는 차례로 늘어놓는다: 칸 사이 빈 띠(돌린 공간의 세로 골 = 원래 그림의 가로 골)로
+ * 위 칸·아래 칸을 거듭 나누고, 더 못 나누는 칸 안은 오른쪽 열부터(돌린 공간의 위→아래) 읽는다.
+ * 왜: 엔진의 표 안 차례는 위·아래 칸의 열을 섞었다(right_page 8쪽 비교표 — 「塞。草生紫色…」가 「紫塞者…」 앞).
+ *     엔진 차례가 맞던 3쪽 표(敦煌本·上野本·纂図付音本 세 칸)도 이 규칙으로 같은 차례가 된다.
+ * 입력: 돌린 공간 줄 목록. 출력: 새 배열(줄 객체는 그대로)
+ */
+function tableReadingOrder(ls) {
+  const byCol = (a) => a.slice().sort((p, q) => p.bbox[1] - q.bbox[1] || p.bbox[0] - q.bbox[0]);
+  if (ls.length < 2) return ls.slice();
+  // 돌린 공간 x(=원래 그림의 위→아래)로 줄 구간을 합쳐 가며 가장 넓은 빈 틈을 찾는다. 틈은 열 굵기(돌린 줄 높이)
+  // 중앙값의 0.3배 이상이어야 칸 사이로 본다(8쪽 표 칸 사이 13px·열 굵기 38px 실측) — 한 칸 안 줄들은 위 끝이 같아 틈이 없다
+  const hMid = median(ls.map((l) => l.bbox[3] - l.bbox[1]));
+  const iv = ls.map((l) => [l.bbox[0], l.bbox[2]]).sort((a, b) => a[0] - b[0]);
+  let end = iv[0][1];
+  let best = null;
+  for (const [a, b] of iv.slice(1)) {
+    if (a > end && (!best || a - end > best.gap)) best = { gap: a - end, cut: (a + end) / 2 };
+    end = Math.max(end, b);
+  }
+  if (!best || best.gap < 0.3 * hMid) return byCol(ls);
+  const top = ls.filter((l) => (l.bbox[0] + l.bbox[2]) / 2 < best.cut);
+  const bot = ls.filter((l) => (l.bbox[0] + l.bbox[2]) / 2 >= best.cut);
+  return [...tableReadingOrder(top), ...tableReadingOrder(bot)];
+}
+
+function engineRuns(parts) {
+  if (!parts.length || parts.some((pt) => (pt.lines || []).some((l) => l.ord == null))) return parts;
+  // 세로쓰기 쪽: 단(조각) 안의 차례는 좌표(오른쪽 열부터 — 조각의 줄은 이미 그 차례다)로 하고, 단끼리 섞이는 자리만 엔진
+  // 차례를 따른다. 조각마다 엔진 차례 번호들을 작은 것부터 좌표 차례의 줄에 다시 나눠 준다. 표 줄은 한 덩어리로 묶어
+  // 맨 오른쪽 표 줄 자리에 두고 안의 차례는 엔진 것을 쓴다.
+  // 왜: 엔진은 단끼리의 차례(1쪽 제목 → 아래 단 저자 「山崎誠」 → 위 단 「一」)는 맞혔지만, 표가 있는 단 안에서는 오른쪽 끝 본문
+  // 「そ以下の通り。」를 표와 왼쪽 본문 뒤로 보냈다(right_page 8쪽 — 위 단 끝 「…比較してみると凡」에서 이어지는 줄)
+  for (const pt of parts) {
+    if (!pt.vertical) continue;
+    const ls = pt.lines || [];
+    const isTab = (l) => roleOfLine(l) === "table";
+    const seq = [];
+    let tab = null;
+    for (const l of ls) {
+      if (!isTab(l)) seq.push([l]);
+      else if (!tab) seq.push((tab = [l]));
+      else tab.push(l);
+    }
+    if (tab) {
+      const sorted = tableReadingOrder(tab);
+      tab.splice(0, tab.length, ...sorted);
+    }
+    const ords = ls.map((l) => l.ord).sort((a, b) => a - b);
+    let k = 0;
+    for (const u of seq) for (const l of u) l.ord = ords[k++];
+  }
+  const all = parts.flatMap((pt, k) => (pt.lines || []).map((l) => ({ l, k })));
+  if (!all.length) return parts;
+  all.sort((a, b) => a.l.ord - b.l.ord);
+  const runs = [];
+  for (const a of all) {
+    const last = runs[runs.length - 1];
+    if (last && last.k === a.k) last.ls.push(a.l);
+    else runs.push({ k: a.k, ls: [a.l] });
+  }
+  return runs.map((r, i) => ({
+    ...parts[r.k], lines: r.ls, text: null, isolated: false, tierCont: i > 0, runFirst: i === 0, runLast: i === runs.length - 1,
+  }));
+}
+
 export function buildCleanMarkdown(pages, opts = {}) {
   const mode = opts.pageNumbers || "remove";
   const report = {
     headers: [], pageNumbers: [], headings: [], paragraphs: 0, keptBreaks: [], spreads: [], vertical: [], tiers: [],
-    textOnly: [],
+    textOnly: [], inlineNotes: [], tables: [], roleSource: { ai: [], engine: [] },
   };
+  pages = pages.map(markTyped);
+  for (const p of pages) if (p.typed) report.roleSource[p.ai ? "ai" : "engine"].push(p.pageNo);
   // 두 쪽 펼침은 먼저 쪽 둘로 나눈다 — 아래 판정(띠·쪽 번호·머리말 되풀이·문단)은 모두 쪽 단위다.
   // 세로쓰기 쪽은 펼침을 먼저 나누고(오른쪽 쪽부터) 좌표를 돌린 뒤, 돌린 공간에서 단(위 단·아래 단)을 같은 골 규칙으로 나눈다
   const canRotate = (p) => {
@@ -491,22 +630,32 @@ export function buildCleanMarkdown(pages, opts = {}) {
     return isVerticalLines(ls);
   };
   const split = pages.flatMap((p) => {
+    let parts;
     if (canRotate(p)) {
       report.vertical.push(p.pageNo);
       const halves = splitSpread(p, { vertical: true });
       if (halves.length > 1) report.spreads.push(p.pageNo);
-      return halves.flatMap((h) => {
-        const tiers = splitSpread(rotateVertical(h), { ignoreThick: true });
+      parts = halves.flatMap((h) => {
+        // 엔진 줄 종류가 있는 쪽은 단을 더 못 나눌 때까지 거듭 나눈다 — 세 단 비교표(right_page 4쪽 敦煌本·上野本·刊本)가
+        // 두 단으로만 나뉘어 가운데 단 줄이 아래 단 폭에 견줘 「짧은 줄」이 되어 줄마다 끊겼다
+        const splitTiers = (pg) => {
+          const t = splitSpread(pg, { ignoreThick: true, keepThick: !!p.typed });
+          return t.length > 1 && p.typed ? t.flatMap((q) => (q.isolated ? [q] : splitTiers(q))) : t;
+        };
+        const tiers = splitTiers(rotateVertical(h));
         if (tiers.length === 1) return tiers;
         if (!report.tiers.includes(p.pageNo)) report.tiers.push(p.pageNo);
         // 아래 단(과 따로 뺀 굵은 상자)은 같은 쪽의 이어짐이다 — [p.N] 표지를 다시 넣지 않는다
         return tiers.map((t, k) => (k ? { ...t, tierCont: true } : t));
       });
+    } else {
+      parts = splitSpread(p);
+      if (parts.length > 1) report.spreads.push(p.pageNo);
     }
-    const parts = splitSpread(p);
-    if (parts.length > 1) report.spreads.push(p.pageNo);
-    return parts;
+    return p.typed ? engineRuns(parts) : parts;
   });
+  // 좌표로 구조(제목·쪽 각주 구역·인용)를 짐작해도 되는 쪽: 가로쓰기이고 엔진·AI 역할이 없을 때만
+  const coordRules = (x) => !x.page.vertical && !x.page.typed;
   const info = split.map((p) => ({ page: p, ...classifyPage(p) }));
   const flow = info.filter((x) => x.mode === "flow");
 
@@ -525,6 +674,9 @@ export function buildCleanMarkdown(pages, opts = {}) {
       x.bot = [];
       continue;
     }
+    // 엔진 차례로 나눈 조각(engineRuns)은 쪽의 첫 조각만 위 띠, 끝 조각만 아래 띠를 가진다 — 가운데 조각의 첫·끝 줄은 본문이다
+    const runTop = !x.page.typed || x.page.runFirst !== false;
+    const runBot = !x.page.typed || x.page.runLast !== false;
     // 티끌 상자(글자·숫자가 없고 높이가 그 쪽 줄 높이 중앙값의 절반도 안 되는 「:」「.」)는 띠 줄 고르기에서 뺀다 — 맨 위
     // 티끌이 맨 윗줄이 되어 머리말·쪽 번호를 놓쳤다(권오돈 1960 43·44쪽, 쓸기 G4). 글은 본문에 그대로 남는다
     const hMid = median(x.rows.map((r) => r.h));
@@ -537,8 +689,8 @@ export function buildCleanMarkdown(pages, opts = {}) {
     }
     const t0 = solid.reduce((a, r) => (r.y0 < a.y0 ? r : a));
     const b0 = solid.reduce((a, r) => (r.y1 > a.y1 ? r : a));
-    x.top = solid.filter((r) => sameRow(r, t0));
-    x.bot = sameRow(b0, t0) ? [] : solid.filter((r) => sameRow(r, b0));
+    x.top = runTop ? solid.filter((r) => sameRow(r, t0)) : [];
+    x.bot = !runBot || sameRow(b0, t0) ? [] : solid.filter((r) => sameRow(r, b0));
     x.band = [...x.top, ...x.bot];
     // 같은 높이에 상자가 셋 이상 늘어선 줄은 표의 한 행이다 — 그 안의 숫자 칸은 쪽 번호가 아니다
     // (쪽 번호는 홀로 서거나 머리말 한 줄과 나란히 선다). 김미선 12쪽 표 칸 「101」(2026-11-30)
@@ -661,6 +813,19 @@ export function buildCleanMarkdown(pages, opts = {}) {
       r.end = true;
     }
   });
+  // 미주 머리(「註」「Notes」 홀로 줄) 다음 줄이 미주 번호(「(1)」「1)」「注1」)로 시작하면 그 줄은 제목이고 앞 문단은
+  // 거기서 끝난다 — 앞 줄이 꽉 차 있어 「註」가 본문 끝에 붙었다(사용자 파일 本邦旧伝注千字文攷)
+  tSeq.forEach((r, k) => {
+    if (r.blank || !ENDNOTE_HEAD.test(r.text)) return;
+    let n = k + 1;
+    while (n < tSeq.length && tSeq[n].blank) n++;
+    if (n >= tSeq.length || !ENDNOTE_ITEM.test(tSeq[n].text)) return;
+    r.heading = true;
+    r.end = true;
+    let j = k - 1;
+    while (j >= 0 && tSeq[j].blank) j--;
+    if (j >= 0) tSeq[j].end = true;
+  });
 
   // ── 본문 단의 폭: 줄이 넉넉한 쪽들에서 잰다(줄이 몇 개뿐인 쪽은 단 오른쪽 끝을 알 수 없다) ──
   const widths = [];
@@ -679,7 +844,9 @@ export function buildCleanMarkdown(pages, opts = {}) {
     const b = x.body;
     const gaps = b.slice(1).map((r, i) => r.y0 - b[i].y1).filter((g) => g > 0);
     const gapMed = gaps.length ? median(gaps) : 0;
-    for (let i = 3; i < b.length; i++) {
+    // 쪽 각주 구역은 좌표 짐작이다 — 세로쓰기 쪽·엔진/AI 역할이 있는 쪽에서는 끈다(세로 논문의 개요 목록이 「각주」로 갔다,
+    // right_page 합치기). 그 쪽의 각주는 AI 이름표(footnote)로만 정해진다
+    for (let i = 3; coordRules(x) && i < b.length; i++) {
       const numbered = FOOTNOTE.test(b[i].text.trim());
       // 구분선 자리는 보통 줄 간격의 두 배이면서 줄 높이보다도 넓다 — 낮은 문턱으로는 보통 줄 사이가 구분선으로 잡혀 본문 끝 줄이
       // 각주로 갔다(현동 1쪽 실측: 간격 12 대 보통 10)
@@ -725,7 +892,11 @@ export function buildCleanMarkdown(pages, opts = {}) {
     const b = x.body;
     if (!b.length) continue;
     const L = quantile(b.map((r) => r.x0), 0.1);
-    let R = docW ? L + docW : quantile(b.map((r) => r.x1), 0.9);
+    // 엔진 차례로 다시 늘어놓은 세로 쪽(typed)은 단(위 단·아래 단)마다 폭이 달라 문서 단 폭이 맞지 않는다 — 아래 단이 위 단보다
+    // 조금 좁아 꽉 찬 줄이 하나도 안 잡혀 미주가 줄마다 끊겼다(right_page 10쪽 (6)~(9)). 그 쪽은 자기 줄의 오른쪽 끝이 더
+    // 안쪽이면 그것으로 잰다(더 바깥이면 문서 단 폭 — 자기 줄만 재면 2쪽 본문 문단이 줄마다 끊겼다)
+    const ownR = quantile(b.map((r) => r.x1), 0.9);
+    let R = !docW ? ownR : x.page.typed && x.page.vertical ? Math.min(L + docW, ownR) : L + docW;
     // 쪽 전체가 들여 쓴 덩어리(인용 연속)면 L이 오른쪽으로 밀려 L + 문서 단 폭이 판면 밖으로 나가고, 꽉 찬 줄이 하나도 없어
     // 줄마다 문단이 됐다(钱玄 校勘学 14~15쪽, 쓸기 G1). 그 쪽에서 줄 셋 이상·삼분의 일 이상이 같은 오른쪽 끝에 가지런히
     // 닿으면(양끝 맞춤) 그 끝이 단의 끝이다. 시처럼 줄 끝이 들쭉날쭉한 쪽은 그런 무리가 없어 그대로다
@@ -740,13 +911,17 @@ export function buildCleanMarkdown(pages, opts = {}) {
     Object.assign(x, { L, R, W });
     for (const r of b) {
       r.full = r.x1 >= R - Math.max(1.5 * hMed, 0.03 * W);
+      r.indentBy = r.x0 - L; // 단 왼쪽 끝에서 들어간 만큼 — 쪽(단)을 넘는 들인 덩어리를 알아보는 데 쓴다
       r.centered = r.w < 0.6 * W && Math.abs((r.x0 + r.x1) / 2 - (L + R) / 2) < 0.08 * W && r.x0 > L + 2 * hMed;
       r.big = r.h >= 1.3 * hMed && r.w < 0.8 * W;
       const n = Array.from(r.text.replace(/\s/g, "")).length;
       // 글자(한글·한자·가나·로마자)가 둘 이상 — 「21)」 같은 각주 번호만 있는 줄은 제목이 아니다
       const letters = letterCount(r.text);
       r.foot = FOOTNOTE.test(r.text.trim()) && r.y0 > H * 0.5;
-      r.cand = n >= 2 && n <= 40 && letters >= 2 && !r.foot && (r.centered || r.big);
+      // 가운데 놓였을 뿐 크지 않은 줄은 더 따진다(애매하면 문단 — 잘못 단 제목이 놓친 제목보다 해롭다): 글자가 본문보다
+      // 작거나(0.92배 미만 — 옮긴 한 줄 인용·캡션) 문장부호로 끝나면(「…其所。」 — 제목은 마침표로 끝나지 않는다) 제목이 아니다
+      const quietCenter = r.centered && !r.big && (r.h < 0.92 * hMed || /[。．.,，、!?！？」』"”]$/u.test(r.text.trim()));
+      r.cand = n >= 2 && n <= 40 && letters >= 2 && !r.foot && ((r.centered && !quietCenter) || r.big);
     }
     for (let i = 1; i < b.length; i++) if (b[i - 1].full && !b[i - 1].cand) contGaps.push(b[i].y0 - b[i - 1].y1);
   }
@@ -823,6 +998,157 @@ export function buildCleanMarkdown(pages, opts = {}) {
       }
     }
   }
+  // ── 인용 블록: 본문 단 왼쪽보다 1.5자 이상 들여 쓴 줄이 두 줄 이상 붙어 있으면 인용이다. 그 줄은 제목 후보에서 뺀다 —
+  // 들여 쓴 인용의 첫 줄이 가운데쯤 홀로 선 줄로 보여 ##가 됐다(사용자 보고). 문서 제목 덩어리·목차·각주 번호 줄은 인용이
+  // 아니다. 시구처럼 줄 끝이 들쭉날쭉하거나 줄이 짧고 고르면 줄바꿈을 지킨다(verse)
+  report.quotes = [];
+  for (const x of flow) {
+    const b = x.body;
+    if (!b.length || x.page.isolated) continue;
+    const inset = (r) => r.x0 >= x.L + 1.5 * hMed;
+    const narrow = (r) => r.x1 < x.R - 1.5 * hMed;
+    // 같은 높이에 다른 상자가 있는 줄은 표의 칸이다(김미선 2023 6·7쪽 통계 표)
+    const shared = (r) => b.some((o) => o !== r && Math.abs(o.y0 - r.y0) < 0.5 * hMed);
+    // 글자가 둘 이상인 줄만 — 문장부호·각주 번호만 남은 조각 상자(「.」「920)」)는 인용이 아니다
+    const quoteish = (r) => inset(r) && letterCount(r.text) >= 2 && !shared(r) &&
+      r.titleText == null && !r.titleMember && !r.toc && !r.foot && !r.big;
+    // 붙어 있는 후보 줄 덩어리(줄 간격이 문단 나눔 문턱 안)
+    const runs = [];
+    for (let i = 0; i < b.length; ) {
+      let e = i;
+      while (quoteish(b[i]) && e + 1 < b.length && quoteish(b[e + 1]) && b[e + 1].y0 - b[e].y1 <= gapBreak) e++;
+      if (quoteish(b[i]) && e > i) runs.push({ i, e, run: b.slice(i, e + 1) });
+      i = e + 1;
+    }
+    for (const { i, e, run } of runs) {
+      const lo = Math.min(...run.map((r) => r.x0));
+      // 덩어리가 좁거나(절반 넘는 줄이 단 오른쪽 끝에 못 미친다) 글자가 작다(줄 높이 중앙값이 0.92배 미만). 줄마다 보지 않고
+      // 덩어리로 본다 — 글자 높이는 OCR 상자마다 0.87~0.93으로 흔들려 줄마다 따지면 인용 한가운데가 끊겼다(신상후 8쪽 문답)
+      const distinct = run.filter(narrow).length > run.length / 2 || median(run.map((r) => r.h)) < 0.92 * hMed;
+      // 보수적으로(애매하면 본문으로 둔다 — 잘못 다는 것보다 놓치는 쪽이 낫다). 아래가 다 맞아야 인용이다:
+      // ① 앞뒤 본문 줄 가운데 하나는 덩어리보다 한 자 이상 왼쪽에 있다 — 덩어리 전체가 같은 들여쓰기면 그냥 그 자리의
+      //    단이다(신상후 2015 2쪽: 왼쪽 끝 L이 흔들려 보통 문단이 1.8자 들어가 보였다)
+      const nb = [b[i - 1], b[e + 1]].filter(Boolean);
+      const contrast = nb.some((r) => r.x0 <= lo - hMed);
+      // ② 왼쪽 끝이 가지런하다 — 줄의 3분의 2 이상이 한 자 안에 모인다. 서지 한 항목이 여러 칸으로 흩어진 줄·표처럼
+      //    줄마다 시작이 다른 덩어리는 인용이 아니다(학술대회 자료집 16쪽 참고문헌, 신상후 7쪽 도식)
+      const xs = run.map((r) => r.x0);
+      const near = (a) => xs.filter((c) => Math.abs(c - a) <= hMed).length;
+      const qL = xs.reduce((a, c) => (near(c) > near(a) ? c : a), xs[0]); // 덩어리의 왼쪽 끝(가장 많이 모인 자리)
+      const aligned = near(qL) >= (2 * run.length) / 3;
+      // ③ 번호 목록이 아니다 — 줄 절반 이상이 번호 꼴(「1.」「2)」)로 시작하면 목차·목록이다(자료집 1·19쪽 목차)
+      const listy = run.filter((r) => numberingOf(r.text) !== "none").length >= run.length / 2;
+      // ④ 글자 크기·오른쪽 끝이 본문과 같은 덩어리(왼쪽만 들인 인용 — 谷光隆 1984 3쪽 『翠雲亭』 인용)는, 같은 쪽에 같은
+      //    들여쓰기 덩어리가 셋 이상이면 내어쓰기 목록(참고문헌 따위의 둘째 줄들)이지 인용이 아니다
+      const peers = runs.filter((o) => Math.abs(Math.min(...o.run.map((r) => r.x0)) - lo) <= hMed).length;
+      const plainOk = distinct || peers < 3;
+      if (!(contrast && aligned && !listy && plainOk)) continue;
+      const Rq = Math.max(...run.map((r) => r.x1));
+      // 시구(줄바꿈을 지킨다), 둘 중 하나: (가) 줄 끝이 들쭉날쭉하다 — 마지막 줄을 뺀 줄 가운데 인용 오른쪽 끝까지 간 줄이
+      // 절반이 안 된다(산문 인용은 인용 오른쪽 끝에서 꺾이므로 대부분 끝까지 간다). (나) 세 줄 이상이 모두 단 폭의 60%
+      // 안쪽으로 짧다(고른 한시 구). 애매하면 줄을 지키는 쪽이다 — 원래 줄이 그대로 남는다
+      const reach = run.slice(0, -1).filter((r) => r.x1 >= Rq - 1.5 * hMed).length;
+      const verse = reach < (run.length - 1) / 2 ||
+        (run.length >= 3 && Math.max(...run.map((r) => r.x1 - r.x0)) < 0.6 * x.W);
+      for (const r of run) {
+        r.quote = true;
+        r.verse = verse;
+        r.qL = qL;
+        r.heading = false;
+        // 인용 안에서 「꽉 찬 줄」은 인용 오른쪽 끝까지 간 줄이다
+        r.full = r.x1 >= Rq - 1.5 * hMed;
+      }
+      if (coordRules(x)) report.quotes.push({ page: x.page.pageNo, lines: run.length, verse });
+    }
+  }
+
+  // ── 역할로 구조 정하기: 세로쓰기 쪽·엔진/AI 역할이 있는 쪽은 좌표로 짐작한 제목·인용을 모두 걷고 역할만 쓴다 ──
+  // 줄 잇기·문단 나눔(꽉 참·들여쓰기)은 그대로 좌표로 한다 — 그것은 구조 짐작이 아니라 줄을 글로 되돌리는 일이다
+  let lastBody = null; // 할주를 붙일 자리를 못 찾았을 때 붙일 앞 본문 줄(쪽을 넘어)
+  for (const x of flow) {
+    if (coordRules(x)) {
+      if (x.body.length) lastBody = x.body[x.body.length - 1];
+      continue;
+    }
+    for (const r of x.body) {
+      Object.assign(r, { heading: false, titleText: null, titleMember: false, quote: false, verse: false });
+      if (r.role === "quote" || r.role === "table") {
+        // 표는 칸을 되살릴 근거가 없어 원래 줄 그대로 인용 블록에 둔다(줄바꿈을 지킨다)
+        Object.assign(r, { quote: true, verse: r.role === "table", qL: r.x0 });
+      } else if (/^heading/.test(r.role || "")) {
+        // 엔진 「タイトル本文」은 틀리기도 한다(right_page 7쪽 「111」, 4쪽 「C蓋此身髪…之端。」). 좌표 경로와 같은 일반 관례로
+        // 거른다: 글자가 하나도 없거나 문장부호로 끝나면 제목이 아니다. AI 이름표는 사람이 고른 판정자이므로 거르지 않는다
+        const engineOnly = r.role === "heading";
+        const bad = engineOnly && (letterCount(r.text) < 1 || /[。．.,，、!?！？」』"”]$/u.test(r.text.trim()));
+        r.heading = !bad && !headingTooLong(r.text);
+        r.level = r.role === "heading" ? null : Number(r.role.slice(-1));
+      }
+    }
+    // AI가 쪽 각주·머리말·쪽 번호로 이름 붙인 줄: 각주는 각주 묶음으로, 머리말·쪽 번호는 띠처럼 뺀다
+    for (const r of x.body) {
+      if (r.role === "footnote") x.notes.push(r);
+      else if (r.role === "header") report.headers.push({ page: x.page.pageNo, text: r.text });
+      else if (r.role === "page_number") {
+        report.pageNumbers.push({ page: x.page.pageNo, text: r.text, value: pageNumberOf(r.text) || r.text.trim() });
+      }
+    }
+    const keepPnum = (r) => mode === "keep" && r.role === "page_number";
+    x.body = x.body.filter((r) => !["footnote", "header", "page_number"].includes(r.role) || keepPnum(r));
+    // 할주(割注, inline_note): 본문 줄 안의 자리에 〔…〕로 넣는다. 자리는 같은 줄(돌린 공간에서 높이가 겹치는 본문 줄) 가운데
+    // 할주 머리보다 앞에서 시작한 가장 가까운 줄이고, 글자 자리는 그 줄 상자 안의 비율로 잡는다 — 할주는 본문 열을 이어
+    // 두 갈래 작은 열로 들어가므로 본문 줄 상자는 할주 앞에서 끝난다(=줄 끝에 붙는다). 엔진 차례는 두 갈래 사이에 본문 줄을
+    // 끼워 내므로(right_page 1쪽: 할주 12·15, 본문 13·14) 차례가 아니라 좌표로 자리를 찾는다. 같은 줄을 못 찾으면 앞 본문
+    // 줄(앞 문단 끝)에 붙인다
+    const notes = x.body.filter((r) => r.role === "inline_note");
+    const hosts = x.body.filter((r) => r.role !== "inline_note");
+    const ins = new Map(); // host → [{ pos, text }]
+    for (const nt of notes) {
+      const band = hosts.filter((h) => Math.min(h.y1, nt.y1) - Math.max(h.y0, nt.y0) > 0.3 * Math.min(h.h, nt.h) &&
+        h.x0 <= nt.x0 + 0.5 * hMed);
+      let host = band.reduce((a, h) => (!a || h.x0 > a.x0 ? h : a), null);
+      let pos;
+      if (host) {
+        const n = Array.from(host.text).length;
+        pos = Math.max(0, Math.min(n, Math.round(((nt.x0 - host.x0) / Math.max(1, host.w)) * n)));
+      } else {
+        host = hosts.filter((h) => h.ord != null && nt.ord != null && h.ord < nt.ord).pop() || lastBody;
+        pos = host ? Array.from(host.text).length : 0;
+      }
+      if (!host) {
+        nt.role = "body"; // 붙일 본문이 없으면 그 자리에 문단으로 둔다
+        continue;
+      }
+      if (!ins.has(host)) ins.set(host, []);
+      // 두 갈래의 읽는 차례: 세로쓰기는 오른쪽 갈래가 먼저다(원래 x가 큰 쪽). 엔진 차례는 이것을 뒤집기도 한다
+      // (right_page 2쪽 「壬」「戌」 → 〔戌 壬〕). 돌린 공간의 y는 원래 x를 뒤집은 값이라 y가 작은 쪽이 먼저다
+      ins.get(host).push({ pos, text: nt.text.trim(), ord: x.page.vertical ? nt.y0 : nt.ord ?? 0 });
+      nt.absorbed = true;
+    }
+    for (const [host, list] of ins) {
+      // 같은 자리의 할주(두 갈래)는 엔진 차례대로 한 괄호에 묶는다
+      const groups = new Map();
+      for (const it of list.sort((a, b) => a.ord - b.ord)) {
+        if (!groups.has(it.pos)) groups.set(it.pos, []);
+        groups.get(it.pos).push(it.text);
+      }
+      const chars = Array.from(host.text.replace(/\s+$/, ""));
+      for (const pos of [...groups.keys()].sort((a, b) => b - a)) {
+        const p = Math.min(pos, chars.length);
+        chars.splice(p, 0, `〔${groups.get(pos).join(" ")}〕`);
+        report.inlineNotes.push({ page: x.page.pageNo, text: groups.get(pos).join(" ") });
+      }
+      host.text = chars.join("");
+    }
+    x.body = x.body.filter((r) => !r.absorbed);
+    // 캡션·AI 문단 머리는 앞 문단에 잇지 않는다
+    x.body.forEach((r, i) => {
+      const pv = x.body[i - 1];
+      r.brk = !!r.paraStart || r.role === "caption" || (!!pv && pv.role === "caption");
+    });
+    for (const r of x.body) if (r.role === "table") report.tables.push({ page: x.page.pageNo, text: r.text });
+    if (x.body.length) lastBody = x.body[x.body.length - 1];
+  }
+
   if (opts.debug) {
     // 진단용(시험·실측) — 줄마다 판정 재료
     report.rowFlags = flow.map((x) => ({
@@ -831,7 +1157,8 @@ export function buildCleanMarkdown(pages, opts = {}) {
       rows: (x.body || []).map((r) => {
         const { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot } = r;
         const title = r.titleText != null ? "first" : r.titleMember ? "member" : null;
-        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot, title };
+        return { text, x0, y0, x1, y1, h, full, centered, big, cand, heading, openUp, openDn, run, foot, title,
+          quote: !!r.quote, verse: !!r.verse };
       }),
     }));
   }
@@ -860,7 +1187,7 @@ export function buildCleanMarkdown(pages, opts = {}) {
   };
   // 이어 붙일 때의 글. [p.N] 표지는 쪽이 바뀐 자리에, 이어지는 문단 글 사이에 넣는다. 낱말을 붙인 자리면 낱말 가운데에
   // 끼우지 않고 그 낱말 뒤에 둔다 — 「본다[p.94]면」이면 「본다면」으로 찾을 수 없다
-  const glued = (j, next, markPending) => {
+  const gluedRaw = (j, next, markPending) => {
     if (markPending && j.joined) {
       const rest = next.trim();
       const sp = rest.search(/\s/);
@@ -870,6 +1197,16 @@ export function buildCleanMarkdown(pages, opts = {}) {
     }
     if (markPending) return `${cur.text.replace(/\s+$/, "")} ${markPending} ${next.trim()}`;
     return j.text;
+  };
+  // 이은 줄이 「(6)」「6)」으로 시작했으면 그 앞에 줄 머리 표지를 둔다 — 줄 머리 번호는 개요 번호이지 각주 참조가 아니다.
+  // 잇고 나면 앞 글자 바로 뒤에 붙어 참조 꼴이 됐다(사용자 파일 「…古註千字文(6)宮内庁…」가 미주 6과 짝지어졌다).
+  // 표지는 \p{Co}라 참조 정규식의 앞 글자 조건에 걸리지 않고, 짝짓기 뒤 걷는다
+  const glued = (j, next, markPending) => {
+    const res = gluedRaw(j, next, markPending);
+    const m = /^[(（]?\d{1,3}[)）]/.exec(next.trim());
+    if (!m) return res;
+    const at = res.indexOf(m[0], cur.text.replace(/\s+$/, "").length);
+    return at < 0 ? res : `${res.slice(0, at)}${LINE_HEAD}${res.slice(at)}`;
   };
   const markOf = (x) => (x.pnum ? x.pnum.value : String(x.page.pageNo));
   for (const x of info) {
@@ -914,7 +1251,9 @@ export function buildCleanMarkdown(pages, opts = {}) {
           markPending = null;
         }
         if (r.heading) {
-          blocks.push({ kind: "h", text: t, cls: numberingOf(t) === "none" ? "kanji" : numberingOf(t), page: x.page.pageNo });
+          // 미주 머리(「註」)는 번호 없는 절 이름이다 — 한자 숫자 절(「一」)과 같은 수준으로 두지 않는다
+          const cls = ENDNOTE_HEAD.test(t) ? "none" : numberingOf(t) === "none" ? "kanji" : numberingOf(t);
+          blocks.push({ kind: "h", text: t, cls, page: x.page.pageNo });
           continue;
         }
         cur = { kind: "p", text: t };
@@ -942,16 +1281,33 @@ export function buildCleanMarkdown(pages, opts = {}) {
       if (cur && prev && !r.heading && !prev.heading && !isPnumKept && cur.kind === "p" && r.titleText == null) {
         if (i === 0) {
           // 쪽이 바뀐 자리: 앞 쪽 끝줄이 찼고 이 쪽 첫 줄이 들여 쓰이지 않았으면 잇는다
-          cont = prev.full && !(r.x0 > x.L + 0.6 * hMed) && !r.foot;
+          // 엔진 줄 종류가 있는 쪽(typed)에서는, 앞 단 끝줄도 같은 만큼 들어가 있었으면 들인 덩어리(인용)가 쪽을 넘어
+          // 이어지는 것이다 — 들여쓰기로 보면 쪽마다 인용이 끊겼다(right_page 7→8쪽 「閏余成歳」 주). 가로 한국어 쪽은 손대지 않는다
+          const ind = r.x0 - x.L;
+          const sameIndent = !!x.page.typed && ind > 0.6 * hMed && prev.indentBy > 0.6 * hMed &&
+            Math.abs(ind - prev.indentBy) <= 0.6 * hMed;
+          cont = prev.full && (!(ind > 0.6 * hMed) || sameIndent) && !r.foot;
         } else {
           sameRow = Math.abs(r.y0 - prev.y0) < 0.5 * hMed;
           // 내어쓰기(쓸기 G2): 번호 머리(「①」「7)」「二、」)로 시작한 줄 바로 다음 줄이 번호 폭(+1.5자) 안쪽만큼 들어가
           // 있으면 그 항목의 둘째 줄이다 — 들여쓰기로 보면 각주·목록 항목이 첫 줄에서 끊겼다(정구복 1996, 묶음스캔 ①~④)
           const mk = cur.first === prev ? ITEM_HEAD.exec(prev.text) : null;
           const hanging = !!mk && r.x0 > prev.x0 && r.x0 - prev.x0 <= (textWidth(mk[0].trim()) + 1.5) * hMed;
-          const indent = !hanging && r.x0 > x.L + 0.6 * hMed && r.x0 > prev.x0 + 0.6 * hMed;
+          // 인용 안에서는 인용의 왼쪽 끝이 기준이다 — 본문 단 왼쪽 L로 재면 인용 줄은 모두 들여 쓴 줄이고, 첫 줄만 덜 들인
+          // 문답 인용(「답: …」 다음 줄이 더 들어간다)이 줄마다 끊겼다(신상후 8쪽)
+          const left = r.quote && prev.quote ? Math.max(x.L, r.qL) : x.L;
+          const indent = !hanging && r.x0 > left + 0.6 * hMed && r.x0 > prev.x0 + 0.6 * hMed;
           cont = sameRow || (prev.full && !indent && r.y0 - prev.y1 <= gapBreak && !r.foot);
+          // 시구 인용: 같은 덩어리 안 줄은 길이와 상관없이 한 인용으로 두되 줄바꿈을 지킨다(아래 잇기에서 \n)
+          if (r.verse && prev.verse && cur.verse) cont = r.y0 - prev.y1 <= gapBreak;
         }
+        // 인용과 본문은 서로 잇지 않는다. 캡션·AI 문단 머리(brk)도 잇지 않는다
+        if (!!r.quote !== !!cur.quote || r.brk) cont = false;
+      }
+      if (cont && cur.verse && r.verse) {
+        cur.text = `${cur.text.replace(/\s+$/, "")}\n${r.text.trim()}`;
+        prev = r;
+        continue;
       }
       // 같은 줄에 붙은 작은 숫자 상자(높이가 본문의 0.7배 미만, 「7」「7)」)는 위첨자 각주 번호 후보다 — 띄우지 않고 붙여
       // 표지를 둘러 둔다. 아래 각주 짝짓기가 [^7]로 바꾸거나 표지만 걷는다
@@ -982,15 +1338,18 @@ export function buildCleanMarkdown(pages, opts = {}) {
         markPending = null;
       }
       if (r.titleMember) continue; // 문서 제목 덩어리의 둘째 줄부터 — 첫 줄이 모아 냈다
-      if (r.titleText && !isPnumKept) {
+      // 제목 길이 상한(모든 경로 공통 — headingTooLong): 넘으면 제목이 아니라 문단이다
+      if (r.titleText && !isPnumKept && !headingTooLong(r.titleText)) {
         blocks.push({ kind: "h", text: r.titleText, cls: "title", page: x.page.pageNo });
         continue;
       }
-      if (r.heading && !isPnumKept) {
-        blocks.push({ kind: "h", text: r.text.trim(), cls: numberingOf(r.text), big: r.big, page: x.page.pageNo });
+      if (r.heading && !isPnumKept && !headingTooLong(r.text)) {
+        // AI 이름표의 수준(heading1~3)은 그대로 쓴다. 엔진 「タイトル本文」은 수준이 없어 번호 꼴로 정한다
+        const cls = r.level ? `lv${r.level}` : numberingOf(r.text);
+        blocks.push({ kind: "h", text: r.text.trim(), cls, level: r.level || null, big: r.big, page: x.page.pageNo });
         continue;
       }
-      cur = { kind: "p", text: r.text.trim(), first: r };
+      cur = { kind: "p", text: r.text.trim(), first: r, quote: !!r.quote, verse: !!r.verse };
       prev = r;
     }
     if (markPending) {
@@ -1024,72 +1383,140 @@ export function buildCleanMarkdown(pages, opts = {}) {
     }
   }
 
-  // ── 마크다운 각주: 머리 있는 각주를 정의 [^N]:로, 본문의 붙은 「N)」·작은 숫자 상자를 참조 [^N]로 ──
+  // ── 마크다운 각주: 머리 있는 각주를 정의 [^N]:로, 본문의 참조(붙은 「N)」「(N)」·작은 숫자 상자)를 [^N]로 ──
+  // 각주는 두 묶음이다: 쪽 아래 각주 구역(위에서 모은 것)과 글 끝 미주 구역(「註」 아래 (1)~(N)). 묶음마다 따로 짝짓는다.
   // 번호 있는 각주와 그 뒤 번호 없는 문단(같은 각주의 다음 문단·다음 쪽으로 넘어간 꼬리)을 한 각주로 묶는다
-  const notes = [];
+  const foot = [];
   for (const p of noteParas) {
-    if (p.no) notes.push({ page: p.page, n: p.no.n, head: p.no.head, text: p.text.slice(p.no.head.length), more: [] });
-    else if (notes.length) notes[notes.length - 1].more.push(p.text);
-    else notes.push({ page: p.page, n: null, head: "", text: p.text, more: [] });
+    if (p.no) foot.push({ page: p.page, n: p.no.n, head: p.no.head, text: p.text.slice(p.no.head.length), more: [] });
+    else if (foot.length) foot[foot.length - 1].more.push(p.text);
+    else foot.push({ page: p.page, n: null, head: "", text: p.text, more: [] });
   }
-  // 각주 수 = 번호 머리로 시작한 각주(+ 맨 앞의 번호 없는 덩어리). 번호 없는 다음 문단은 같은 각주로 센다
-  report.footnotes = notes.length;
-  // 쪽마다 1부터 다시 시작하는 각주(쪽이 바뀌며 번호가 줄거나 같아짐)는 키에 쪽을 붙여 겹치지 않게 한다
-  const numbered = notes.filter((nt) => nt.n != null);
+
+  // 미주 구역: 「註」「Notes」 따위 홀로 선 머리(제목 또는 문단) 바로 뒤 문단들이 미주 번호(「(1)」「1)」「注1」)로 시작해
+  // 1(또는 2)부터 차례로 이어질 때만 미주다. 「(N)」은 본문 개요 번호와 꼴이 같아 이 차례가 유일한 구별 근거다.
+  // 빠진 번호·같은 번호 되풀이(OCR)는 조금 허용한다 — 올라가는 걸음이 80% 이상
+  const end = [];
+  let endStart = -1; // 미주 머리 블록 자리 — 그 앞 본문에서만 참조를 찾는다
+  for (let h = blocks.length - 1; h >= 0 && endStart < 0; h--) {
+    const bl = blocks[h];
+    if (!(bl.kind === "h" || bl.kind === "p") || !ENDNOTE_HEAD.test(bl.text)) continue;
+    // 머리 뒤 문단들을 줄 머리 표지 자리(이은 줄이 「(2)」로 시작한 자리)에서 다시 나눈다 — 앞 미주가 문장 끝 없이
+    // 꽉 차게 끝나면 다음 미주가 그 문단에 이어 붙었다(사용자 파일 (1)(2)(3)이 한 문단)
+    let k = h + 1;
+    const zone = [];
+    for (; k < blocks.length; k++) {
+      const b = blocks[k];
+      if (b.kind === "mark") zone.push(b);
+      else if (b.kind === "p" && !b.note) {
+        for (const piece of b.text.split(new RegExp(`${LINE_HEAD}(?=[(（]?\\d{1,3}[)）])`))) {
+          if (piece.trim()) zone.push({ ...b, text: piece.replace(/\s+$/, "") });
+        }
+      } else break;
+    }
+    const items = [];
+    let ok = true;
+    zone.forEach((b, z) => {
+      if (!ok || b.kind === "mark") return;
+      const t = b.text.replaceAll(LINE_HEAD, "");
+      let hd = ENDNOTE_ITEM.test(t) ? noteHeadOf(t.trimStart()) : null;
+      // 차례에서 벗어난 번호(앞 미주보다 작거나 셋 넘게 건너뜀 — 미주 안에서 줄 머리에 온 「(7)」「(3)」)는 앞 미주의 다음 문단이다
+      const lastIt = items[items.length - 1];
+      if (hd && lastIt && (hd.n < lastIt.n || hd.n > lastIt.n + 3)) hd = null;
+      if (hd) items.push({ page: null, n: hd.n, head: hd.head, text: t.trimStart().slice(hd.head.length), more: [], z: [z] });
+      else if (items.length) {
+        items[items.length - 1].more.push(b.text);
+        items[items.length - 1].z.push(z);
+      } else ok = false;
+    });
+    const ups = items.slice(1).filter((it, i) => it.n > items[i].n).length;
+    if (ok && items.length >= 3 && items[0].n <= 2 && ups >= 0.8 * (items.length - 1)) {
+      // 나눈 문단으로 바꿔 끼우고, 미주가 가리키는 블록 자리를 새 자리로 적는다
+      blocks.splice(h + 1, k - (h + 1), ...zone);
+      for (const it of items) it.idx = it.z.map((z) => h + 1 + z);
+      end.push(...items);
+      endStart = h;
+    }
+  }
+  report.endnotes = end.length;
+  report.footnotes = foot.length + end.length;
+
+  // 쪽마다 1부터 다시 시작하는 쪽 아래 각주(쪽이 바뀌며 번호가 줄거나 같아짐)는 키에 쪽을 붙여 겹치지 않게 한다
+  const numbered = foot.filter((nt) => nt.n != null);
   const perPage = numbered.some((nt, k) => k > 0 && nt.page !== numbered[k - 1].page && nt.n <= numbered[k - 1].n);
   const usedKeys = new Set();
-  const keyOf = (nt) => {
-    let key = perPage ? `p${String(nt.page).replace(/[^\w-]/g, "")}-${nt.n}` : String(nt.n);
+  const keyOf = (nt, byPage) => {
+    let key = byPage ? `p${String(nt.page).replace(/[^\w-]/g, "")}-${nt.n}` : String(nt.n);
     while (usedKeys.has(key)) key += "b";
     usedKeys.add(key);
     return key;
   };
-  // 짝짓기: 본문 문단을 차례로 보며 참조 후보 N을 각주와 맞춘다. 번호가 문서 하나로 이어지면 「앞 참조보다 큰 N」만,
+  // 짝짓기: 본문 문단을 차례로 보며 참조 후보 N을 묶음의 각주와 맞춘다. 번호가 이어지는 묶음은 「앞 참조보다 큰 N」만,
   // 쪽마다 다시 시작하면 「앞에 짝지은 각주 뒤의 첫 N 각주」(건너뛴 각주가 5개 이하)만 받는다 — 본문에 우연히 붙은
-  // 「3)」이 뒤 번호를 모두 막거나 엉뚱한 각주를 잡지 않게 한다
-  let lastN = 0;
-  let ptr = -1;
-  const link = (N, token) => {
+  // 「3)」이 뒤 번호를 모두 막거나 엉뚱한 각주를 잡지 않게 한다. 쪽 아래 각주를 먼저, 못 잡으면 미주를 본다
+  const groups = [
+    { notes: foot, byPage: perPage, lastN: 0, ptr: -1 },
+    { notes: end, byPage: false, lastN: 0, ptr: -1 },
+  ];
+  const tryLink = (g, N, token) => {
     let j = -1;
-    if (perPage) {
-      j = notes.findIndex((nt, k) => k > ptr && nt.n === N && !nt.key);
-      if (j >= 0 && notes.slice(ptr + 1, j).filter((nt) => nt.n != null).length > 5) j = -1;
-    } else if (N > lastN) {
-      j = notes.findIndex((nt) => nt.n === N && !nt.key);
+    if (g.byPage) {
+      j = g.notes.findIndex((nt, k) => k > g.ptr && nt.n === N && !nt.key);
+      if (j >= 0 && g.notes.slice(g.ptr + 1, j).filter((nt) => nt.n != null).length > 5) j = -1;
+    } else if (N > g.lastN) {
+      j = g.notes.findIndex((nt) => nt.n === N && !nt.key);
     }
     if (j < 0) return null;
-    notes[j].key = keyOf(notes[j]);
-    ptr = j;
-    lastN = N;
-    report.footnoteMarks.push(token, notes[j].head.trim());
-    return `[^${notes[j].key}]`;
+    const nt = g.notes[j];
+    nt.key = keyOf(nt, g.byPage);
+    g.ptr = j;
+    g.lastN = N;
+    report.footnoteMarks.push(token, nt.head.trim());
+    return `[^${nt.key}]`;
   };
-  if (notes.some((nt) => nt.n != null)) {
-    for (const bl of blocks) {
-      if (bl.kind !== "p") continue;
-      bl.text = bl.text.replace(new RegExp(`${NOTE_REF.source}|${SUP_TOKEN.source}`, "gu"), (m, d, sup) => {
-        if (d != null) return link(Number(d), m) || m;
-        const n = Number(String(sup).replace(/[^\d]/g, ""));
-        return link(n, sup) || m;
-      });
+  const link = (N, token, inBody) => {
+    for (const g of groups) {
+      if (g === groups[1] && !inBody) continue;
+      const r = tryLink(g, N, token);
+      if (r) return r;
     }
+    return null;
+  };
+  const endIdx = new Set(end.flatMap((it) => it.idx));
+  if (foot.some((nt) => nt.n != null) || end.length) {
+    const re = new RegExp(`${NOTE_REF.source}|${NOTE_REF_PAREN.source}|${SUP_TOKEN.source}`, "gu");
+    blocks.forEach((bl, k) => {
+      if (bl.kind !== "p" || bl.note || endIdx.has(k)) return;
+      // 미주 참조는 미주 머리 앞 본문에서만 찾는다
+      const inBody = endStart < 0 || k < endStart;
+      bl.text = bl.text.replace(re, (m, d, dp, sup) => {
+        if (d != null) return link(Number(d), m, inBody) || m;
+        if (dp != null) return link(Number(dp), m, inBody) || m;
+        return link(Number(String(sup).replace(/[^\d]/g, "")), sup, inBody) || m;
+      });
+    });
   }
   // 짝 못 지은 작은 숫자 상자는 표지만 걷는다(글자는 그대로)
-  for (const bl of blocks) if (bl.kind === "p") bl.text = bl.text.replace(SUP_TOKEN, "$1");
-  report.footnotesLinked = notes.filter((nt) => nt.key).length;
+  // 줄 머리 표지도 걷는다
+  for (const bl of blocks) if (bl.kind === "p") bl.text = bl.text.replace(SUP_TOKEN, "$1").replaceAll(LINE_HEAD, "");
+  report.footnotesLinked = [...foot, ...end].filter((nt) => nt.key).length;
 
-  // 짝지은 각주는 [^키]: 정의(번호 없는 다음 문단은 4칸 들임), 못 지은 각주는 「각주」 묶음에 평문으로(참조 없는 정의는
-  // 마크다운이 그리지 않는다). 짝이 하나도 없으면 전처럼 쪽 표지 + 평문 묶음. 「표시」 모드는 정의 앞에 (p.N)을 둔다
+  // 짝지은 각주는 [^키]: 정의(번호 없는 다음 문단은 4칸 들임), 못 지은 쪽 아래 각주는 「각주」 묶음에 평문으로(참조 없는
+  // 정의는 마크다운이 그리지 않는다). 짝이 하나도 없으면 전처럼 쪽 표지 + 평문 묶음. 「표시」 모드는 정의 앞에 (p.N)을 둔다.
+  // 짝 못 지은 미주는 제자리(「註」 아래)에 그대로, 짝지은 미주는 그 자리에서 빼서 정의로 옮긴다
+  const defOf = (nt) => {
+    const pageTag = mode === "mark" && nt.page != null ? `(p.${nt.page}) ` : "";
+    // 번호만 있고 글이 다음 문단에 있으면(「4)」 홀로 선 줄) 그 문단을 첫 줄로 올린다 — 빈 정의 줄을 만들지 않는다
+    const more = nt.more.map((t) => t.replaceAll(LINE_HEAD, ""));
+    const first = nt.text.replaceAll(LINE_HEAD, "").trim() || (more.shift() || "").trim();
+    return { kind: "fn", key: nt.key, text: `${pageTag}${first}`, more };
+  };
   const noteBlocks = [];
   const defBlocks = [];
   let lastPage = null;
-  for (const nt of notes) {
+  for (const nt of foot) {
     if (nt.key) {
-      const pageTag = mode === "mark" ? `(p.${nt.page}) ` : "";
-      // 번호만 있고 글이 다음 문단에 있으면(「4)」 홀로 선 줄) 그 문단을 첫 줄로 올린다 — 빈 정의 줄을 만들지 않는다
-      const more = [...nt.more];
-      const first = nt.text.trim() || (more.shift() || "").trim();
-      defBlocks.push({ kind: "fn", key: nt.key, text: `${pageTag}${first}`, more });
+      defBlocks.push(defOf(nt));
       continue;
     }
     if (nt.page !== lastPage && (mode === "mark" || !report.footnotesLinked)) {
@@ -1099,21 +1526,28 @@ export function buildCleanMarkdown(pages, opts = {}) {
     noteBlocks.push({ kind: "p", text: `${nt.head}${nt.text}`.trim(), note: true });
     for (const t of nt.more) noteBlocks.push({ kind: "p", text: t, note: true });
   }
+  for (const nt of end) if (nt.key) defBlocks.push(defOf(nt));
+  const dropIdx = new Set(end.filter((nt) => nt.key).flatMap((nt) => nt.idx));
+  if (dropIdx.size) {
+    const kept = blocks.filter((_, k) => !dropIdx.has(k));
+    blocks.length = 0;
+    blocks.push(...kept);
+  }
   if (noteBlocks.length) blocks.push({ kind: "notesHead" }, ...noteBlocks);
   blocks.push(...defBlocks);
 
   // ── 제목 수준: 번호 꼴이 처음 나온 차례(최대 ###). 번호 없는 제목(「목차」·「맺음말」 따위)은 # ──
   const order = [];
   for (const bl of blocks) {
-    if (bl.kind === "h" && bl.cls !== "none" && bl.cls !== "title" && !order.includes(bl.cls)) order.push(bl.cls);
+    if (bl.kind === "h" && !bl.level && bl.cls !== "none" && bl.cls !== "title" && !order.includes(bl.cls)) order.push(bl.cls);
   }
   // 문서 제목이 있으면 그것이 #이고 장·절은 한 단계씩 내려간다
   const shift = blocks.some((bl) => bl.kind === "h" && bl.cls === "title") ? 1 : 0;
   const out = [];
   for (const bl of blocks) {
     if (bl.kind === "h") {
-      const level =
-        bl.cls === "title" ? 1 : bl.cls === "none" ? 1 + shift : Math.min(3, order.indexOf(bl.cls) + 1) + shift;
+      const level = bl.level ? bl.level
+        : bl.cls === "title" ? 1 : bl.cls === "none" ? 1 + shift : Math.min(3, order.indexOf(bl.cls) + 1) + shift;
       report.headings.push({ level, text: bl.text, page: bl.page });
       out.push(`${"#".repeat(level)} ${bl.text}`);
     } else if (bl.kind === "fn") {
@@ -1122,6 +1556,12 @@ export function buildCleanMarkdown(pages, opts = {}) {
       out.push([`[^${bl.key}]: ${bl.text.replace(/\s+$/, "")}`, ...more].join("\n\n"));
     } else if (bl.kind === "notesHead") {
       out.push(`${"#".repeat(1 + shift)} ${NOTES_HEAD}`);
+    } else if (bl.kind === "p" && bl.quote) {
+      report.paragraphs++;
+      // 인용 블록: 줄마다 「> 」. 시구는 줄 끝 두 칸(마크다운 강제 개행)으로 줄을 지킨다. 「> 」 뒤 글도 마크다운으로
+      // 읽히므로 줄 머리는 escapeStart로 막는다 — plainOf가 「> 」와 \ 를 함께 걷는다
+      const ls = bl.text.split("\n").map((t) => `> ${escapeStart(t.replace(/\s+$/, ""))}`);
+      out.push(ls.join("  \n"));
     } else if (bl.kind === "p") {
       if (!bl.note) report.paragraphs++;
       // 문단 끝 공백은 걷는다 — 두 칸 이상이면 마크다운 강제 개행이 됐다(한자가 빠진 줄에 남은 공백, 권오돈 1960 — 쓸기 G10)

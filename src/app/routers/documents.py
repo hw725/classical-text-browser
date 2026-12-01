@@ -748,6 +748,103 @@ async def api_diagnose_document(doc_id: str):
 # --- 로컬 파일에서 새 문헌 생성 ---
 
 
+def _create_document_from_pdfs(
+    library_path,
+    doc_id: str,
+    title: str,
+    prepared_files: list,
+    part_meta: list,
+    commit_message: str,
+):
+    """준비한 PDF 들로 새 문헌을 만든다(「파일로 새 문헌」·「웹 판 묶음 들이기」가 함께 쓴다).
+
+    입력: prepared_files — L1 에 넣을 PDF 경로들(권 차례), part_meta — 같은 차례의
+          {label, file_basename, page_count}, commit_message — manifest 커밋 메시지.
+    출력: (doc_path, parts, interp_id, interp_warning) 또는 실패하면 JSONResponse.
+    """
+    import shutil
+
+    import git
+
+    # 4. add_document로 디렉터리 생성 + 파일 복사 + git init + 첫 commit (atomic)
+    # add_document는 자체적으로 hooksPath를 비활성화하고 LFS filter를 끄므로
+    # git hook 실패로 인한 예외는 발생하지 않는다. 따라서 일반적인 예외 처리만.
+    try:
+        doc_path = add_document(
+            library_path=library_path,
+            title=title,
+            doc_id=doc_id,
+            files=prepared_files,
+        )
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except FileExistsError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("add_document 실패 — 디스크 정리")
+        shutil.rmtree(
+            Path(library_path) / "documents" / _safe_repo(doc_id),
+            ignore_errors=True,
+        )
+        return JSONResponse(
+            {"error": f"문헌 생성 실패: {e}"},
+            status_code=502,
+        )
+
+    # 5. working tree의 PDF가 진짜 PDF 바이트인지 확인 (LFS pointer 방어)
+    # 왜 검사하는가:
+    #   git-lfs가 .gitattributes 룰에 따라 working tree를 LFS pointer로
+    #   덮어씌우는 경우(특히 일부 git/lfs 조합에서 first commit 후), PDF.js가
+    #   "Invalid PDF structure"로 거절한다. 디스크 파일이 %PDF로 시작 안 하면
+    #   임시 폴더에 보관해둔 원본을 다시 복사해 working tree를 복원한다.
+    l1 = doc_path / "L1_source"
+    for meta, src in zip(part_meta, prepared_files):
+        wt_path = l1 / meta["file_basename"]
+        try:
+            head = wt_path.read_bytes()[:8]
+        except Exception:
+            head = b""
+        if not head.startswith(b"%PDF"):
+            logger.warning(f"working tree {wt_path.name} not PDF (head={head!r}) — 임시본으로 복원")
+            try:
+                shutil.copy2(src, wt_path)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"복원 실패 (계속 진행): {e}")
+
+    # 6. manifest.parts 교체 (add_document가 파일별 vol1, vol2... 로 채운 것을
+    #    우리 의도: 이미지묶음=vol1, 각 PDF=vol2,vol3...로 정리)
+    parts = []
+    for i, meta in enumerate(part_meta, start=1):
+        parts.append(
+            {
+                "part_id": f"vol{i}",
+                "label": meta["label"],
+                "file": f"L1_source/{meta['file_basename']}",
+                "page_count": meta["page_count"],
+            }
+        )
+
+    manifest_path = doc_path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["parts"] = parts
+    write_json_atomic(manifest_path, manifest)
+
+    # 7. manifest 변경분 commit (LFS 후크 부재 등은 비치명적)
+    try:
+        repo = git.Repo(doc_path)
+        repo.git.add("-A")
+        if repo.git.diff("--cached", "--name-only"):
+            _commit, _hook_error = commit_index(repo, commit_message)
+            if _commit is None:
+                logger.warning(f"git commit 이 훅에 막힘 (무시): {_hook_error}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"git commit 경고 (무시): {e}")
+
+    # 8. 기본 해석 저장소 자동 생성 (실패해도 문헌 생성은 유효 — 경고만)
+    interp_id, interp_warning = _auto_create_default_interpretation(library_path, doc_id, title)
+    return doc_path, parts, interp_id, interp_warning
+
+
 @router.post("/api/documents/create-from-files")
 async def api_create_from_files(
     doc_id: str | None = Form(None),
@@ -778,12 +875,10 @@ async def api_create_from_files(
         bibliography 골격을 그대로 재사용하기 위해서다. 그 위에 우리가
         L1_source/만 채우고 manifest.parts를 다시 쓴 뒤 두 번째 commit한다.
     """
-    import json
     import shutil
     import tempfile
 
     import fitz  # PyMuPDF — PDF 생성/페이지 수 파악
-    import git
 
     _library_path = get_library_path()
     if _library_path is None:
@@ -1030,90 +1125,17 @@ async def api_create_from_files(
                 }
             )
 
-        # 4. add_document로 디렉터리 생성 + 파일 복사 + git init + 첫 commit (atomic)
-        # add_document는 자체적으로 hooksPath를 비활성화하고 LFS filter를 끄므로
-        # git hook 실패로 인한 예외는 발생하지 않는다. 따라서 일반적인 예외 처리만.
-        try:
-            doc_path = add_document(
-                library_path=_library_path,
-                title=effective_title,
-                doc_id=doc_id,
-                files=prepared_files,
-            )
-        except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-        except FileExistsError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
-        except Exception as e:  # noqa: BLE001
-            logger.exception("add_document 실패 — 디스크 정리")
-            shutil.rmtree(
-                Path(_library_path) / "documents" / _safe_repo(doc_id),
-                ignore_errors=True,
-            )
-            return JSONResponse(
-                {"error": f"문헌 생성 실패: {e}"},
-                status_code=502,
-            )
-
-        # 5. working tree의 PDF가 진짜 PDF 바이트인지 확인 (LFS pointer 방어)
-        # 왜 검사하는가:
-        #   git-lfs가 .gitattributes 룰에 따라 working tree를 LFS pointer로
-        #   덮어씌우는 경우(특히 일부 git/lfs 조합에서 first commit 후), PDF.js가
-        #   "Invalid PDF structure"로 거절한다. 디스크 파일이 %PDF로 시작 안 하면
-        #   임시 폴더에 보관해둔 원본을 다시 복사해 working tree를 복원한다.
-        l1 = doc_path / "L1_source"
-        for meta, src in zip(part_meta, prepared_files):
-            wt_path = l1 / meta["file_basename"]
-            try:
-                head = wt_path.read_bytes()[:8]
-            except Exception:
-                head = b""
-            if not head.startswith(b"%PDF"):
-                logger.warning(
-                    f"working tree {wt_path.name} not PDF (head={head!r}) — 임시본으로 복원"
-                )
-                try:
-                    shutil.copy2(src, wt_path)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"복원 실패 (계속 진행): {e}")
-
-        # 6. manifest.parts 교체 (add_document가 파일별 vol1, vol2... 로 채운 것을
-        #    우리 의도: 이미지묶음=vol1, 각 PDF=vol2,vol3...로 정리)
-        parts = []
-        for i, meta in enumerate(part_meta, start=1):
-            parts.append(
-                {
-                    "part_id": f"vol{i}",
-                    "label": meta["label"],
-                    "file": f"L1_source/{meta['file_basename']}",
-                    "page_count": meta["page_count"],
-                }
-            )
-
-        manifest_path = doc_path / "manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["parts"] = parts
-        write_json_atomic(manifest_path, manifest)
-
-        # 7. manifest 변경분 commit (LFS 후크 부재 등은 비치명적)
-        try:
-            repo = git.Repo(doc_path)
-            repo.git.add("-A")
-            if repo.git.diff("--cached", "--name-only"):
-                n_imgs = len(image_paths)
-                n_pdfs = len(pdf_inputs)
-                _commit, _hook_error = commit_index(
-                    repo, f"feat: 로컬 파일 추가 — 이미지 {n_imgs}장, PDF {n_pdfs}개"
-                )
-                if _commit is None:
-                    logger.warning(f"git commit 이 훅에 막힘 (무시): {_hook_error}")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"git commit 경고 (무시): {e}")
-
-        # 8. 기본 해석 저장소 자동 생성 (실패해도 문헌 생성은 유효 — 경고만)
-        interp_id, interp_warning = _auto_create_default_interpretation(
-            _library_path, doc_id, effective_title
+        made = _create_document_from_pdfs(
+            _library_path,
+            doc_id,
+            effective_title,
+            prepared_files,
+            part_meta,
+            f"feat: 로컬 파일 추가 — 이미지 {len(image_paths)}장, PDF {len(pdf_inputs)}개",
         )
+        if isinstance(made, JSONResponse):
+            return made
+        doc_path, parts, interp_id, interp_warning = made
 
         # 9. 각 권의 텍스트 레이어 유무를 진단해 응답에 실어 보낸다.
         #
@@ -1136,6 +1158,132 @@ async def api_create_from_files(
             "interpretation_id": interp_id,
             "warning": interp_warning,
             "mode": "create_from_files",
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@router.post("/api/documents/import-web-bundle")
+async def api_import_web_bundle(
+    file: UploadFile = File(...),
+    title: str | None = Form(None),
+):
+    """웹 판 「로컬 앱으로 이어 작업 (zip)」 묶음을 새 문헌으로 들인다(core/web_import.py).
+
+    PDF·그림 → L1, 인식 결과(줄·글자 상자) → L2, 레이아웃 → L3, 고친 글 → L4 확정본,
+    번역 → 해석 저장소 쪽 비고. 글자 상자가 빈 줄은 이 PC 의 쪽 그림 먹 분포로 채운다.
+    응답: 새 문헌 id·권·들인 수(pages·ocr·layout·text·notes)·글자 상자 방법별 줄 수·경고.
+    """
+    import shutil
+    import tempfile
+
+    import git
+
+    from core.interpretation import git_commit_interpretation
+    from core.web_import import Bundle, WebBundleError, prepare_parts, write_pages
+
+    _library_path = get_library_path()
+    if _library_path is None:
+        return JSONResponse({"error": "서고가 설정되지 않았습니다."}, status_code=409)
+    name = Path(file.filename or "web.zip").name
+    if Path(name).suffix.lower() != ".zip":
+        return JSONResponse(
+            {
+                "error": f"zip 파일이 아닙니다: {name}\n"
+                "→ 웹 판 「로컬 앱으로 이어 작업 (zip)」이 만든 파일을 고르세요."
+            },
+            status_code=400,
+        )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="ctb_web_bundle_"))
+    try:
+        zip_path = tmp_dir / "bundle.zip"
+        with open(zip_path, "wb") as out_fp:
+            shutil.copyfileobj(file.file, out_fp, length=1024 * 1024)
+        try:
+            with Bundle(zip_path) as bundle:
+                prepared, warnings = prepare_parts(bundle, tmp_dir)
+                if not prepared:
+                    return JSONResponse(
+                        {"error": "들일 권이 없습니다.\n" + "\n".join(warnings)}, status_code=400
+                    )
+                stem = Path(name).stem
+                base = _suggest_doc_id(stem) or _suggest_doc_id(prepared[0]["label"]) or ""
+                if not base:
+                    from datetime import datetime as _dt
+
+                    base = "web_" + _dt.now().strftime("%Y%m%d")
+                base = base[:60]
+                docs_dir = Path(_library_path) / "documents"
+                doc_id, n = base, 1
+                while (docs_dir / doc_id).exists():
+                    n += 1
+                    doc_id = f"{base}_{n}"
+                if not is_valid_repo_id(doc_id):
+                    return JSONResponse(
+                        {
+                            "error": f"문헌 ID 형식이 올바르지 않습니다: {doc_id!r}\n"
+                            "→ {REPO_ID_RULE_TEXT}"
+                        },
+                        status_code=400,
+                    )
+                effective_title = (title or "").strip() or prepared[0]["label"] or doc_id
+                part_meta = []
+                for i, prep in enumerate(prepared, start=1):
+                    storage = f"{doc_id}_vol{i}.pdf"
+                    target = prep["path"].with_name(storage)
+                    prep["path"].rename(target)
+                    prep["path"] = target
+                    part_meta.append(
+                        {
+                            "label": prep["label"],
+                            "file_basename": storage,
+                            "page_count": prep["page_count"],
+                        }
+                    )
+                made = _create_document_from_pdfs(
+                    _library_path,
+                    doc_id,
+                    effective_title,
+                    [p["path"] for p in prepared],
+                    part_meta,
+                    f"feat: 웹 판 묶음 들이기 — {sum(len(p['pages']) for p in prepared)}쪽",
+                )
+                if isinstance(made, JSONResponse):
+                    return made
+                doc_path, parts, interp_id, interp_warning = made
+                part_map = {p["web_part_id"]: parts[i]["part_id"] for i, p in enumerate(prepared)}
+                interp_path = (
+                    Path(_library_path) / "interpretations" / interp_id if interp_id else None
+                )
+                rep = write_pages(bundle, prepared, part_map, doc_path, interp_path)
+        except WebBundleError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        # 들인 L2·L3·L4 를 원본 저장소에, 비고를 해석 저장소에 커밋
+        # (훅이 막아도 파일은 남는다 — 경고만)
+        try:
+            repo = git.Repo(doc_path)
+            repo.git.add("-A")
+            if repo.git.diff("--cached", "--name-only"):
+                _c, hook_error = commit_index(repo, "data: 웹 판 묶음 — 인식 결과·레이아웃·고친 글")
+                if _c is None:
+                    warnings.append(
+                        f"원본 저장소 커밋이 훅에 막혔습니다(파일은 저장됨): {hook_error}"
+                    )
+            if interp_path is not None and rep["notes"]:
+                git_commit_interpretation(interp_path, "data: 웹 판 번역을 비고로")
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"git 커밋 경고(파일은 저장됨): {e}")
+        return {
+            "document_id": doc_id,
+            "doc_path": f"documents/{doc_id}",
+            "title": effective_title,
+            "parts": parts,
+            "interpretation_id": interp_id,
+            "warning": interp_warning,
+            "imported": {k: rep[k] for k in ("pages", "ocr", "layout", "text", "notes")},
+            "char_boxes": rep["char_boxes"],
+            "warnings": warnings + rep["warnings"],
+            "mode": "import_web_bundle",
         }
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -175,6 +175,10 @@ class BaseOcrEngine(ABC):
     requires_network: bool = False  # True이면 온라인 엔진
     supports_page_level: bool = False  # True이면 recognize_page() 사용 가능
     supports_layout_detection: bool = False  # True이면 detect_layout() 사용 가능
+    # True이면 이 엔진의 글자 상자는 짐작값(줄 상자 균등 분할)이다
+    # — 파이프라인이 먹 분포로 다시 정한다
+    # (ocr/char_boxes.py). 상자를 비워 두는 엔진은 False여도 파이프라인이 채운다.
+    char_boxes_estimated: bool = False
 
     @abstractmethod
     def is_available(self) -> bool:

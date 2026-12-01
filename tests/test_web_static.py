@@ -476,6 +476,12 @@ def test_vendor_versions_and_licenses():
     pdfjs = WEB / "vendor" / "pdfjs" / "3.11.174"
     for f in ("pdf.min.js", "pdf.worker.min.js", "LICENSE"):
         assert (pdfjs / f).is_file(), f
+    pdflib = WEB / "vendor" / "pdf-lib" / "1.17.1"
+    for f in ("pdf-lib.esm.min.js", "LICENSE"):
+        assert (pdflib / f).is_file(), f
+    assert "vendor/pdf-lib/1.17.1/pdf-lib.esm.min.js" in (WEB / "js" / "app.js").read_text(
+        encoding="utf-8"
+    )
     worker = (WEB / "js" / "ocr-worker.js").read_text(encoding="utf-8")
     assert "vendor/onnxruntime-web/1.31.1/ort.webgpu.min.mjs" in worker
 
@@ -1437,6 +1443,9 @@ console.log(JSON.stringify(res));
 # ── 검색되는 PDF(pdf-writer.js) — 보이지 않는 글자 층을 PyMuPDF로 뽑아 원래 글과 맞춘다 ──
 
 
+PDF_LIB = (WEB / "vendor" / "pdf-lib" / "1.17.1" / "pdf-lib.esm.min.js").as_uri()
+
+
 def _make_searchable_pdf(tmp_path, pages_spec):
     """pages_spec: [{w, h, gray, vertical, lines:[{text,bbox}]}] → (PDF 경로, 쪽 크기 pt)."""
     pil = pytest.importorskip("PIL.Image")
@@ -1454,19 +1463,18 @@ def _make_searchable_pdf(tmp_path, pages_spec):
 import {{ readFileSync, writeFileSync }} from "node:fs";
 const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
 const specs = {json.dumps(specs, ensure_ascii=False)};
+const PL = await import({json.dumps(PDF_LIB)});
 const pages = specs.map((s) => {{
-  const jpeg = new Uint8Array(readFileSync(s.jpg));
-  const info = W.jpegInfo(jpeg);
-  const pt = W.imagePageSize(s.w, s.h);
-  return {{ image: {{ jpeg, ...info }}, pxWidth: s.w, pxHeight: s.h,
-    ptWidth: pt[0], ptHeight: pt[1],
+  const bytes = new Uint8Array(readFileSync(s.jpg));
+  const info = W.jpegInfo(bytes);
+  return {{ source: {{ kind: "jpeg", bytes, ...info }}, pxWidth: s.w, pxHeight: s.h,
     vertical: s.vertical, lines: s.lines }};
 }});
-const bytes = W.makeSearchablePdf(pages, {{ title: "시험 文書" }});
-writeFileSync({json.dumps(str(out_pdf))}, bytes);
-const dims = (p) => [p.image.width, p.image.height,
-  p.image.components, p.ptWidth, p.ptHeight];
-console.log(JSON.stringify({{ size: bytes.length, info: pages.map(dims) }}));
+const r = await W.makeSearchablePdf(pages, {{ title: "시험 文書" }}, PL);
+writeFileSync({json.dumps(str(out_pdf))}, r.bytes);
+const dims = (p) => [p.source.width, p.source.height,
+  p.source.components, ...W.imagePageSize(p.pxWidth, p.pxHeight)];
+console.log(JSON.stringify({{ size: r.bytes.length, info: pages.map(dims) }}));
 """,
     )
     return out_pdf, out
@@ -1514,6 +1522,148 @@ def test_searchable_pdf_text_layer_extracts_horizontal_and_vertical(tmp_path):
     # 검색: 한자·한글 모두 찾는다
     assert doc[0].search_for("바다가") and doc[0].search_for("𠀀字")
     assert doc[1].search_for("宇宙洪荒")
+
+
+def test_searchable_pdf_keeps_original_image_quality(tmp_path):
+    """검색되는 PDF는 쪽 그림을 다시 압축하지 않는다(2026-12-01 사용자 지적 — 화질을 낮춰도 된다고
+    한 적이 없다).
+
+    - JPEG: 원본 바이트가 그대로 들어간다.
+      EXIF로 돌린 사진(6 = 시계 방향 90°)도 바이트는 그대로, 쪽에서만 선다.
+    - PNG: 무손실 — 화소가 하나도 바뀌지 않는다.
+    """
+    fitz = pytest.importorskip("fitz")
+    from PIL import Image
+
+    jpg = tmp_path / "a.jpg"
+    im = Image.new("RGB", (400, 300), (255, 255, 255))
+    for x in range(0, 60):
+        for y in range(0, 40):
+            im.putpixel((x, y), (255, 0, 0))  # 원본 왼쪽 위에 빨간 네모
+    im.save(jpg, quality=70)
+    png = tmp_path / "b.png"
+    pim = Image.new("RGB", (300, 200), (250, 250, 250))
+    for x in range(300):
+        pim.putpixel((x, 100), (x % 256, (3 * x) % 256, 7))  # 압축하면 뭉개질 줄무늬
+    pim.save(png)
+    out_pdf = tmp_path / "q.pdf"
+    _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync, writeFileSync }} from "node:fs";
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const PL = await import({json.dumps(PDF_LIB)});
+const j = new Uint8Array(readFileSync({json.dumps(str(jpg))}));
+const p = new Uint8Array(readFileSync({json.dumps(str(png))}));
+const pages = [
+  {{ source: {{ kind: "jpeg", bytes: j, ...W.jpegInfo(j) }}, pxWidth: 400, pxHeight: 300,
+     lines: [{{ text: "가나", bbox: [10, 10, 100, 50] }}] }},
+  {{ source: {{ kind: "jpeg", bytes: j, ...W.jpegInfo(j), orient: 6 }}, pxWidth: 300, pxHeight: 400,
+     lines: [{{ text: "다라", bbox: [10, 10, 100, 50] }}] }},
+  {{ source: {{ kind: "png", bytes: p }}, pxWidth: 300, pxHeight: 200,
+     lines: [{{ text: "마바", bbox: [10, 10, 100, 50] }}] }},
+];
+const r = await W.makeSearchablePdf(pages, {{ title: "q" }}, PL);
+writeFileSync({json.dumps(str(out_pdf))}, r.bytes);
+console.log(JSON.stringify(r.fallback));
+""",
+    )
+    doc = fitz.open(out_pdf)
+    raw = jpg.read_bytes()
+    for i in (0, 1):
+        xref = doc[i].get_images()[0][0]
+        assert doc.xref_stream_raw(xref) == raw  # 원본 JPEG 바이트 그대로
+    assert [doc[i].get_text().strip() for i in range(3)] == ["가나", "다라", "마바"]
+    # 돌린 사진: 쪽은 세로(300×400 비율), 원본 왼쪽 위 빨간 네모가 오른쪽 위에 온다(시계 방향 90°)
+    r1 = doc[1].rect
+    assert r1.height > r1.width
+    pix = doc[1].get_pixmap(dpi=72)
+    red = pix.pixel(pix.width - 3, 3)
+    white = pix.pixel(3, 3)
+    assert red[0] > 200 and red[1] < 80 and white[1] > 200, (red, white)
+    # PNG: 화소가 그대로
+    info = doc.extract_image(doc[2].get_images()[0][0])
+    from io import BytesIO
+
+    back = Image.open(BytesIO(info["image"])).convert("RGB")
+    assert back.size == (300, 200) and back.tobytes() == pim.tobytes()
+
+
+def test_searchable_pdf_copies_original_pdf_page(tmp_path):
+    """PDF 쪽은 원본 PDF의 그 쪽을 그대로 옮기고 글자 층만 얹는다 — 원래 그림 바이트·원래 글자가
+    남는다.
+
+    줄 상자는 PDF.js가 그린 그림의 좌표라, 잘라 낸 쪽(CropBox)·돌린 쪽(/Rotate 90)에서도
+    PDF.js 뷰포트 행렬로 제자리에 놓여야 한다(PDF.js 3.11 PageViewport와 같은 셈으로 행렬을 만든다).
+    """
+    fitz = pytest.importorskip("fitz")
+    from PIL import Image
+
+    jpg = tmp_path / "scan.jpg"
+    Image.new("RGB", (600, 800), (240, 235, 220)).save(jpg, quality=85)
+    src = fitz.open()
+    for rot in (0, 90):
+        pg = src.new_page(width=300, height=400)
+        pg.insert_image(pg.rect, filename=str(jpg))
+        pg.insert_text((20, 30), "orig", fontsize=10)
+        if rot == 0:
+            pg.set_cropbox(fitz.Rect(20, 10, 280, 390))  # 왼쪽 20·위 10pt 잘라 냄
+        else:
+            pg.set_rotation(90)
+    src_pdf = tmp_path / "src.pdf"
+    src.save(src_pdf)
+    src.close()
+
+    def viewport(page):
+        # PDF.js PageViewport(scale 1): 사용자 좌표 → 화면(왼쪽 위 원점)
+        mb = page.mediabox
+        cb = page.cropbox
+        x0, y0 = cb.x0, mb.y1 - cb.y1  # PyMuPDF cropbox는 위쪽 원점 → PDF 좌표로
+        x1, y1 = cb.x1, mb.y1 - cb.y0
+        rot = page.rotation
+        if rot == 0:
+            return [1, 0, 0, -1, -x0, y1], x1 - x0, y1 - y0
+        return [0, 1, 1, 0, -y0, -x0], y1 - y0, x1 - x0
+
+    srcdoc = fitz.open(src_pdf)
+    specs = []
+    for i, pg in enumerate(srcdoc):
+        T, vw, vh = viewport(pg)
+        pxw, pxh = round(vw * 2), round(vh * 2)
+        specs.append({"T": T, "vw": vw, "vh": vh, "pxw": pxw, "pxh": pxh,
+                      "box": [40, 60, 240, 100], "text": f"글자층{i}"})
+    out_pdf = tmp_path / "out.pdf"
+    _run_node_js(
+        tmp_path,
+        f"""
+import {{ readFileSync, writeFileSync }} from "node:fs";
+const W = await import({json.dumps((WEB / "js" / "pdf-writer.js").as_uri())});
+const PL = await import({json.dumps(PDF_LIB)});
+const bytes = new Uint8Array(readFileSync({json.dumps(str(src_pdf))}));
+const specs = {json.dumps(specs, ensure_ascii=False)};
+const pages = specs.map((s, i) => ({{
+  source: {{ kind: "pdf", key: "f", bytes, pageIndex: i, transform: s.T,
+    vpWidth: s.vw, vpHeight: s.vh }},
+  pxWidth: s.pxw, pxHeight: s.pxh, vertical: false, lines: [{{ text: s.text, bbox: s.box }}],
+}}));
+const r = await W.makeSearchablePdf(pages, {{ title: "p" }}, PL);
+writeFileSync({json.dumps(str(out_pdf))}, r.bytes);
+console.log(JSON.stringify(r.fallback));
+""",
+    )
+    out = fitz.open(out_pdf)
+    raw = jpg.read_bytes()
+    for i, pg in enumerate(out):
+        assert out.xref_stream_raw(pg.get_images()[0][0]) == raw  # 원본 그림 바이트 그대로
+        assert pg.rotation == srcdoc[i].rotation and pg.cropbox == srcdoc[i].cropbox
+        words = pg.get_text()
+        assert "orig" in words and f"글자층{i}" in words  # 원래 글자 + 얹은 글자 층
+        # 얹은 글자의 자리: 화면(보이는 쪽) 좌표에서 줄 상자(px/2 = pt) 안
+        hits = pg.search_for(f"글자층{i}")
+        assert hits
+        c = (hits[0].tl + hits[0].br) / 2 * pg.rotation_matrix
+        x1, y1, x2, y2 = (v / 2 for v in specs[i]["box"])
+        assert x1 - 3 <= c.x <= x2 + 3 and y1 - 3 <= c.y <= y2 + 3, (i, c, (x1, y1, x2, y2))
 
 
 def test_searchable_pdf_missing_boxes_and_line_direction(tmp_path):
@@ -2552,7 +2702,12 @@ for (const mode of ["remove", "mark", "keep"]) {{
   const pn = r.report.pageNumbers.filter((p) => mode !== "keep" && !p.inHeader);
   const gone = r.report.headers.map((h) => h.text).join("") +
     pn.map((p) => p.text).join("") + (r.report.footnoteMarks || []).join("");
-  const a =[...M.plainOf(r.markdown) + M.plainOf(gone)].sort().join("");
+  // 할주 괄호 〔〕는 정리본이 더한 글자다 — 할주 수만큼 한 쌍씩 뺀다
+  // (글자 모둠 비교라 어느 것을 빼도 같다)
+  let s = M.plainOf(r.markdown) + M.plainOf(gone);
+  const nIn = (r.report.inlineNotes || []).length;
+  for (let k = 0; k < nIn; k++) s = s.replace("〔", "").replace("〕", "");
+  const a =[...s].sort().join("");
   const kept = a === [...src].sort().join("");
   res[mode] = {{ ...r, plain: M.plainOf(r.markdown), kept }};
 }}
@@ -2914,3 +3069,343 @@ def test_mdclean_small_number_box_on_same_row_is_footnote_reference(tmp_path):
     ls2[-2] = _md_line("8) 다른 각주다.", 150, 900, 500, h=16)
     md2 = _md_modes(tmp_path, [_pg(1, ls2)])["remove"]["markdown"]
     assert "조성되었다.7" in md2 and "" not in md2, md2
+
+
+# ── 미주(글 끝 「註」 아래 (1)~(N))와 괄호 참조 「(N)」(2026-12-01) ──
+_EN = "千字文は梁の周興嗣の編著であって我国には古くから伝わっている"
+
+
+def test_mdclean_endnotes_under_chu_heading_link_paren_refs(tmp_path):
+    """「註」 홀로 줄 뒤 (1)부터 차례로 이어지는 문단은 미주 정의다.
+    본문의 글자 바로 뒤 「(2)」는 참조다.
+    줄 머리 「(1)恩頼堂…」 개요 번호와, 꽉 찬 줄에 이어 붙은 줄 머리 「(3)宮内庁…」는 참조가 아니다.
+    앞 미주가 문장 끝 없이 끝나 다음 미주가 이어 붙은 자리도 나눈다.
+    짝 못 지은 미주는 제자리에 평문."""
+    lines = [_EN, _EN + "。", "(1)恩頼堂蔵延慶庵旧蔵註" + _EN, "(2)宮内庁書陵部蔵纂図付" + _EN,
+             "これは小川環樹博士の説である(2)。" + _EN, _EN, "終わる。", "註",
+             "(1)小川環樹「千字文について』(平凡社『書道全集』所収。後に同題で" + _EN,
+             "(2)須羽源一「歴代の千字文考察」(『書苑』3巻1号)",
+             "(3)那波利貞「唐鈔本雑抄」(『支那学』所収。"]
+    out = _md_modes(tmp_path, [_md_text_page(1, lines)])
+    md = out["remove"]["markdown"]
+    # 꽉 찬 개요 줄 「(1)…」에 이어 붙은 「(2)宮内庁」은 줄 머리였으므로 참조가 아니다
+    # — 참조였다면 뒤 「(2)」가 짝을 못 얻는다
+    assert "伝わっている(2)宮内庁" in md, md
+    assert "説である[^2]。" in md
+    assert "\n(1)恩頼堂蔵" in md and "[^1]" not in md and "[^3]" not in md
+    assert "[^2]: 須羽源一「歴代の千字文考察」(『書苑』3巻1号)" in md
+    # 꽉 찬 미주 (1)에 이어 붙은 (2)를 나눠 냈다
+    assert "\n(1)小川環樹" in md and "\n(3)那波利貞" in md
+    assert "# 註" in md or "## 註" in md
+    rep = out["remove"]["report"]
+    assert rep["endnotes"] == 3 and rep["footnotesLinked"] == 1
+    assert "각주 3개 중 1개만 본문과 짝지음" in _summary(tmp_path, rep)["text"]
+
+
+def test_mdclean_paren_refs_exclude_years_ranges_and_words(tmp_path):
+    """「(年代不詳)」 같은 숫자 아닌 괄호, 네 자리 해 「(1998)」, 범위 「(1513~1577)」,
+    공백 뒤 「(2)」는 참조가 아니다.
+    번호가 1부터 차례로 이어지지 않으면 「註」 아래 문단도 미주로 보지 않는다."""
+    lines = [_EN, "胡粛注(年代不詳)と李遍(1513~1577)および論文(1998)が見える。",
+             "列挙は (2) のとおり。" + _EN,
+             _EN, "終わる。", "註", "(1)第一の注。", "(2)第二の注。", "(3)第三の注。"]
+    md = _md_modes(tmp_path, [_md_text_page(1, lines)])["remove"]["markdown"]
+    assert "[^" not in md, md
+    bad = ["註", "(3)第三の注。", "(1)第一の注。", "(7)第七の注。"]
+    body = [_EN, "説である(1)。" + _EN, _EN, "終わる。"]
+    md2 = _md_modes(tmp_path, [_md_text_page(1, body + bad)])
+    assert "[^" not in md2["remove"]["markdown"]
+    assert md2["remove"]["report"]["endnotes"] == 0
+
+
+# ── 작업 화면 칸 폭 조절(2026-12-01) ──
+
+
+def test_work_columns_have_two_draggable_separators():
+    """쪽 목록 | 그림 | 글 세 칸 사이에 끌 수 있는 구분선 둘.
+    접근성 속성(role=separator·aria-valuenow·aria-valuemin·tabindex)을 갖고,
+    칸 폭은 CSS 변수(--w-list·--w-text)로 바뀐다. 좁은 화면(760px 이하)은
+    한 칸씩 보이므로 구분선을 숨긴다."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    grid = html[html.index('id="work-grid"'):html.index('class="col text"')]
+    seps = re.findall(r"<div[^>]*class=\"splitter\"[^>]*>", grid)
+    assert len(seps) == 2, seps
+    for s in seps:
+        for attr in ('role="separator"', 'aria-orientation="vertical"', 'tabindex="0"',
+                     "aria-valuenow=", "aria-valuemin=", "aria-label="):
+            assert attr in s, (attr, s)
+    # 차례: 목록 → 구분선 → 그림 → 구분선 → 글
+    order = [grid.index('class="col list"'), grid.index('id="split-list"'),
+             grid.index('class="col view"'), grid.index('id="split-text"')]
+    assert order == sorted(order)
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    work = re.search(r"\n\.work \{[^}]*\}", css).group(0)
+    assert "var(--w-list, 250px)" in work and "var(--w-text," in work, work
+    narrow = css[css.index("@media (max-width: 760px)"):]
+    assert ".splitter" in narrow and "display: none" in narrow[narrow.index(".splitter"):][:80]
+    wide = css[css.index("@media (max-width: 1100px)"):css.index("@media (max-width: 760px)")]
+    assert "var(--w-list, 220px)" in wide
+
+
+def test_work_splitter_script_limits_keys_memory_and_redraw():
+    """끌기 규칙: 최소 폭(목록 160·그림 300·글 280), ←→ 키, 두 번 눌러 기본값, localStorage 기억,
+    그림은 끌기가 끝난 뒤 한 번 다시 그린다(끄는 동안은 크기 감시의 다시 그리기를 멈춘다)."""
+    src = _strip_js_comments((WEB / "js" / "app.js").read_text(encoding="utf-8"))
+    assert "function initSplitters" in src
+    body = src[src.index("function initSplitters"):]
+    body = body[:body.index("\nfunction ")]
+    for pat in (r"list:\s*160", r"view:\s*300", r"text:\s*280"):
+        assert re.search(pat, body), pat
+    for needle in ("ArrowLeft", "ArrowRight", "dblclick", "pointerdown", "pointerup",
+                   "setPointerCapture",
+                   "aria-valuenow", "prefSet(", "prefGet(", "drawPage()"):
+        assert needle in body, needle
+    # 크기 감시: 끄는 동안은 다시 그리지 않는다
+    obs = src[src.index("new ResizeObserver"):][:200]
+    assert "splitDragging" in obs, obs
+    assert "initSplitters()" in src
+
+
+# ── 인용 블록(2026-12-01): 들여 쓴 두 줄 이상 덩어리는 「> 」, 그 줄은 제목 후보가 아니다 ──
+_QF = "本文の段落が始まり右端まで続いていて次の行へ流れる長い文である"
+
+
+def _q_page(quote_rows, tail_gap=60):
+    """본문 꽉 찬 줄 셋 + 짧은 끝 줄, 위아래가 벌어진 인용 줄들, 다시 본문 둘.
+
+    quote_rows: [(글, x0, x1, h)]
+    """
+    ls = [_md_line(_QF, 150, 200 + 40 * i, 900) for i in range(3)]
+    ls.append(_md_line("と述べている。", 150, 320, 400))
+    y = 320 + 22 + 50
+    for t, x0, x1, h in quote_rows:
+        ls.append(_md_line(t, x0, y, x1, h=h))
+        y += h + 18
+    y += tail_gap - 18
+    ls += [_md_line(_QF, 172, y, 900), _md_line("ここで終わる。", 150, y + 40, 400)]
+    return _pg(1, ls)
+
+
+def test_mdclean_indented_narrow_block_is_blockquote_not_heading(tmp_path):
+    """본문 단 왼쪽보다 1.5자 이상 들여 쓰고 줄이 좁은 연속 두 줄 이상은 인용 블록 「> 」이다.
+
+    첫 줄이 가운데쯤 놓여 홀로 선 줄로 보여도 제목(##)이 되지 않는다(사용자 보고).
+    인용 안 줄은 문단 규칙대로 잇는다(꽉 찬 줄 → 이음, 인용 오른쪽 끝 기준).
+    """
+    q1 = "孔子曰く学びて時に之を習ふ亦説ばしからずや朋有り"
+    q2 = "遠方より来たる亦楽しからずや。"
+    out = _md_modes(tmp_path, [_q_page([(q1, 300, 740, 22), (q2, 300, 520, 22)])])
+    md = out["remove"]["markdown"]
+    rep = out["remove"]["report"]
+    assert rep["headings"] == [], rep["headings"]
+    assert f"\n\n> {q1}{q2}\n\n" in md, md
+    assert len(rep["quotes"]) == 1
+    # 작은 글자 인용(폭은 넓어도 글자가 0.92배 미만)도 인용이다
+    q3 = "これは小さな活字で組まれた引用文であって右の端まで続いていく"
+    rows = [(q3, 200, 900, 18), (q3, 200, 900, 18), ("終わり。", 200, 400, 18)]
+    md2 = _md_modes(tmp_path, [_q_page(rows)])["remove"]["markdown"]
+    assert f"\n\n> {q3}{q3}終わり。\n\n" in md2, md2
+
+
+def test_mdclean_verse_quote_keeps_line_breaks(tmp_path):
+    """시구처럼 짧고 고른 줄의 인용은 줄바꿈을 지킨다(마크다운 강제 개행)."""
+    verse = ["春眠不覚暁処処聞啼鳥", "夜来風雨声花落知多少",
+             "白日依山尽黄河入海流", "欲窮千里目更上一層楼"]
+    rows = [(v, 300, 640 + 5 * (k % 2), 22) for k, v in enumerate(verse)]
+    md = _md_modes(tmp_path, [_q_page(rows)])["remove"]["markdown"]
+    assert "  \n".join(f"> {v}" for v in verse) + "\n" in md, md
+
+
+def test_mdclean_single_inset_line_is_not_blockquote(tmp_path):
+    """들여 쓴 줄 하나(절 제목·짧은 줄)는 인용이 아니다 — 두 줄 이상일 때만."""
+    md = _md_modes(tmp_path, [_q_page([("二、独立請願書の提出", 200, 450, 22)])])["remove"]
+    assert "> " not in md["markdown"]
+    assert md["report"]["quotes"] == []
+
+
+def test_mdclean_inset_numbered_list_and_hanging_entries_are_not_blockquotes(tmp_path):
+    """들여 쓴 번호 목록(목차)은 인용이 아니다.
+
+    같은 쪽에 셋 이상 되풀이되는 내어쓰기 둘째 줄(참고문헌)도 인용이 아니다.
+    """
+    toc = [("1. 들어가며 연구사 정리", 300, 640, 22), ("2. 자료와 방법의 검토", 300, 620, 22),
+           ("3. 분석 결과와 논의", 300, 600, 22)]
+    md = _md_modes(tmp_path, [_q_page(toc)])["remove"]
+    assert "> " not in md["markdown"] and md["report"]["quotes"] == []
+    # 참고문헌: 첫 줄은 왼쪽 끝, 둘째·셋째 줄은 2자 들임(크기·오른쪽 끝은 본문과 같다) — 항목 넷
+    first = "저자, 「어느 논문의 제목과 부제」, 학회지 제1호, 학회 이름, 연도, 쪽수가 이어진다"
+    second = "둘째 줄은 내어 써서 들여 놓았고 오른쪽 끝까지 꽉 차서 다음 줄로 이어진다"
+    ls = []
+    y = 200
+    for _ in range(4):
+        ls.append(_md_line(first, 150, y, 900))
+        ls.append(_md_line(second, 194, y + 40, 900))
+        ls.append(_md_line("셋째 줄도 마찬가지로 들여 놓았고 끝까지 간다", 194, y + 80, 900))
+        y += 130
+    md2 = _md_modes(tmp_path, [_pg(1, ls)])["remove"]
+    assert "> " not in md2["markdown"] and md2["report"]["quotes"] == []
+
+
+def test_mdclean_centered_small_or_sentence_line_is_not_heading(tmp_path):
+    """가운데 놓였을 뿐 크지 않은 홀로 줄이 작거나 마침표로 끝나면 제목이 아니다(옮긴 한 줄 인용).
+
+    마침표 없이 본문 크기면 지금처럼 제목이다.
+    """
+    def page(t, h):
+        ls = [_md_line(_QF, 150, 200 + 40 * i, 900) for i in range(3)]
+        ls.append(_md_line("と述べている。", 150, 320, 400))
+        ls.append(_md_line(t, 430, 400, 620, h=h))
+        ls += [_md_line(_QF, 150, 480, 900), _md_line("ここで終わる。", 150, 520, 400)]
+        return _pg(1, ls)
+    for t, h in (("大星忽墜山河震動。", 22), ("大星忽墜山河震動", 18)):
+        rep = _md_modes(tmp_path, [page(t, h)])["remove"]["report"]
+        assert rep["headings"] == [], (t, h, rep["headings"])
+    rep = _md_modes(tmp_path, [page("日記文学の問題性", 22)])["remove"]["report"]
+    assert [h["text"] for h in rep["headings"]] == ["日記文学の問題性"]
+
+
+def test_mdclean_inset_block_without_left_neighbour_is_not_blockquote(tmp_path):
+    """덩어리 앞뒤 줄이 덩어리와 거의 같은 자리(한 자 안)에서 시작하면 인용이 아니다.
+
+    왼쪽 끝 L이 흔들려 보통 문단이 들어가 보인 것이다(신상후 2015 2쪽).
+    """
+    small = "小さな字で組んだ段落の続きで右の端まで続いていく長い文である"
+    ls = [_md_line(_QF, 150, 200, 900), _md_line(_QF, 150, 240, 900)]
+    ls += [_md_line(_QF, 176, 280 + 40 * k, 900) for k in range(3)]
+    ls += [_md_line(small, 190, 400 + 36 * k, 900, h=19) for k in range(3)]
+    ls += [_md_line(_QF, 176, 510, 900), _md_line("終わる。", 176, 550, 400)]
+    md = _md_modes(tmp_path, [_pg(1, ls)])["remove"]
+    assert "> " not in md["markdown"] and md["report"]["quotes"] == []
+
+
+
+# ── 엔진 줄 종류로 구조 정하기(세로쓰기·일본어 판면, 2026-12-01) ──────────────
+# 실물: 사용자 파일 「right_page 합치기.pdf」(本邦旧伝注千字文攷, 세로 2단·표·할주·미주).
+# 좌표 규칙은 한국어 가로 논문에 맞춰져 있어 이 판면에서 표가 638자 제목, 본문 개요 목록이
+# 「각주」, 제목이 본문 뒤로 갔다. NDLOCR 엔진이 주는 줄 종류(タイトル本文·割注·キャプション,
+# 표 안 줄은 웹 판이 表組로 표시)와 읽기 차례(ORDER)를 쓴다.
+
+
+def test_ndlocr_page_carries_line_type_and_engine_order(tmp_path):
+    """NDLOCR 쪽 읽기가 줄마다 엔진 줄 종류(type)와 읽기 차례(order)를 싣는다.
+    표 상자 안 줄은 「表組」."""
+    out = _run_node_js(
+        tmp_path,
+        """
+const img = { width: 400, height: 400, data: new Uint8Array(400 * 400 * 3).fill(255) };
+const detect = async () => [
+  { classIndex: 15, confidence: 0.9, box: [10, 10, 150, 390] },
+  { classIndex: 1, confidence: 0.9, box: [20, 20, 40, 380] },
+  { classIndex: 0, confidence: 0.9, box: [200, 10, 390, 390] },
+  { classIndex: 1, confidence: 0.9, box: [210, 20, 230, 380] },
+  { classIndex: 16, confidence: 0.9, box: [340, 20, 370, 200] },
+];
+const lines = await Pl.ndlocrPage(img, { detect, read: async () => "字" });
+console.log(JSON.stringify(lines.map((l) => ({ type: l.type, order: l.order }))));
+""",
+    )
+    types = [x["type"] for x in out]
+    assert "表組" in types and "本文" in types and "タイトル本文" in types, out
+    assert all(isinstance(x["order"], int) for x in out), out
+
+
+def _tline(text, x0, y0, y1, typ="本文", order=0, w=30):
+    """엔진 줄 종류·차례가 붙은 세로 열."""
+    return {"text": text, "bbox": [x0, y0, x0 + w, y1], "type": typ, "order": order}
+
+
+def _typed_two_tiers(upper, lower, no=1):
+    """세로 2단 쪽(위 단 y 150~650, 아래 단 760~1260).
+    upper·lower = [(글, x, 종류, 차례, (y0, y1)|None, 굵기)]."""
+    lines = []
+    for items, (ty0, ty1) in ((upper, (150, 650)), (lower, (760, 1260))):
+        for t, x, typ, o, yy, w in items:
+            y0, y1 = yy or (ty0, ty1)
+            lines.append(_tline(t, x, y0, y1, typ, o, w))
+    return {"pageNo": no, "imgW": 1000, "imgH": 1400, "text": None, "lines": lines}
+
+
+_TB = "列が下までずっと続いて次の列へ渡る"
+_TT = "タイトル本文"
+
+
+def _cols(prefix, x, order, n, step=40):
+    """본문 열 n개(오른쪽 x부터 왼쪽으로, 엔진 차례 order부터)."""
+    return [(f"{prefix}{k}{_TB}", x - step * k, "本文", order + k, None, 30) for k in range(n)]
+
+
+def test_mdclean_engine_types_title_author_heading_order(tmp_path):
+    """엔진 차례로 단 사이를 오간다: 위 단 큰 제목(タイトル本文, 차례 0) → 아래 단 저자(차례 1)
+    → 위 단 절 제목 「一」(차례 2) → 본문. 좌표 순서(위 단을 다 읽고 아래 단)로는 저자가 본문
+    뒤로 갔고, 굵은 제목 열은 단 밖으로 떨어져 문서 끝에 붙었다(right_page 1쪽)."""
+    upper = [("本邦旧伝注千字文攷", 900, _TT, 0, None, 50), ("一", 860, _TT, 2, (150, 180), 30)]
+    upper += _cols("上", 820, 3, 8)
+    lower = [("山崎誠", 900, "本文", 1, (900, 1100), 30)] + _cols("下", 820, 11, 8)
+    md = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]["markdown"]
+    paras = md.strip().split("\n\n")
+    assert paras[:3] == ["# 本邦旧伝注千字文攷", "山崎誠", "# 一"], paras[:4]
+    assert md.index("上7") < md.index("下0")
+
+
+def test_mdclean_engine_long_or_sentence_title_and_table_cells(tmp_path):
+    """タイトル本文이라도 40자를 넘거나 문장부호로 끝나면 제목이 아니다(표 덩어리가 638자 제목이
+    됐다). 表組 줄은 인용 블록(줄바꿈 유지)이고, 위 칸·아래 칸이 있는 표는 칸마다 오른쪽 열부터
+    읽는다 — 엔진 차례는 두 칸 열을 섞었다(right_page 8쪽 비교표)."""
+    upper = [("表題" * 25, 900, _TT, 0, None, 30), ("C蓋此身髪四大五常。", 860, _TT, 1, None, 30)]
+    upper += _cols("上", 820, 2, 8)
+    lower = []
+    for k in range(3):
+        lower.append((f"表上{k}の欄", 900 - 40 * k, "表組", 20 + 2 * k, (760, 990), 30))
+        lower.append((f"表下{k}の欄", 900 - 40 * k, "表組", 21 + 2 * k, (1010, 1260), 30))
+    lower += _cols("下", 760, 30, 6)
+    out = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]
+    md = out["markdown"]
+    assert out["report"]["headings"] == [], out["report"]["headings"]
+    quoted = [ln[2:].strip() for ln in md.splitlines() if ln.startswith("> ")]
+    want = [f"表上{k}の欄" for k in range(3)] + [f"表下{k}の欄" for k in range(3)]
+    assert quoted == want, quoted
+
+
+def test_mdclean_inline_note_branches_read_right_first_on_vertical_pages(tmp_path):
+    """할주(割注) 두 갈래는 본문 줄 끝에 〔…〕로 붙고, 세로쓰기는 오른쪽 갈래가 먼저다 — 엔진
+    차례는 「戌」을 「壬」보다 먼저 내어 〔戌 壬〕가 됐다(right_page 2쪽 「建仁二年〔壬戌〕」)."""
+    upper = [("本云建仁二年", 900, "本文", 0, (150, 330), 30),
+             ("壬", 915, "割注", 2, (335, 365), 15), ("戌", 900, "割注", 1, (335, 365), 15)]
+    upper += _cols("上", 860, 3, 8)
+    lower = _cols("下", 860, 20, 8)
+    md = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]["markdown"]
+    assert "本云建仁二年〔壬 戌〕" in md, md
+
+
+def test_mdclean_vertical_typed_tier_reads_right_column_first(tmp_path):
+    """같은 단 안의 차례는 좌표(오른쪽 열부터)다 — 엔진은 아래 단 오른쪽 끝 본문
+    「そ以下の通り。」를 왼쪽 본문 뒤로 보내 위 단 끝 「…比較してみると凡」과 떨어졌다
+    (right_page 8쪽). 단끼리 오가는 차례는 엔진 것을 그대로 쓴다."""
+    upper = _cols("上", 900, 0, 7) + [(f"比較してみると凡{_TB}", 620, "本文", 7, None, 30)]
+    lower = [("そ以下の通り。", 900, "本文", 30, (760, 900), 30)] + _cols("下", 860, 20, 7)
+    md = _md_modes(tmp_path, [_typed_two_tiers(upper, lower)])["remove"]["markdown"]
+    assert f"比較してみると凡{_TB}そ以下の通り。" in md, md
+
+
+def test_mdclean_typed_narrow_tier_endnotes_and_ocr_bracket_heads_join(tmp_path):
+    """미주 구역: 아래 단이 위 단보다 좁아도 꽉 찬 줄은 꽉 찬 줄이다(문서 단 폭으로 재면 미주가
+    줄마다 끊겼다 — right_page 10쪽). 번호 머리를 OCR이 「〔6)」로 읽어도, 가타카나 「(イ)」여도
+    내어쓴 둘째 줄은 그 항목의 이어짐이다."""
+    body = _cols("上", 900, 0, 3)
+    body += [("次の如く例示する。", 780, "本文", 3, (150, 400), 30),
+             ("(イ)唐書房玄齢善始以終大宗十漸不克", 740, "本文", 4, None, 30),
+             ("終。則未為尽善也。", 700, "本文", 5, (180, 400), 30),
+             ("(ロ)唐書曰。弁以鹿皮為之。", 660, "本文", 6, (150, 500), 30),
+             ("註", 620, _TT, 7, (150, 175), 30)]
+    heads = ["(1)", "〔2)", "(3)", "(4)"]
+    notes = []
+    for k, head in enumerate(heads):
+        x = 900 - 80 * k
+        notes.append((f"{head}第一行の注が端まで達す", x, "本文", 10 + 2 * k, (760, 1150), 30))
+        notes.append((f"{head}の続きの行。", x - 40, "本文", 11 + 2 * k, (790, 1000), 30))
+    p1 = _typed_two_tiers(body, notes, no=2)
+    p0 = _typed_two_tiers(_cols("P1上", 900, 0, 8), _cols("P1下", 900, 10, 8), no=1)
+    md = _md_modes(tmp_path, [p0, p1])["remove"]["markdown"]
+    for head in heads:
+        assert f"{head}第一行の注が端まで達す{head}の続きの行。" in md, md
+    assert "(イ)唐書房玄齢善始以終大宗十漸不克終。則未為尽善也。" in md, md

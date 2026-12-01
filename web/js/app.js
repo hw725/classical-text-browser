@@ -2009,34 +2009,57 @@ function saveZip() {
 }
 
 /**
- * 쪽 하나를 PDF에 넣을 그림으로. 출력: { image:{jpeg,width,height,components}, pxWidth, pxHeight, ptWidth, ptHeight }
- * - 바로 선 JPEG(방향 표지 없음)은 원본 바이트를 그대로 넣는다 — 다시 압축하지 않아 화질이 그대로다.
- * - PNG·돌린 사진·PDF 쪽은 읽을 때와 같은 그림(canvas)을 JPEG(품질 0.95)로 굳힌다. 줄 상자가 그 좌표계에 있다.
- * - PDF 쪽은 원래 쪽 크기(pt)를 지킨다. 원본 PDF 쪽을 그대로 옮기지 않고 그림으로 다시 담는다(PDF 합치기 라이브러리 없이).
+ * 쪽 하나를 PDF에 넣을 원본으로. 출력: { source, pxWidth, pxHeight } — pdf-writer.js makeSearchablePdf의 쪽 입력.
+ * 화질을 잃지 않는다(2026-12-01 — 처음 판은 PNG·PDF 쪽을 JPEG 0.95로 다시 담았다):
+ * - JPEG: 원본 바이트 그대로(EXIF로 돌린 사진은 PDF 행렬로 세운다). PNG: 원본을 무손실로.
+ * - PDF 쪽: 원본 PDF의 그 쪽을 그대로 옮긴다. 줄 상자는 PDF.js가 그린 그림(canvas) 좌표라, 그 크기와 뷰포트 행렬을 같이 넘긴다.
+ *   원본 PDF를 못 여는 때(암호 등)를 위해 그린 그림을 PNG(무손실)로 함께 둔다.
  */
-async function pdfPageImage(it) {
-  // it.kind는 "image"|"pdf"다 — JPEG인지는 바이트 머리(jpegInfo)로 가린다
-  if (it.kind === "image" && (it.orient || 1) === 1) {
-    const jpeg = new Uint8Array(await it.file.arrayBuffer());
-    const info = jpegInfo(jpeg);
-    if (info && (info.components === 1 || info.components === 3)) {
-      const [ptW, ptH] = imagePageSize(info.width, info.height);
-      return { image: { jpeg, ...info }, pxWidth: info.width, pxHeight: info.height, ptWidth: ptW, ptHeight: ptH };
+async function pdfPageSource(it) {
+  const bytes = new Uint8Array(await it.file.arrayBuffer());
+  const kind = await sniffKind(it.file);
+  if (it.kind === "image" && kind === "jpeg") {
+    const info = jpegInfo(bytes);
+    if (info && [1, 3, 4].includes(info.components)) {
+      const orient = it.orient || 1;
+      const swap = orient >= 5;
+      return {
+        source: { kind: "jpeg", bytes, ...info, orient },
+        pxWidth: swap ? info.height : info.width,
+        pxHeight: swap ? info.width : info.height,
+      };
+    }
+  }
+  if (it.kind === "image" && kind === "png" && bytes.length > 24) {
+    // PNG 머리(IHDR)의 크기. 읽은 그림과 크기가 같을 때만 원본을 그대로 쓴다(방향 표지로 돌아간 PNG는 아래 무손실 그림으로)
+    const dv = new DataView(bytes.buffer, bytes.byteOffset);
+    const pw = dv.getUint32(16);
+    const ph = dv.getUint32(20);
+    if ((it.orient || 1) === 1 && (!it.rawW || (it.rawW === pw && it.rawH === ph))) {
+      return { source: { kind: "png", bytes }, pxWidth: pw, pxHeight: ph };
     }
   }
   const canvas = await pageCanvas(it);
   try {
-    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.95));
-    if (!blob) throw new Error("쪽 그림을 JPEG로 바꾸지 못했습니다.");
-    const jpeg = new Uint8Array(await blob.arrayBuffer());
-    const info = jpegInfo(jpeg) || { width: canvas.width, height: canvas.height, components: 3 };
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+    if (!blob) throw new Error("쪽 그림을 PNG로 바꾸지 못했습니다.");
+    const png = new Uint8Array(await blob.arrayBuffer());
     let [ptW, ptH] = imagePageSize(canvas.width, canvas.height);
     if (it.kind === "pdf") {
       const vp = (await state.pdfs.get(it.fileKey).getPage(it.page)).getViewport({ scale: 1 });
       ptW = Math.round(vp.width * 100) / 100;
       ptH = Math.round(vp.height * 100) / 100;
+      return {
+        source: {
+          kind: "pdf", key: it.fileKey, bytes, pageIndex: it.page - 1,
+          transform: Array.from(vp.transform), vpWidth: vp.width, vpHeight: vp.height,
+          raster: { png, ptWidth: ptW, ptHeight: ptH },
+        },
+        pxWidth: canvas.width,
+        pxHeight: canvas.height,
+      };
     }
-    return { image: { jpeg, ...info }, pxWidth: canvas.width, pxHeight: canvas.height, ptWidth: ptW, ptHeight: ptH };
+    return { source: { kind: "raster", png, ptWidth: ptW, ptHeight: ptH }, pxWidth: canvas.width, pxHeight: canvas.height };
   } finally {
     releaseCanvas(canvas);
   }
@@ -2061,14 +2084,19 @@ async function savePdf() {
     for (let i = 0; i < use.length; i++) {
       const it = use[i];
       setRunStatus(`PDF 만드는 중 — ${i + 1}/${use.length}쪽`);
-      const img = await pdfPageImage(it);
+      const img = await pdfPageSource(it);
       const { lines, placed } = pageTextLines(it.text, it.lines);
       if (!placed || lines.some((l) => !l.bbox)) unplaced += 1;
       pages.push({ ...img, vertical: isVerticalPage(it.lines), lines });
     }
-    const bytes = makeSearchablePdf(pages, { title: bundleBase(use) });
+    setRunStatus("PDF로 묶는 중…");
+    const PDFLib = await import("../vendor/pdf-lib/1.17.1/pdf-lib.esm.min.js");
+    const { bytes, fallback } = await makeSearchablePdf(pages, { title: bundleBase(use) }, PDFLib);
     download(`${bundleBase(use)}.pdf`, new Blob([bytes], { type: "application/pdf" }));
-    const notes = [`검색되는 PDF ${pages.length}쪽(${(bytes.length / 1048576).toFixed(1)}MB)을 저장했습니다.`];
+    const notes = [`검색되는 PDF ${pages.length}쪽(${(bytes.length / 1048576).toFixed(1)}MB)을 저장했습니다 — 쪽 그림은 원본 그대로입니다.`];
+    if (fallback.length) {
+      notes.push(`${fallback.length}쪽은 원본 PDF를 열 수 없어(암호 등) 읽은 그림을 무손실(PNG)로 담았습니다.`);
+    }
     if (noFile.length) notes.push(`원본 파일이 없는 ${noFile.length}쪽은 뺐습니다(같은 파일을 다시 올리면 넣을 수 있습니다).`);
     if (unplaced) notes.push(`${unplaced}쪽은 줄 자리를 몰라(줄 수를 바꿨거나 LLM 판독) 글자를 쪽 위에 고르게 놓았습니다 — 찾기·복사는 됩니다.`);
     setRunStatus(notes.join(" "));
@@ -2590,6 +2618,110 @@ async function restoreKind() {
   selectKind(k);
 }
 
+// ── 작업 화면 칸 폭 조절 ──
+// 쪽 목록 | 그림 | 글 세 칸 사이 구분선 둘을 끌어(또는 ←→ 키) 폭을 바꾼다. 끈 폭은 .work의 CSS 변수 --w-list·--w-text(px)로
+// 넣고 이 브라우저에 기억한다. 두 번 누르면 기본값(CSS에 적힌 폭)으로 돌아간다. 그림은 끄는 동안 다시 그리지 않고 끝난 뒤
+// 한 번 그린다 — 쪽 이미지를 매 움직임마다 다시 그리면 끌기가 끊긴다
+const SPLIT_PREF = "ctb-web.split";
+let splitDragging = false;
+
+function initSplitters() {
+  const grid = $("work-grid");
+  // 칸마다 가장 좁은 폭(px) — 목록은 쪽 번호와 이름 앞머리, 그림은 쪽을 알아볼 만큼, 글은 단추 줄이 접히지 않을 만큼
+  const MIN = { list: 160, view: 300, text: 280 };
+  const STEP = 16; // ←→ 한 번에 움직이는 폭
+  const widths = { list: 0, text: 0 }; // 0 = 기본값(CSS)
+  try {
+    const saved = JSON.parse(prefGet(SPLIT_PREF) || "{}");
+    for (const k of ["list", "text"]) if (Number.isFinite(saved[k]) && saved[k] > 0) widths[k] = saved[k];
+  } catch {
+    /* 기억이 깨졌으면 기본값으로 */
+  }
+  const colW = (cls) => grid.querySelector(`.col.${cls}`).getBoundingClientRect().width;
+  // 끌 수 있는 가장 넓은 폭: 전체에서 구분선 둘(12px)·그림 최소 폭·다른 칸 폭을 뺀 것
+  const maxOf = (which) => {
+    const other = which === "list" ? colW("text") : colW("list");
+    return Math.max(MIN[which], grid.getBoundingClientRect().width - 12 - MIN.view - other);
+  };
+  const clamp = (which, px) => Math.round(Math.max(MIN[which], Math.min(maxOf(which), px)));
+  const seps = { list: $("split-list"), text: $("split-text") };
+  const showAria = () => {
+    for (const k of ["list", "text"]) {
+      seps[k].setAttribute("aria-valuenow", String(Math.round(colW(k))));
+      seps[k].setAttribute("aria-valuemin", String(MIN[k]));
+      seps[k].setAttribute("aria-valuemax", String(Math.round(maxOf(k))));
+    }
+  };
+  const apply = () => {
+    for (const k of ["list", "text"]) {
+      if (widths[k]) grid.style.setProperty(`--w-${k}`, `${widths[k]}px`);
+      else grid.style.removeProperty(`--w-${k}`);
+    }
+    showAria();
+  };
+  const save = () => prefSet(SPLIT_PREF, JSON.stringify(widths));
+  for (const which of ["list", "text"]) {
+    const sep = seps[which];
+    // 목록은 구분선을 오른쪽으로 끌면 넓어지고, 글 칸은 왼쪽으로 끌면 넓어진다
+    const sign = which === "list" ? 1 : -1;
+    let startX = 0;
+    let startW = 0;
+    sep.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      sep.setPointerCapture(e.pointerId);
+      startX = e.clientX;
+      startW = colW(which);
+      splitDragging = true;
+      sep.classList.add("dragging");
+      grid.classList.add("resizing");
+    });
+    sep.addEventListener("pointermove", (e) => {
+      if (!splitDragging || !sep.hasPointerCapture(e.pointerId)) return;
+      widths[which] = clamp(which, startW + sign * (e.clientX - startX));
+      apply();
+    });
+    const end = (e) => {
+      if (!sep.hasPointerCapture(e.pointerId)) return;
+      sep.releasePointerCapture(e.pointerId);
+      splitDragging = false;
+      sep.classList.remove("dragging");
+      grid.classList.remove("resizing");
+      save();
+      drawPage(); // 끌기가 끝난 뒤 그림을 새 폭에 맞춰 한 번 다시 그린다
+    };
+    sep.addEventListener("pointerup", end);
+    sep.addEventListener("pointercancel", end);
+    sep.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      widths[which] = clamp(which, colW(which) + sign * dir * STEP);
+      apply();
+      save();
+    });
+    // 작업 화면이 처음 열릴 때는 칸 폭이 0이었다 — 구분선에 닿으면 읽어 주는 값을 지금 폭으로 고친다
+    sep.addEventListener("focus", showAria);
+    sep.addEventListener("pointerenter", showAria);
+    // 두 번 눌러 기본값으로
+    sep.addEventListener("dblclick", () => {
+      widths[which] = 0;
+      apply();
+      save();
+      drawPage();
+    });
+  }
+  // 창이 좁아지면 기억한 폭이 그림 칸을 밀어내지 않게 다시 죈다(기억한 값은 그대로 — 창을 넓히면 돌아온다)
+  window.addEventListener("resize", () => {
+    if (getComputedStyle(grid).display !== "grid") return;
+    for (const k of ["list", "text"]) {
+      if (widths[k]) grid.style.setProperty(`--w-${k}`, `${Math.min(widths[k], Math.round(maxOf(k)))}px`);
+    }
+    showAria();
+  });
+  apply();
+}
+
 function wire() {
   renderKinds();
   const input = $("file-input");
@@ -2734,8 +2866,11 @@ function wire() {
   let resizeTimer = 0;
   new ResizeObserver(() => {
     clearTimeout(resizeTimer);
+    // 칸 구분선을 끄는 동안은 다시 그리지 않는다 — 끌기가 끝나면 initSplitters가 한 번 그린다
+    if (splitDragging) return;
     resizeTimer = setTimeout(drawPage, 80);
   }).observe($("stage"));
+  initSplitters();
   syncToolbar();
   restore();
   restoreKind();

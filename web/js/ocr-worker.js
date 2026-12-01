@@ -28,6 +28,7 @@ import {
   rtmdetPreprocess,
 } from "./engine/pipeline.js";
 import { paddlePage } from "./engine/paddle.js";
+import { addCharBoxes } from "./engine/charbox.js";
 
 ort.env.wasm.wasmPaths = new URL("../vendor/onnxruntime-web/1.31.1/", import.meta.url).href;
 ort.env.wasm.proxy = false; // 이미 Worker 안이다
@@ -236,9 +237,11 @@ async function runPage({ id, image }) {
       { ...state.engine.det },
     );
     // 줄 상자(축에 나란한 bbox)·글·확신도. 네 꼭짓점(box)도 둔다 — 기울어진 줄을 내보낼 때 쓴다.
-    lines = found.map((l) => ({ text: l.text, conf: l.conf, bbox: l.bbox, box: l.box, score: l.score }));
+    lines = found.map((l) => ({ text: l.text, conf: l.conf, ctc: l.ctc, bbox: l.bbox, box: l.box, score: l.score }));
   } else if (state.engine.id === "ndlocr") lines = await ndlocrPage(img, run, onProgress);
   else lines = await kotenPage(img, run, onProgress);
+  // 글자 상자(cb)와 그 방법(cbm): CTC 자리 > 먹 분포 > 균등 분할 — 그림이 여기 있을 때 한 번 정한다
+  lines = addCharBoxes(lines, img);
   const total = performance.now() - t0;
   return {
     lines,

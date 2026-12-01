@@ -329,7 +329,36 @@ export async function ndlocrPage(img, run, onProgress) {
   }
   const crops = lines.map((l) => cropPy(img, l.x, l.y, l.x + l.w, l.y + l.h));
   const texts = await cascadeRecognize(lines, crops, run.read, onProgress);
-  return lines.map((l, i) => ({ text: texts[i].text, conf: texts[i].conf, bbox: [l.x, l.y, l.x + l.w, l.y + l.h] }));
+  const kinds = lineKinds(root);
+  return lines.map((l, i) => {
+    const k = kinds.get(l.el) || {};
+    const ord = parseInt(l.el.attrs.ORDER, 10);
+    return {
+      text: texts[i].text,
+      conf: texts[i].conf,
+      bbox: [l.x, l.y, l.x + l.w, l.y + l.h],
+      // 정리본(mdclean)이 구조 판정에 쓰는 엔진 판정 — 줄 종류(本文·タイトル本文·割注·頭注·キャプション, 표 안이면 表組)와
+      // 엔진 읽기 차례. 웹 판 브라우저 상태에만 있고 L2 스키마에는 싣지 않는다(D-162 덧붙임, 2026-12-01)
+      type: k.type || l.el.attrs.TYPE || null,
+      order: Number.isNaN(ord) ? i : ord,
+    };
+  });
+}
+
+/**
+ * 나무에서 LINE마다 종류를 정한다. 표(BLOCK TYPE=表組) 안의 줄은 줄 자체 종류와 상관없이 「表組」 — 표 칸 글은
+ * 제목·본문 문단으로 다루면 안 된다(right_page 8쪽 표가 638자 제목이 됐다).
+ * 입력: convertToTree의 PAGE. 출력: Map(LINE 마디 → { type })
+ */
+function lineKinds(root) {
+  const out = new Map();
+  const walk = (node, inTable) => {
+    const t = inTable || (node.tag === "BLOCK" && node.attrs.TYPE === "表組");
+    if (node.tag === "LINE") out.set(node, { type: t ? "表組" : node.attrs.TYPE || null });
+    for (const c of node.children || []) walk(c, t);
+  };
+  walk(root, false);
+  return out;
 }
 
 /** 인식기 답을 { text, conf }로 맞춘다 — 가짜 실행기(시험)는 글만 돌려줄 수 있다. 글만 오면 확신도는 비운다(null). */
