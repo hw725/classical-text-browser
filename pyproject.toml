@@ -137,13 +137,12 @@ classical = [
 # Linux도 torch 1,550 + nvidia-* 2,742 + triton 440 ≈ 4.7GB로 비슷하다.
 # 원본: https://github.com/ndl-lab/ndlkotenocr_cli (CC BY 4.0, National Diet Library, Japan)
 classical-gpu = [
-    # Windows는 cu130(B-086) — 아래 [tool.uv.sources]의 주석.
-    # Linux 상한 <2.8은 그대로다: torch 2.7.x+cu126의 nvidia-* 핀이 paddlepaddle-gpu 3.3.1(cu126)과
-    # 같아야 한 환경에서 의존성 해석이 성립한다(2026-08-20). Linux의 CUDA 13 이전은 재지 않았다.
-    "torch>=2.14.1; sys_platform == 'win32'",
-    "torch>=2.6.0,<2.8; sys_platform != 'win32'",
-    "torchvision>=0.29.1; sys_platform == 'win32'",
-    "torchvision>=0.21.0; sys_platform != 'win32'",
+    # Windows·Linux는 cu130(B-086, D-164·D-165) — 아래 [tool.uv.sources]의 주석.
+    # macOS는 CUDA가 없어 옛 하한 그대로다.
+    "torch>=2.14.1; sys_platform == 'win32' or sys_platform == 'linux'",
+    "torch>=2.6.0,<2.8; sys_platform == 'darwin'",
+    "torchvision>=0.29.1; sys_platform == 'win32' or sys_platform == 'linux'",
+    "torchvision>=0.21.0; sys_platform == 'darwin'",
     "transformers>=4.47.0",
     "onnxruntime>=1.20.0",
     "opencv-contrib-python>=4.8.0",  # headless판과 섞지 말 것 — 아래 주석 참조
@@ -258,10 +257,10 @@ explicit = true
 
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
-  { index = "pytorch-cu126", marker = "sys_platform != 'win32'" },
+  { index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+  { index = "pytorch-cu126", marker = "sys_platform == 'darwin'" },
 ]
 torchvision = [
-  { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
-  { index = "pytorch-cu126", marker = "sys_platform != 'win32'" },
+  { index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+  { index = "pytorch-cu126", marker = "sys_platform == 'darwin'" },
 ]
