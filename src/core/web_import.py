@@ -197,7 +197,8 @@ def prepare_parts(bundle: Bundle, tmp_dir: Path) -> tuple[list[dict], list[str]]
                 raise WebBundleError(
                     f"{src}은(는) {page_count}쪽인데 manifest가 {bad}쪽을 가리킵니다."
                 )
-            label = Path(part.get("name") or f"{pid}.pdf").stem
+            # 권 이름(표시용). 파일 이름이 아니다 — 원본 이름이 없으면 웹 판 권 id 를 그대로
+            label = Path(part.get("name") or "").stem or str(pid)
         else:
             # 이미지 권 — 쪽 번호 1..n 차례대로 한 권의 PDF 로.
             # 그림이 빠진 쪽은 빈 쪽으로 자리를 지킨다
