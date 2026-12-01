@@ -19,6 +19,26 @@ LIBRARY_PATH="${1:-}"
 # 서버 포트: 두 번째 인자 또는 기본값 (사용 중이면 자동으로 다음 포트 시도)
 PORT="${2:-8000}"
 
+# ── 실행 환경 고르기 (D-078·D-165) ────────────────
+# NVIDIA GPU가 보이고 .venv-gpu에서 torch가 뜨면 그 파이썬을 **직접** 부른다. 아니면 .venv(CPU)를
+# uv run으로. start_server.bat과 같은 규칙이다 — 그동안 이 스크립트에는 이 단계가 없어 Linux에서
+# GPU 환경을 만들어도 쓰이지 않았고, .venv에 GPU torch를 깔면 자동 업데이트의 uv sync가 지웠다.
+#
+# .venv-gpu에 uv run을 쓰지 않는 이유: 실행 전에 락 기준으로 환경을 되돌려 GPU 판을 지운다.
+# Linux의 .venv-gpu는 torch(CUDA 13) + onnxruntime-gpu + PaddleOCR(CPU)다. paddlepaddle-gpu는
+# torch와 한 환경에 들지 않아(nccl·cuDNN 고정 충돌) PaddleOCR은 CPU로 같은 프로세스에서 돈다 —
+# Windows처럼 워커 프로세스를 따로 띄우지 않는다(CTB_PADDLE_PYTHON을 두지 않는다).
+APP_PY=(uv run python)
+if [ -x ".venv-gpu/bin/python" ] && command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    if .venv-gpu/bin/python -c "import torch" >/dev/null 2>&1; then
+        APP_PY=(.venv-gpu/bin/python)
+        echo "[Env] NVIDIA GPU detected - using .venv-gpu"
+    else
+        echo "[Env] .venv-gpu에서 torch가 뜨지 않아 .venv(CPU)로 갑니다."
+        echo "      까닭은 doctor로 봅니다: uv run python scripts/doctor.py"
+    fi
+fi
+
 # ── 서고 확인 ─────────────────────────────────
 if [ -n "$LIBRARY_PATH" ] && [ ! -f "$LIBRARY_PATH/library_manifest.json" ]; then
     echo "[오류] 서고를 찾을 수 없습니다: $LIBRARY_PATH"
@@ -99,7 +119,7 @@ echo ""
 # 있거나 오프라인이거나 CTB_NO_AUTO_UPDATE=1이면 건너뛴다. zip 설치는 먼저 git 사본으로 바꾼다.
 if [ -z "${CTB_NO_AUTO_UPDATE:-}" ]; then
     echo "[update] 새 판 확인 중..."
-    uv run python -c "import sys; sys.path.insert(0, 'src'); from core.updater import auto_update_cli; auto_update_cli()" || true
+    "${APP_PY[@]}" -c "import sys; sys.path.insert(0, 'src'); from core.updater import auto_update_cli; auto_update_cli()" || true
 fi
 
 # ── 브라우저 자동 열기 (2초 후) ────────────────
@@ -117,7 +137,7 @@ fi
 
 # ── 서버 실행 ─────────────────────────────────
 if [ -n "$LIBRARY_PATH" ]; then
-    uv run python -m app serve --library "$LIBRARY_PATH" --port "$PORT"
+    "${APP_PY[@]}" -m app serve --library "$LIBRARY_PATH" --port "$PORT"
 else
-    uv run python -m app serve --port "$PORT"
+    "${APP_PY[@]}" -m app serve --port "$PORT"
 fi
