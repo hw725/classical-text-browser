@@ -9887,7 +9887,7 @@ PNG는 무손실, PDF 쪽은 pdf-lib(1.17.1, `web/vendor/pdf-lib`)로 원본 PDF
 
 1. **Windows: torch 2.14.1+cu130·torchvision 0.29.1+cu130·paddlepaddle-gpu 3.4.0(cu130)·onnxruntime-gpu 1.32.0.** `pyproject.toml`의
    torch 인덱스를 `pytorch-cu130`으로, torch·torchvision 하한을 Windows만 올렸다. **Linux는 cu126(torch <2.8) 그대로다** — 이 PC에서
-   잴 수 없어서다(B-086 ③). paddle 판은 잠금 밖이라 user-guide 7-A.6-2의 재생성 명령에 있다.
+   잴 수 없어서다(B-086 ③). → **D-165가 뒤집었다**: WSL로 재서 Linux도 cu130으로 옮겼다. paddle 판은 잠금 밖이라 user-guide 7-A.6-2의 재생성 명령에 있다.
 2. **paddle 3.4.0의 DLL 폴더는 `ocr/cuda_dlls.py`가 넣는다.** CUDA 13 공용 패키지는 DLL을 `nvidia/cu13/bin/x86_64/`에 까는데
    paddle은 옛 자리를 보고 `cublas64_13.dll`(오류 코드 126)로 GPU 연산에 실패한다. paddle을 import하기 **전**에 그 폴더를
    `add_dll_directory`와 PATH **끝**에 넣는다 — `paddle_worker.py` 맨 앞(인식·줄 검출 워커가 모두 이 모듈로 뜬다)과
@@ -9932,3 +9932,52 @@ torch와 paddle을 한 줄에서 import해 WinError 127로 죽었다 — 따로 
 **시험.** `tests/test_cuda13_migration.py` — DLL 폴더 찾기·PATH 끝에 붙이기·없으면 아무것도 안 하기, 워커가 paddle보다 먼저
 부르기(AST), 드라이버 판정(옛 드라이버+cu130은 고칠 것, 새 드라이버·옛 스택·모름은 조용), Full 엔진 RTMDet의 `device=ort_device()`
 (고치기 전 실패 확인).
+
+
+## D-165: Linux·표점 Docker도 CUDA 13 — Linux PaddleOCR은 CPU, start_server.sh가 .venv-gpu를 고른다 (2026-12-01)
+
+**상황.** D-164는 Linux를 cu126에 남기고 《이 PC에서 잴 수 없어서》라고 적었다. 사용자는 CUDA 13 이전 전체를 요청했고, 범위를
+줄인 것을 착수 전에도 릴리스 전에도 묻지 않았다. WSL(Ubuntu, 드라이버 580.97, 파이썬 3.12.3)로 재 보니 잴 수 있었고, 재는 동안
+Linux 경로에 이전과 상관없이 있던 결함 넷이 함께 나왔다.
+
+**결정.**
+
+1. **Linux torch도 2.14.1+cu130.** `[tool.uv.sources]`의 cu130 표지에 Linux를 넣었다. macOS만 cu126(CUDA가 없어 CPU 휠, <2.8).
+2. **Linux torch의 CUDA 런타임을 `classical-gpu`에 직접 적는다** — `cuda-toolkit[…]==13.0.3`·`nvidia-cudnn-cu13==9.24.0.43`·
+   `nvidia-nccl-cu13==2.30.7`·`nvidia-nvshmem-cu13==3.4.5`·`triton~=3.8.0` 등, 그 휠 METADATA 그대로. uv는 한 판의 휠 메타데이터를
+   하나로 보는데 이 판의 Windows 휠에는 Linux 요구가 없어 lock에서 통째로 빠졌고, Linux에서 `import torch`가
+   `libnvshmem_host.so.3` 없음으로 죽었다. torch를 올리면 이 고정도 함께 고친다 — `test_linux_torch_runtime_pins_are_in_lock_and_match_torch`가
+   cu130 torch 판이 바뀌면 깨진다.
+3. **Linux에서 PaddleOCR은 CPU다.** paddlepaddle-gpu의 cu130 판(3.2.2~3.4.0)은 torch 2.9~2.14의 cu130 판 어느 것과도 nccl·cuDNN·
+   cuda-toolkit·cublas 정확 고정이 어긋나 한 환경에 들지 않는다(`uv pip compile --python-platform x86_64-manylinux_2_28`로 15조합 전부
+   《No solution》. 예: torch 2.14.1 × paddle 3.4.0은 cuda-toolkit 13.0.3 vs 13.0.2). Windows는 휠이 DLL을 동봉해 이 충돌이 없다.
+   Linux의 `.venv-gpu`는 torch + onnxruntime-gpu 1.32.0 + paddlepaddle(CPU)이고, paddle은 torch와 **같은 프로세스**에서 돈다
+   (Linux에는 Windows의 DLL 충돌이 없다 — `import torch, paddle` 확인). 그래서 Linux는 `CTB_PADDLE_PYTHON`을 두지 않는다.
+4. **`start_server.sh`가 `.venv-gpu`를 고른다** — `nvidia-smi -L`이 되고 `.venv-gpu/bin/python`에서 torch가 뜨면 그 파이썬을 직접
+   부르고, 아니면 `uv run`(.venv). 그동안 이 단계가 없어 Linux에서 GPU 환경을 만들어도 쓰이지 않았고, `.venv`에 GPU torch를 깔면
+   자동 업데이트의 `uv sync`가 지웠다(`core/extras.py`의 `BLOCKED_EXTRAS`). doctor의 《.venv에 torch가 있다》 경고는 Windows만 낸다.
+5. **OneDNN 우회(`FLAGS_use_mkldnn=0`·`enable_mkldnn=False`)를 OS를 가리지 않고 건다.** Windows만 걸어 두어, Linux의 paddlepaddle
+   3.3.1 CPU가 실제 그림에서 `ConvertPirAttribute2RuntimeAttribute not support`로 PaddleOCR 인식에 실패하고 있었다.
+6. **`install.sh`·`start_server.sh`에 git 실행 비트(100755).** 둘 다 100644여서 안내대로 `./install.sh`를 치면 `Permission denied`였다.
+7. **표점 Docker 베이스를 `pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime`으로.** 이 베이스부터 시스템 파이썬이 PEP 668로 잠겨
+   `pip install`이 거부되므로 Dockerfile에 `PIP_BREAK_SYSTEM_PACKAGES=1`을 둔다(옛 pip는 무시 — 다른 베이스에도 안전).
+8. **`scripts/gpu_smoke.py`** — 워커 파이썬 `.venv/Scripts/python.exe`를 Windows에서만 두고(Linux에서 없는 파이썬을 워커로 잡아
+   PaddleOCR이 《사용 불가》로 나왔다), 사용 불가 이유를 엔진에서 읽는다.
+
+**확인(2026-12-01, WSL Ubuntu·RTX 3070 Ti Laptop·드라이버 580.97, 浩齋辰巳日錄 권2 4쪽, `gpu_smoke.py`).**
+
+| 엔진 | Linux `.venv`(classical-gpu) | Linux `.venv-gpu`(안내서 명령) |
+|---|---|---|
+| NDL古典籍 Full | RTMDet CPU·TrOCR CUDA | 둘 다 CUDA (1.78s) |
+| NDL古典籍 Lite | CPU | RTMDet·PARSeq CUDA (1.55s) |
+| NDLOCR-Lite 2.0.0 | CPU | 탐지기·인식기 넷 CUDA |
+| PaddleOCR | CPU — 5항 전에는 실패 | CPU (24줄, 66s — 첫 모델 적재 포함) |
+| みんなで翻刻 | 설치 안 함(extra 밖) | 설치 안 함 |
+
+`start_server.sh`(사본, `CTB_CONFIG_DIR` 임시 폴더): 「[Env] NVIDIA GPU detected - using .venv-gpu」, 서버 프로세스
+`.venv-gpu/bin/python -m app serve`. doctor: 권고 없음. 표점 Docker(CUDA 13): 컨테이너 안 torch 2.14.1+cu130·CUDA True,
+v2.5 가중치로 `/punctuate` 200 — 첫 호출 100초(모델 적재), 둘째 0.02초, 결과 `學而時習之,不亦說乎?…`.
+
+**재지 않은 것.** 실제 Linux 기계(WSL만), macOS, Linux PaddleOCR CPU의 긴 배치, みんなで翻刻 Linux GPU.
+
+**배포.** 사용자 결정으로 판 번호를 올리지 않고 v1.5.0 태그를 이 커밋으로 옮긴다. 설치 파일(`CTB-Setup.exe`)은 바뀌지 않았다.
