@@ -2051,7 +2051,7 @@ OCR 엔진 드롭다운에 「PaddleOCR (사용 불가)」가 뜨거나 서버�
 - `.venv`의 **PaddleOCR 워커 ping** — GPU 환경에서 PaddleOCR이 실제로 도는 자식 프로세스를
   직접 띄워 봅니다. 엔진 목록은 ✓인데 화면에서는 사용 불가인 경우(`.venv`에 GPU torch가 잘못
   들어간 경우가 그렇습니다)를 여기서 잡고, 《고칠 것: `uv sync`》로 안내합니다
-- `.venv-gpu`의 **PaddleOCR GPU 워커 ping** — 서버가 실제로 쓰는 워커(같은 `.venv-gpu` 파이썬, torch 차단)를
+- (Windows) `.venv-gpu`의 **PaddleOCR GPU 워커 ping** — 서버가 실제로 쓰는 워커(같은 `.venv-gpu` 파이썬, torch 차단)를
   띄워 GPU로 뜨는지 봅니다. 《✓ paddle GPU 워커 ping (…, GPU)》면 PaddleOCR이 GPU로 돕니다. 안 뜨면 CPU로
   내려간다고 《참고》로 알립니다
 - **권고**: 예를 들어 「.venv-gpu의 파이썬이 3.13이라 PaddleOCR을 쓸 수 없습니다. 지우거나 이름을
@@ -2060,7 +2060,10 @@ OCR 엔진 드롭다운에 「PaddleOCR (사용 불가)」가 뜨거나 서버�
 **GPU에서 네 계열이 다 돕니다**(2026-09-10 실측): torch(NDL古典籍 Full), onnxruntime GPU판(みんなで翻刻·古典籍 Lite·
 NDLOCR), PaddleOCR GPU판 — 한 PC에서 충돌 없이. 다만 아래 둘은 지켜야 합니다.
 
-**torch와 paddle은 한 프로세스에 같이 못 올립니다**(cuDNN DLL 판이 달라 뒤에 읽히는 쪽이 죽습니다). 그래서
+아래 두 단락(PaddleOCR GPU 워커)은 **Windows** 이야기입니다. Linux는 PaddleOCR이 CPU로 서버와 같은 프로세스에서
+돌아 워커를 쓰지 않습니다 — doctor에 GPU 워커 ping이 없거나 PaddleOCR이 CPU로 나와도 정상입니다(D-165).
+
+**Windows에서는 torch와 paddle을 한 프로세스에 같이 못 올립니다**(cuDNN DLL 판이 달라 뒤에 읽히는 쪽이 죽습니다). 그래서
 서버는 `.venv-gpu`에서 뜨고 PaddleOCR만 별도 자식 프로세스로 돌립니다 — 먼저 같은 `.venv-gpu` 파이썬에서 torch를
 막고 띄워 **GPU로**, 그게 안 뜨면 `.venv`(CPU)로(D-091). 충돌은 《한 프로세스》의 일이라 두 엔진 모두 GPU를 씁니다.
 **torch는 지우지 마세요** — NDL古典籍 Full이 씁니다. PaddleOCR이 어디서 도는지는 엔진 드롭다운의 PaddleOCR

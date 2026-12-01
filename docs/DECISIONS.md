@@ -9955,7 +9955,8 @@ Linux 경로에 이전과 상관없이 있던 결함 넷이 함께 나왔다.
    (Linux에는 Windows의 DLL 충돌이 없다 — `import torch, paddle` 확인). 그래서 Linux는 `CTB_PADDLE_PYTHON`을 두지 않는다.
 4. **`start_server.sh`가 `.venv-gpu`를 고른다** — `nvidia-smi -L`이 되고 `.venv-gpu/bin/python`에서 torch가 뜨면 그 파이썬을 직접
    부르고, 아니면 `uv run`(.venv). 그동안 이 단계가 없어 Linux에서 GPU 환경을 만들어도 쓰이지 않았고, `.venv`에 GPU torch를 깔면
-   자동 업데이트의 `uv sync`가 지웠다(`core/extras.py`의 `BLOCKED_EXTRAS`). doctor의 《.venv에 torch가 있다》 경고는 Windows만 낸다.
+   자동 업데이트의 `uv sync`가 지웠다(`core/extras.py`의 `BLOCKED_EXTRAS`). doctor의 《.venv에 torch가 있다》 경고는 모든 OS에서 낸다(처음엔 Windows만 냈다가 Codex 리뷰로 되돌렸다 —
+   BLOCKED_EXTRAS가 OS를 가리지 않으므로 Linux의 .venv torch도 지워진다).
 5. **OneDNN 우회(`FLAGS_use_mkldnn=0`·`enable_mkldnn=False`)를 OS를 가리지 않고 건다.** Windows만 걸어 두어, Linux의 paddlepaddle
    3.3.1 CPU가 실제 그림에서 `ConvertPirAttribute2RuntimeAttribute not support`로 PaddleOCR 인식에 실패하고 있었다.
 6. **`install.sh`·`start_server.sh`에 git 실행 비트(100755).** 둘 다 100644여서 안내대로 `./install.sh`를 치면 `Permission denied`였다.

@@ -567,9 +567,9 @@ def recommend(report: dict) -> list[dict]:
             )
         else:
             recs.append({"level": "fix", "text": f".venv: PaddleOCR 워커 ping 실패 — {why}"})
-    # Windows만 — Linux·macOS의 start_server.sh는 .venv-gpu를 쓰지 않고 .venv 하나로 돌아,
-    # 그쪽의 GPU torch는 .venv에 classical-gpu extra로 들어가는 것이 정상이다(D-165).
-    if is_windows and venv and venv.get("python_path") and "torch" in venv.get("packages", {}):
+    # 모든 OS — Linux도 start_server.sh가 .venv-gpu를 고르고(D-165), .venv에 넣은 torch는
+    # 자동 업데이트의 `uv sync`가 지운다(core/extras.py BLOCKED_EXTRAS는 OS를 가리지 않는다).
+    if venv and venv.get("python_path") and "torch" in venv.get("packages", {}):
         recs.append(
             {
                 "level": "warn",

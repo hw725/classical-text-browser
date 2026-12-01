@@ -90,12 +90,13 @@ def _device(engine, before_sessions: dict, before_torch: int) -> str:
     return " ".join(parts) or "알 수 없음(cpu로 보임)"
 
 
-def _reason(reg, eid: str) -> str:
-    """엔진이 사용 불가인 이유. list_engines() 항목에는 이유가 없어 엔진의 _unavailable_reason을 읽는다."""
-    try:
-        return getattr(reg.get_engine(eid), "_unavailable_reason", None) or "이유 없음"
-    except Exception as exc:  # noqa: BLE001
-        return f"이유 없음({type(exc).__name__})"
+def _reason(item: dict) -> str:
+    """엔진이 사용 불가인 이유 — list_engines() 항목의 `unavailable_reason`(ocr/base.py::get_info).
+
+    처음엔 reg.get_engine()으로 엔진을 꺼내 읽었는데, 레지스트리는 사용 불가 엔진에 예외를 던져
+    이유가 언제나 《이유 없음(OcrEngineUnavailableError)》로 사라졌다(Codex 리뷰 2026-12-01).
+    """
+    return item.get("unavailable_reason") or "이유 없음"
 
 
 def run(args) -> dict:
@@ -124,7 +125,7 @@ def run(args) -> dict:
             report["engines"][eid] = {
                 "ok": False,
                 "status": "unavailable",
-                "error": f"사용 불가: {_reason(reg, eid)}"[:300],
+                "error": f"사용 불가: {_reason(item)}"[:300],
             }
             print(eid, report["engines"][eid], flush=True)
             continue

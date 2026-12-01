@@ -239,3 +239,20 @@ def test_linux_torch_runtime_pins_are_in_lock_and_match_torch():
         assert any(Version(v) == Version(ver) for v in have), (
             f"lock에 {name}=={ver}가 없다(있는 판: {sorted(have)})"
         )
+
+    # `==`가 아닌 범위 고정(triton~=·cuda-bindings>=,<)도 lock에 그 범위의 판이 있어야 한다.
+    # 위 _linux_pins()는 `==`만 모아 이 둘이 lock에서 빠져도 초록이었다(Codex 리뷰 2026-12-01).
+    from packaging.requirements import Requirement
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    ranged = {}
+    for spec in data["project"]["optional-dependencies"]["classical-gpu"]:
+        req = Requirement(spec)
+        if req.marker and "linux" in str(req.marker) and "win32" not in str(req.marker):
+            ranged[req.name] = req.specifier
+    for name in ("triton", "cuda-bindings"):
+        assert name in ranged, f"{name} Linux 고정이 pyproject에 없다"
+        have = by_name.get(name, set())
+        assert any(Version(v) in ranged[name] for v in have), (
+            f"lock에 {name}{ranged[name]}에 맞는 판이 없다(있는 판: {sorted(have)})"
+        )
