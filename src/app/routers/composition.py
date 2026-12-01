@@ -15,6 +15,7 @@
           보고 해석했는가》를 가리킨다(fork/upstream).
 """
 
+import json
 import logging
 
 from fastapi import APIRouter, BackgroundTasks, Query
@@ -87,6 +88,9 @@ class SegmentationApplyRequest(BaseModel):
     rules: dict | None = None
     # dry_run: 무엇을 세우고 무엇을 지울지 세기만 한다(확인창의 숫자). 아무것도 쓰지 않는다.
     dry_run: bool = False
+    # D-167: 미리 본 때의 지문(`segmentation/auto` preview가 준 `base`). 주면 저장 직전 지금의
+    # 경계·규칙·확정본과 견주어 다르면 409로 거절한다 — 낡은 미리 보기로 남의 수정을 덮지 않게.
+    base: str | None = None
 
 
 class SegmentationAutoRequest(BaseModel):
@@ -101,6 +105,10 @@ class SegmentationAutoRequest(BaseModel):
     # 편성 탭 목차 줄(D-116): 껐으면 목차 감지·대조·LLM을 모두 건너뛰고, 쪽을 적었으면 그 쪽을 쓴다
     use_toc: bool = True
     toc_pages: list[int] | None = None
+    # D-167: True면 아무것도 저장하지 않는다 — 규칙도, 경계도. 세울 구간·지울 경계·제안 규칙·
+    # 지문(base)을 돌려주고, 화면이 사람의 확인을 받은 뒤 `segmentation/apply`로 저장한다.
+    # 미리 보기는 손으로 넣은 경계를 지울 대상에 넣지 않는다(replace="proposal" 기준).
+    preview: bool = False
 
 
 class SegmentationSignalsRequest(BaseModel):
@@ -228,10 +236,43 @@ class SplitUnitRequest(BaseModel):
 
 
 class ResetCompositionRequest(BaseModel):
-    """편성 리셋 요청 본문."""
+    """편성 리셋 요청 본문.
+
+    scope="listed"(기본): unit_ids에 든 것만 deprecated로 돌린다(예전 동작).
+    scope="auto"(D-167 「처음부터 다시」): 이 권에서 자동으로 생긴(제안에서 온) 경계만 전부
+    돌린다 — 손으로 넣은 경계는 남긴다(사용자 결정 2026-12-01). unit_ids는 보지 않는다.
+    """
 
     part_id: str
-    unit_ids: list[str]  # deprecated로 전환할 단위 ID 목록
+    unit_ids: list[str] = []  # deprecated로 전환할 단위 ID 목록
+    scope: str = "listed"
+
+
+class BoundaryBatchOp(BaseModel):
+    """일괄 수정 한 줄 (D-167).
+
+    op: level(깊이) · title(제목) · role(역할) · move(시작 자리) · delete(지우기).
+    move는 start({"page","line","offset"?}) 또는 shift(행 수, ±) 중 하나.
+    """
+
+    op: str
+    id: str
+    level: int | None = None
+    title: str | None = None
+    role: str | None = None
+    start: dict | None = None
+    shift: int | None = None
+
+
+class BoundaryBatchRequest(BaseModel):
+    """여러 경계를 한 번에 고친다 (D-167) — 전부 검사한 뒤 한 번 저장·한 번 커밋.
+
+    하나라도 실패하면 아무것도 쓰지 않는다. base를 주면 지금 상태와 견주어 다르면 409.
+    """
+
+    part_id: str
+    ops: list[BoundaryBatchOp]
+    base: str | None = None
 
 
 # =========================================
@@ -389,6 +430,64 @@ def _replace_boundaries(data: dict, spans, mode: str, drop_ids=None) -> int:
         kept.append(b)
     data["boundaries"] = kept
     return removed
+
+
+def _composition_base(data: dict, rules, page_texts: dict) -> str:
+    """편성 상태의 지문 (D-167) — 살아 있는 경계·저장된 규칙·확정본(L4) 쪽 텍스트의 해시.
+
+    왜: 미리 보기를 띄운 뒤 다른 곳(다른 탭, 다른 창)에서 경계나 확정본이 바뀌었는데 그 낡은
+    미리 보기를 저장하면 남의 수정을 조용히 덮는다. 미리 볼 때 이 값을 주고, 저장할 때 다시 재어
+    다르면 거절한다. 커밋 해시를 쓰지 않는 것은 쪼개기·리셋이 커밋을 뒤로 미루기(백그라운드)
+    때문이다 — 내용이 같은데 커밋만 늦게 닿아도 거절하게 된다.
+    """
+    import hashlib
+
+    live = [
+        {
+            k: b.get(k)
+            for k in ("id", "start", "level", "role", "title", "kind", "status", "anchor_status")
+        }
+        for b in data.get("boundaries") or []
+        if _live(b)
+    ]
+    payload = {
+        "b": live,
+        "r": rules or {},
+        "t": {str(k): v for k, v in sorted((page_texts or {}).items())},
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _current_base(doc_path, doc_id: str, part_id: str, data=None, page_texts=None) -> str:
+    """지금 이 권의 지문. 이미 읽은 경계·쪽 텍스트가 있으면 그것을 쓴다(다시 읽지 않는다)."""
+    from core.boundaries import load_doc_boundaries
+    from core.document import get_document_info
+    from core.segmentation import collect_document_lines
+
+    if data is None:
+        data = load_doc_boundaries(doc_path, doc_id, part_id)
+    if page_texts is None:
+        _lines, page_texts = collect_document_lines(doc_path, part_id, None)
+    try:
+        rules = get_document_info(doc_path).get("segmentation_rules")
+    except FileNotFoundError:
+        rules = None
+    return _composition_base(data, rules, page_texts)
+
+
+def _stale_response(what: str = "미리 보기") -> JSONResponse:
+    """낡은 미리 보기·목록으로 저장하려 할 때의 409 응답."""
+    return JSONResponse(
+        {
+            "error": (
+                f"{what}를 띄운 뒤에 경계·규칙·확정본이 바뀌어 저장하지 않았습니다. "
+                "→ 해결: 목록을 새로 불러오거나 「자동으로 나누기」를 다시 눌러 본 뒤 저장하세요."
+            ),
+            "stale": True,
+        },
+        status_code=409,
+    )
 
 
 def _find_home(doc_path, doc_id: str, unit_id: str, part_hint: str | None = None):
@@ -1237,6 +1336,12 @@ async def api_segmentation_apply(doc_id: str, body: SegmentationApplyRequest):
     keys = [(ln.page, ln.line_index) for ln in lines]
     l4_commit = _document_head(doc_path)
     data = load_doc_boundaries(doc_path, doc_id, body.part_id)
+    # D-167: 비교와 저장 사이에 await가 없다 — 한 작업자 안에서 다른 요청이 끼어들 틈이 없다.
+    # 이 아래에 await를 넣으면 그 틈이 생긴다.
+    if body.base is not None:
+        full_texts = page_texts if body.pages is None else None
+        if _current_base(doc_path, doc_id, body.part_id, data, full_texts) != body.base:
+            return _stale_response()
     removed = _replace_boundaries(data, body.spans, body.replace, body.drop)
     created = []
     errors = []
@@ -1367,6 +1472,7 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
     except FileNotFoundError:
         saved_rules = None
     induced = None
+    suggested_rules = None  # 미리 보기에서 새로 찾았지만 저장하지 않은 규칙
     if rules_are_empty(saved_rules):
         # 아직 규칙이 없으면 전문에서 먼저 찾아 저장한다(D-116). 사람이 화면에서 고친 것이
         # 있으면(origin이 있으면) 그것을 따르고 다시 세지 않는다.
@@ -1379,7 +1485,11 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
             induced = induce_signals(all_lines, saved_rules, toc=toc_sig)
             saved_rules = rules_from_signals(induced, saved_rules)
             # 아무것도 못 찾았으면 저장하지 않는다 — 확정본이 늘면 다음 자동 트리가 다시 센다
-            if induction_found_something(induced):
+            if induction_found_something(induced) and body.preview:
+                # 미리 보기는 아무것도 저장하지 않는다(D-167) — 저장은 사람이 확인한 뒤
+                # apply가 경계와 함께(rules) 한다
+                suggested_rules = saved_rules
+            elif induction_found_something(induced):
                 try:
                     save_segmentation_rules(doc_path, saved_rules)
                 except ValidationError as exc:
@@ -1461,6 +1571,31 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
         )
         for p in chosen
     ]
+    if body.preview:
+        return _auto_preview(
+            doc_path,
+            doc_id,
+            body.part_id,
+            spans=spans,
+            proposals=result["proposals"],
+            chosen=chosen,
+            page_texts=page_texts,
+            extra={
+                "toc_pages": toc_pages,
+                "toc_meta": toc_meta,
+                "llm_toc": bool(use_llm_toc),
+                "induced": (
+                    [s["id"] for s in induced["signals"] if s["recommended"]] if induced else None
+                ),
+                "stage": induced["stage"] if induced else None,
+                "rules_origin": rules["origin"],
+                "suggested_rules": suggested_rules,
+                "pages_total": pages_total,
+                "pages_with_text": len(page_texts),
+                "toc_only": toc_only,
+                "unmatched_toc": unmatched,
+            },
+        )
     applied = await api_segmentation_apply(
         doc_id,
         SegmentationApplyRequest(
@@ -1490,6 +1625,75 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
         "errors": applied.get("errors", []),
         "unmatched_toc": unmatched,
         "git": applied.get("git"),
+    }
+
+
+def _auto_preview(
+    doc_path, doc_id, part_id, *, spans, proposals, chosen, page_texts, extra
+) -> dict:
+    """자동 나누기 미리 보기 응답 (D-167). 아무것도 쓰지 않는다.
+
+    출력:
+      spans — 저장할 때 apply에 그대로 보낼 구간(SegmentationSpan 모양)
+      proposals — 모든 후보(채택 여부 accepted·이번에 고른 것 chosen·이미 있음 existing)
+      drop — 저장하면 지워질 지금 경계(제안에서 온 것 중 이번 선택에 없는 것. 손으로 넣은 것은
+             넣지 않는다 — 사용자 결정 2026-12-01)
+      would_create·existing — 새로 설 수·이미 같은 자리에 있는 수
+      base — 지문. 저장할 때 apply의 base로 돌려보내면 그사이 바뀐 것을 잡는다
+    """
+    from core.boundaries import load_doc_boundaries
+
+    data = load_doc_boundaries(doc_path, doc_id, part_id)
+    base = _current_base(doc_path, doc_id, part_id, data, page_texts)
+    live = [b for b in data.get("boundaries") or [] if _live(b)]
+    live_keys = {_boundary_key(b) for b in live}
+    keep_keys = {_span_key(s) for s in spans}
+    drop = [
+        {
+            "id": b["id"],
+            "title": b.get("title"),
+            "start": b.get("start"),
+            "level": b.get("level", 2),
+        }
+        for b in live
+        if _is_proposal_boundary(b) and _boundary_key(b) not in keep_keys
+    ]
+    chosen_ids = {id(p) for p in chosen}
+    rows = []
+    for p in proposals:
+        key = (
+            int(p["page"]),
+            int(p["line_index"]),
+            int(p.get("char_offset") or 0),
+            int(p.get("level") or 2),
+        )
+        rows.append(
+            {
+                "title": p.get("title"),
+                "kind": p.get("kind") or "",
+                "level": int(p.get("level") or 2),
+                "role": p.get("role"),
+                "page": p["page"],
+                "line_index": p["line_index"],
+                "char_offset": p.get("char_offset") or 0,
+                "accepted": bool(p.get("accepted")),
+                "chosen": id(p) in chosen_ids,
+                "existing": key in live_keys,
+                "confidence": p.get("confidence"),
+                "reasons": p.get("reasons") or [],
+            }
+        )
+    would_create = sum(1 for s in spans if _span_key(s) not in live_keys)
+    return {
+        "preview": True,
+        "base": base,
+        "spans": [s.model_dump() for s in spans],
+        "proposals": rows,
+        "drop": drop,
+        "would_create": would_create,
+        "existing": len(spans) - would_create,
+        "manual_kept": sum(1 for b in live if not _is_proposal_boundary(b)),
+        **extra,
     }
 
 
@@ -1848,6 +2052,131 @@ async def api_delete_boundary(doc_id: str, unit_id: str, part_id: str | None = Q
     }
 
 
+@router.post("/api/documents/{doc_id}/boundaries/batch")
+async def api_batch_boundaries(doc_id: str, body: BoundaryBatchRequest):
+    """여러 경계를 한 번에 고친다 (D-167) — 목록에서 범위를 골라 깊이를 바꾸거나 지울 때.
+
+    입력: {part_id, ops:[{op, id, level?|title?|role?|start?|shift?}], base?}
+    출력: {applied, deleted, dangling_tags:{id:[태그]}, touched, git, base(고친 뒤 지문)}
+    목적: 단건 API를 수백 번 부르면 수백 번 저장·커밋하고, 중간에 하나가 실패하면 반만 고쳐진다.
+          여기서는 사본에 전부 적용해 보고 하나라도 실패하면 아무것도 쓰지 않는다.
+    """
+    import copy
+
+    from core.boundaries import (
+        delete_boundary,
+        find_boundary,
+        git_commit_boundaries,
+        load_doc_boundaries,
+        move_boundary,
+        save_doc_boundaries,
+        update_boundary,
+    )
+    from core.segmentation import boundary_bbox, collect_document_lines
+
+    doc_path, err = _doc(doc_id)
+    if err is not None:
+        return err
+    if not body.ops:
+        return JSONResponse({"error": "고칠 것이 없습니다."}, status_code=400)
+    data = load_doc_boundaries(doc_path, doc_id, body.part_id)
+    lines, page_texts = collect_document_lines(doc_path, body.part_id, None)
+    # 비교와 저장 사이에 await가 없다(D-167) — 이 함수 안에 await를 넣지 말 것
+    if body.base is not None and (
+        _current_base(doc_path, doc_id, body.part_id, data, page_texts) != body.base
+    ):
+        return _stale_response("목록")
+    keys = [(ln.page, ln.line_index) for ln in lines]
+    work = copy.deepcopy(data)
+    errors: list[str] = []
+    deleted: list[str] = []
+    touched: list[str] = []
+    moved: set[str] = set()
+    l4_commit = _document_head(doc_path)
+    for i, op in enumerate(body.ops, start=1):
+        b = find_boundary(work, op.id)
+        if b is None or not _live(b):
+            errors.append(f"{i}번째: 경계를 찾을 수 없습니다 ({op.id[:8]})")
+            continue
+        name = b.get("title") or op.id[:8]
+        try:
+            if op.op == "delete":
+                delete_boundary(work, op.id)
+                deleted.append(op.id)
+            elif op.op == "level":
+                if op.level is None or int(op.level) < 1:
+                    raise ValueError("깊이는 1 이상이어야 합니다")
+                update_boundary(work, op.id, {"level": int(op.level)})
+            elif op.op == "title":
+                if op.title is None:
+                    raise ValueError("제목이 비었습니다")
+                update_boundary(work, op.id, {"title": op.title})
+            elif op.op == "role":
+                if op.role not in ("container", "article", "fragment"):
+                    raise ValueError("역할은 container·article·fragment 중 하나입니다")
+                update_boundary(work, op.id, {"role": op.role})
+            elif op.op == "move":
+                st = b["start"]
+                if op.start is not None:
+                    new = {
+                        "page": int(op.start.get("page", st["page"])),
+                        "line": int(op.start.get("line", 0)),
+                        "offset": int(op.start.get("offset") or 0),
+                    }
+                elif op.shift:
+                    k = (int(st["page"]), int(st["line"]))
+                    j = keys.index(k) if k in keys else 0
+                    j = max(0, min(len(keys) - 1, j + int(op.shift)))
+                    new = {"page": keys[j][0], "line": keys[j][1], "offset": 0}
+                else:
+                    raise ValueError("옮길 자리(start)나 행 수(shift)가 없습니다")
+                if (new["page"], new["line"]) not in keys:
+                    raise ValueError("그 행이 지금 확정본에 없습니다")
+                if new != st:
+                    move_boundary(work, op.id, new, page_texts)
+                    b["l4_commit"] = l4_commit
+                    moved.add(op.id)
+            else:
+                raise ValueError(f"모르는 작업입니다: {op.op}")
+        except (ValueError, FileNotFoundError) as e:
+            errors.append(f"{i}번째({name}): {e}")
+            continue
+        if op.id not in touched and op.op != "delete":
+            touched.append(op.id)
+    if errors:
+        return JSONResponse(
+            {
+                "error": (
+                    f"{len(errors)}건이 맞지 않아 아무것도 고치지 않았습니다. "
+                    "→ 해결: 목록을 새로 불러온 뒤 다시 해 보세요."
+                ),
+                "errors": errors,
+            },
+            status_code=400,
+        )
+    for bid in moved - set(deleted):
+        b = find_boundary(work, bid)
+        st = b["start"]
+        b["bbox"] = boundary_bbox(
+            doc_path,
+            body.part_id,
+            {"page": st["page"], "line": st["line"], "offset": st["offset"]},
+            {"page": st["page"], "line": st["line"], "offset": None},
+        )
+    save_doc_boundaries(doc_path, work)
+    git = git_commit_boundaries(
+        doc_path, f"fix: 경계 일괄 수정 — {len(body.ops)}건(지우기 {len(deleted)}) (D-167)"
+    )
+    return {
+        "applied": len(body.ops),
+        "deleted": deleted,
+        "dangling_tags": {d: t for d in deleted if (t := _dangling_tags(doc_id, d))},
+        "touched": [t for t in touched if t not in deleted],
+        "git": git,
+        "base": _current_base(doc_path, doc_id, body.part_id, None, page_texts),
+    }
+
+
 # =========================================
 #   단위 안 손보기 (쪼개기·리셋)
 # =========================================
@@ -1978,7 +2307,16 @@ async def api_reset_composition(doc_id: str, body: ResetCompositionRequest, bg: 
     data = load_doc_boundaries(doc_path, doc_id, body.part_id)
     deprecated_count = 0
     errors = []
-    for tb_id in body.unit_ids:
+    if body.scope not in ("listed", "auto"):
+        return JSONResponse({"error": "scope는 listed·auto 중 하나입니다."}, status_code=400)
+    if body.scope == "auto":
+        # 「처음부터 다시」(D-167): 자동으로 생긴 것만. 손으로 넣은 경계는 남긴다.
+        targets = [
+            b["id"] for b in data.get("boundaries") or [] if _live(b) and _is_proposal_boundary(b)
+        ]
+    else:
+        targets = list(body.unit_ids)
+    for tb_id in targets:
         try:
             update_boundary(data, tb_id, {"status": "deprecated"})
             deprecated_count += 1
@@ -2001,5 +2339,8 @@ async def api_reset_composition(doc_id: str, body: ResetCompositionRequest, bg: 
 
     return {
         "deprecated_count": deprecated_count,
+        "kept_manual": sum(
+            1 for b in data.get("boundaries") or [] if _live(b) and not _is_proposal_boundary(b)
+        ),
         "git": "background",
     }
