@@ -96,9 +96,15 @@ function _bindHyeontoEvents() {
   const textInput = document.getElementById("hyeonto-text-input");
   if (textInput) {
     textInput.addEventListener("keydown", (e) => {
+      if (e.isComposing) return; // 한글 조합 중의 Enter는 조합을 끝내는 것이지 넣기가 아니다
       if (e.key === "Enter") {
         e.preventDefault();
         _insertAnnotation();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        _hidePopup();
+        const area = document.getElementById("hyeonto-char-area");
+        if (area) area.focus();
       }
     });
   }
@@ -385,7 +391,11 @@ function _renderHyeontoCharArea() {
   for (let i = 0; i < n; i++) {
     const ch = chars[i];
     const hasAnn = annBefore[i] || annAfter[i];
-    const selectedClass = _isHtCharInSelection(i) ? " hyeonto-char-selected" : "";
+    const selectedClass = _isHtCharInSelection(i)
+      ? " hyeonto-char-selected"
+      : hyeontoState.selectedChar === i
+        ? " hyeonto-char-cursor"
+        : "";
     const annClass = hasAnn ? " hyeonto-char-annotated" : "";
 
     html += `<span class="hyeonto-char-wrapper${selectedClass}${annClass}" data-idx="${i}">`;
@@ -405,8 +415,69 @@ function _renderHyeontoCharArea() {
   html += "</div>";
   area.innerHTML = html;
 
-  // 이벤트 위임: 글자 클릭
-  area.addEventListener("click", _handleHtCharAreaClick);
+  // 이벤트 위임: 글자 클릭 + 키보드. 그릴 때마다 붙이면 처리기가 쌓이므로 한 번만 붙인다.
+  if (!area.dataset.htBound) {
+    area.dataset.htBound = "1";
+    area.addEventListener("click", _handleHtCharAreaClick);
+    area.addEventListener("keydown", _handleHtKeydown);
+    area.tabIndex = 0;
+    area.title = "←→로 글자를 옮기고 Enter로 토를 넣습니다(입력칸에서 Enter = 넣고 다음 글자로, Esc = 닫기). Shift+←→로 범위, Backspace로 그 글자의 토 지우기";
+  }
+  const cur = area.querySelector(".hyeonto-char-cursor, .hyeonto-char-selected");
+  if (cur && document.activeElement === area) cur.scrollIntoView({ block: "nearest" });
+}
+
+/**
+ * 현토 글자 영역의 키 입력 (2026-12-01 사용자 요청 — 방향키로 옮기며 키보드로 넣기).
+ *
+ * 한글 토는 IME가 있어야 칠 수 있으므로 글자 영역에서 바로 받지 않고, Enter로 입력칸(팝업)을 연다.
+ * 입력칸에서 Enter로 넣으면 커서가 다음 글자로 가고 포커스가 글자 영역으로 돌아와 그대로 이어 간다.
+ */
+function _handleHtKeydown(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const n = _htChars(hyeontoState.originalText).length;
+  if (!n) return;
+  const cur = hyeontoState.selectedChar ?? -1;
+  const move = (to, extend) => {
+    to = Math.max(0, Math.min(n - 1, to));
+    if (extend) {
+      const anchor = hyeontoState._kbAnchor ?? (cur < 0 ? to : cur);
+      hyeontoState._kbAnchor = anchor;
+      hyeontoState.selectionRange = { start: Math.min(anchor, to), end: Math.max(anchor, to) };
+    } else {
+      hyeontoState._kbAnchor = null;
+      hyeontoState.selectionRange = null;
+    }
+    hyeontoState.selectedChar = to;
+    _renderHyeontoCharArea();
+  };
+  switch (e.key) {
+    case "ArrowLeft": e.preventDefault(); move(cur - 1, e.shiftKey); return;
+    case "ArrowRight": e.preventDefault(); move(cur < 0 ? 0 : cur + 1, e.shiftKey); return;
+    case "Home": e.preventDefault(); move(0, e.shiftKey); return;
+    case "End": e.preventDefault(); move(n - 1, e.shiftKey); return;
+    case "Escape": move(cur, false); _hidePopup(); return;
+    case "Enter":
+      e.preventDefault();
+      if (cur < 0) move(0, false);
+      _showPopup(hyeontoState.selectedChar);
+      return;
+    case "Backspace":
+    case "Delete": {
+      e.preventDefault();
+      if (cur < 0) return;
+      // 이 글자에 걸린 토 가운데 마지막 것 하나를 지운다
+      const here = hyeontoState.annotations.filter((a) => {
+        const s = a.target?.start ?? 0;
+        const t = a.target?.end ?? s;
+        return (a.position === "before" ? s : t) === cur;
+      });
+      if (here.length) _removeAnnotation(here[here.length - 1].id);
+      return;
+    }
+    default:
+      break;
+  }
 }
 
 
@@ -510,10 +581,14 @@ function _insertAnnotation() {
   hyeontoState.annotations.push(ann);
   hyeontoState.isDirty = true;
 
-  // 팝업 닫기 + 선택 해제
+  // 팝업 닫기 + 선택 해제. 커서는 다음 글자로 옮겨 키보드로 이어 넣을 수 있게 한다(2026-12-01).
   _hidePopup();
-  hyeontoState.selectedChar = null;
+  const nChars = _htChars(hyeontoState.originalText).length;
+  hyeontoState.selectedChar = Math.min(end + 1, Math.max(0, nChars - 1));
   hyeontoState.selectionRange = null;
+  hyeontoState._kbAnchor = null;
+  const area = document.getElementById("hyeonto-char-area");
+  if (area) area.focus();
 
   _renderHyeontoCharArea();
   _renderHyeontoAnnList();

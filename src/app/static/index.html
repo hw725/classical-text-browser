@@ -2109,6 +2109,9 @@
                 </summary>
                 <div id="comp-current-list" class="comp-current-list"></div>
               </details>
+              <!-- 줄 찍어 경계 넣기 — 펼치면 PDF에서 줄을 눌러 그 자리에 경계를 넣는다(사이드바 「내용」과 같은 폼).
+                   contents-tree.js::mountBoundaryInsertBox가 채운다(2026-12-01 사용자 요청) -->
+              <div id="comp-insert-host" class="comp-insert-host"></div>
               <div id="comp-propose-panel" class="comp-flow">
                 <!-- ① 찾은 규약 한 줄(D-117) + 아는 것을 말로(D-121) -->
                 <section class="comp-step" id="comp-step-say">
@@ -2856,6 +2859,13 @@
                 일괄 사전 생성
               </button>
               <div class="text-toolbar-divider"></div>
+              <button
+                id="ann-dict-to-translation-btn"
+                class="text-btn"
+                title="이 해석의 사전형 주석을 번역 탭 「참조 사전」에 바로 등록합니다(내려받기·다시 고르기 없이). 다시 누르면 같은 사전을 새것으로 바꿉니다"
+              >
+                번역에 보내기
+              </button>
               <button
                 id="ann-dict-export-btn"
                 class="text-btn"

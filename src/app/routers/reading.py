@@ -996,6 +996,29 @@ async def api_external_punctuation_health():
         return {"configured": True, "reachable": False, "ready": False, "engine": None}
 
 
+@router.post("/api/llm/punctuation/external/start")
+async def api_external_punctuation_start():
+    """꺼져 있는 외부 표점 서비스(이 PC의 Docker 컨테이너)를 켠다.
+
+    목적: 서버를 켤 때마다 표점 컨테이너를 띄우지 않고(시작이 느려지고 GPU 메모리를 잡는다),
+          표점 탭에서 외부 표점을 부를 때 화면이 이 라우트로 켠다(사용자 요청 2026-12-01).
+    출력: {"ok": True} — 켜기를 시작했다(준비는 health로 지켜본다), 또는
+          {"ok": False, "error": "..."} (400) — 켤 수 없는 이유.
+    """
+    from starlette.concurrency import run_in_threadpool
+
+    from core.punct_service import can_start_locally, start_local_service
+
+    app_root = Path(__file__).resolve().parents[3]
+    ok, why = can_start_locally(get_external_punctuation_url(), app_root)
+    if not ok:
+        return JSONResponse({"ok": False, "error": why}, status_code=400)
+    result = await run_in_threadpool(start_local_service, app_root)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=500)
+    return result
+
+
 @router.post("/api/llm/punctuation")
 async def api_llm_punctuation(body: AiPunctuationRequest):
     """AI 표점 생성.

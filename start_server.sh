@@ -72,16 +72,18 @@ fi
 
 # ── 외부 표점 서비스 자동 시작(선택) ─────────────
 # punctuation-service/.env 또는 PUNCT_MODEL_HOST_PATH가 있으면 Docker Compose로
-# SikuRoBERTa 표점 서비스를 백그라운드 기동한다. 본체는 기본적으로
-# http://127.0.0.1:8765를 사용하므로 EXTERNAL_PUNCT_URL은 필요 없다.
-# 건너뛰려면 PUNCT_AUTO_START=0 ./start_server.sh
+# SikuRoBERTa 표점 서비스는 기본으로 여기서 띄우지 않는다(시작 속도 — 2026-12-01).
+# 표점 탭에서 외부 표점을 처음 부를 때 화면이 켠다(POST /api/llm/punctuation/external/start).
+# 예전처럼 여기서 띄우려면 PUNCT_AUTO_START=1 ./start_server.sh
 PUNCT_SERVICE_CONFIGURED=0
 if [ -f "punctuation-service/.env" ] || [ -n "${PUNCT_MODEL_HOST_PATH:-}" ]; then
     PUNCT_SERVICE_CONFIGURED=1
 fi
 
-if [ "${PUNCT_AUTO_START:-1}" = "0" ]; then
-    echo "[표점] PUNCT_AUTO_START=0 으로 자동 시작을 건너뜁니다."
+if [ "${PUNCT_AUTO_START:-0}" != "1" ]; then
+    if [ "$PUNCT_SERVICE_CONFIGURED" = "1" ]; then
+        echo "[표점] 표점 탭에서 처음 쓸 때 켭니다."
+    fi
 elif [ "$PUNCT_SERVICE_CONFIGURED" = "1" ]; then
     if ! command -v docker >/dev/null 2>&1; then
         echo "[표점] Docker를 찾을 수 없습니다. 필요하면 표점 서비스를 수동으로 시작하세요."

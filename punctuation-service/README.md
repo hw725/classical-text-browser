@@ -69,11 +69,12 @@ uv run python -m app serve
 docker compose down
 ```
 
-`start_server.bat` / `start_server.sh`를 쓰는 경우에는 Docker Desktop을 켠 상태에서
-`punctuation-service/.env` 또는 `PUNCT_MODEL_HOST_PATH`가 설정되어 있으면 Docker Compose로
-표점 서비스를 자동 기동한다. 기본 URL은 본체가 자동으로 `http://127.0.0.1:8765`를 쓰므로
-`EXTERNAL_PUNCT_URL`을 따로 지정할 필요가 없다. 자동 기동을 건너뛰려면 `PUNCT_AUTO_START=0`을
-설정한다.
+앱에서 쓸 때는 따로 띄우지 않아도 된다 — 표점 탭에서 외부 표점을 처음 부르면 본체가
+`docker compose up -d`로 켠다(`POST /api/llm/punctuation/external/start`, Docker Desktop이 켜져 있고
+`punctuation-service/.env` 또는 `PUNCT_MODEL_HOST_PATH`가 설정되어 있어야 한다). 서버를 켤 때는
+띄우지 않고, compose도 `restart: "no"`라 Docker가 켜질 때 따라 뜨지 않는다(시작 속도·GPU 메모리,
+2026-12-01). 예전처럼 `start_server.bat` / `start_server.sh`가 함께 띄우게 하려면 `PUNCT_AUTO_START=1`.
+기본 URL은 본체가 자동으로 `http://127.0.0.1:8765`를 쓰므로 `EXTERNAL_PUNCT_URL`을 따로 지정할 필요가 없다.
 
 가중치 변경 시: `.env`만 수정하고 `docker compose up -d`로 재기동.
 

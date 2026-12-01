@@ -101,16 +101,16 @@ if !ERRORLEVEL! equ 0 (
 )
 
 REM -- Optional punctuation service ----------------
-REM If punctuation-service\.env exists or PUNCT_MODEL_HOST_PATH is set, start the
-REM Dockerized SikuRoBERTa punctuation service in the background. The main app
-REM defaults to http://127.0.0.1:8765, so no EXTERNAL_PUNCT_URL is needed.
-REM Set PUNCT_AUTO_START=0 to skip this.
+REM Not started here by default (startup speed, 2026-12-01). The punctuation tab
+REM starts the Docker container on the first external punctuation request
+REM (POST /api/llm/punctuation/external/start). Set PUNCT_AUTO_START=1 to start it
+REM here as before. The main app defaults to http://127.0.0.1:8765.
 set PUNCT_SERVICE_CONFIGURED=0
 if exist "punctuation-service\.env" set PUNCT_SERVICE_CONFIGURED=1
 if not "%PUNCT_MODEL_HOST_PATH%"=="" set PUNCT_SERVICE_CONFIGURED=1
 
-if /I "%PUNCT_AUTO_START%"=="0" (
-    echo [Punctuation] auto-start disabled by PUNCT_AUTO_START=0
+if not "%PUNCT_AUTO_START%"=="1" (
+    if "%PUNCT_SERVICE_CONFIGURED%"=="1" echo [Punctuation] starts on first use from the punctuation tab
 ) else if "%PUNCT_SERVICE_CONFIGURED%"=="1" (
     docker --version >nul 2>&1
     if !ERRORLEVEL! neq 0 (

@@ -20,6 +20,7 @@
 const contentsState = {
   selectedUnitId: null, // 「내용」에서 고른 단위 — 해석 편집기 다섯이 이것을 따라간다
   insertOpen: false, // 《경계 넣기》 폼을 펼쳤는가 (기본 접힘)
+  compInsertOpen: false, // 편성 탭의 같은 폼 (mountBoundaryInsertBox)
   picking: false, // 《찍기》 모드 — 원본 이미지를 눌러 경계 자리를 정하는 중 (B-002)
   pickForm: null,
   interpId: null, // 마지막으로 그린 해석 저장소
@@ -459,14 +460,17 @@ function _drawAnchorCanvas() {
  * 《경계 넣기》 폼 (D-092) — 임의 쪽·행·글자에 경계를 놓아 단위를 나눈다. 새 id는 뒤 단위에 붙는다.
  * 쪽은 지금 보는 쪽이 기본값이다. 행·글자는 확정본(교정 탭) 기준 0부터.
  */
-function _renderInsertForm() {
+function _renderInsertForm(opts) {
   // 펼치면 곧바로 《찍기》가 켜진다 — 경계 자리는 숫자로 세는 것이 아니라 눈으로 찍는 것이다.
   // 쪽·행·글자 칸은 「숫자로 적기」 안으로 넣었다: OCR 행 좌표가 없어 찍을 수 없는 쪽에서만 쓴다.
+  // opts.stateKey: 펼침 상태를 기억할 칸. 사이드바와 편성 탭(mountBoundaryInsertBox)이 같은 칸을 쓰면
+  // 트리를 다시 그릴 때 사이드바 상자가 덩달아 펼쳐져 《찍기》를 가로챈다 — 그래서 칸을 나눈다.
+  const stateKey = (opts && opts.stateKey) || "insertOpen";
   const box = document.createElement("details");
   box.className = "contents-insert-box";
-  box.open = !!contentsState.insertOpen;
+  box.open = !!contentsState[stateKey];
   const sum = document.createElement("summary");
-  sum.textContent = "＋ 경계 넣기";
+  sum.textContent = (opts && opts.label) || "＋ 경계 넣기";
   sum.title = "펼치면 《찍기》가 켜집니다. 원본 이미지나 교정 텍스트에서 자리를 누르세요";
   box.appendChild(sum);
 
@@ -499,11 +503,27 @@ function _renderInsertForm() {
   });
   // 펼치면 찍기 켜고, 접으면 끈다
   box.addEventListener("toggle", () => {
-    contentsState.insertOpen = box.open;
+    contentsState[stateKey] = box.open;
     _setPickMode(form, box.open);
   });
   if (box.open) setTimeout(() => _setPickMode(form, true), 0);
   return box;
+}
+
+/**
+ * 편성 탭에 《줄 찍어 경계 넣기》 상자를 단다 (사용자 요청 2026-12-01).
+ *
+ * 왜: 이 기능(D-094)은 사이드바 「내용」 트리 안의 접힌 상자에만 있어, 편성 탭에서 경계를
+ * 넣으려는 사람이 찾지 못했다(《아무리 찾아봐도 안 보여》). 폼·찍기·넣기는 사이드바와 같은
+ * 코드를 쓰고, 펼침 상태만 따로 둔다.
+ * 입력: host — 상자를 넣을 요소. 출력: 없음. 다시 부르면 상자를 새로 그린다(쪽 번호 갱신).
+ */
+function mountBoundaryInsertBox(host) {
+  if (!host) return;
+  host.innerHTML = "";
+  host.appendChild(
+    _renderInsertForm({ stateKey: "compInsertOpen", label: "＋ 줄 찍어 경계 넣기" }),
+  );
 }
 
 /** 자리를 찍었는가에 따라 「넣기」를 켜고 끈다. 안 찍고 누르면 엉뚱한 자리에 들어간다. */
@@ -648,6 +668,8 @@ async function _insertBoundary(spec) {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     showToast(`경계를 넣었습니다: ${data.boundary?.title || ""}`, "success");
     await refreshContentsTree();
+    // 편성 탭이 열려 있으면 그쪽 목록도 다시 읽게 알린다(편성 탭에서도 넣을 수 있다)
+    document.dispatchEvent(new CustomEvent("boundaries-changed"));
   } catch (e) {
     showToast(`경계 넣기 실패: ${e.message}`, "error");
   }

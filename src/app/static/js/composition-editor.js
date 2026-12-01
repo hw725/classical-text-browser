@@ -150,6 +150,10 @@ function _bindCompEvents() {
 // eslint-disable-next-line no-unused-vars
 function activateCompositionMode() {
   compState.active = true;
+  // 《줄 찍어 경계 넣기》 — 사이드바 「내용」의 같은 폼을 편성 탭 위쪽에도 단다(contents-tree.js)
+  if (typeof mountBoundaryInsertBox === "function") {
+    mountBoundaryInsertBox(document.getElementById("comp-insert-host"));
+  }
   _loadCompositionData(); // 끝에서 _startFlow()를 부른다 — 「경계 제안」 단추는 없다(D-122)
 }
 
@@ -159,7 +163,20 @@ function activateCompositionMode() {
 // eslint-disable-next-line no-unused-vars
 function deactivateCompositionMode() {
   compState.active = false;
+  // 편성 탭에서 켠 《찍기》는 탭을 떠나면 끈다 — 켜 둔 채면 다른 탭에서 PDF를 눌러도 경계 자리를 찾는다
+  const host = document.getElementById("comp-insert-host");
+  if (typeof contentsState !== "undefined" && host && contentsState.pickForm && host.contains(contentsState.pickForm)) {
+    _setPickMode(contentsState.pickForm, false);
+    contentsState.compInsertOpen = false;
+  }
 }
+
+// 다른 길(사이드바·편성 탭의 「경계 넣기」)로 경계가 바뀌면 편성 목록과 《지금 경계》를 다시 읽는다
+document.addEventListener("boundaries-changed", () => {
+  if (!compState.active) return;
+  compState.currentBoundariesTag = null;
+  _loadCompositionData();
+});
 
 /* ──────────────────────────
    페이지 범위 결정
@@ -258,17 +275,33 @@ function _renderUnits() {
   // 뒤따르는 기사들을 통째로 삼킨다 — 천진담초 실측에서 기사 하나가 30,906자(권 뒤쪽 전부)였다.
   // 논리로는 맞지만 사람이 알아채기 어려우므로 카드에 적어 준다.
   const swallows = new Map();
+  const fragments = new Map(); // 쪼개기로 생긴 《조각》 자식 수 — 이것은 정상이라 경고하지 않는다
+  const ownText = new Map(); // 자식이 있는 단위의 《제 몫》 — 첫 자식이 시작하기 전까지
   sorted.forEach((u, i) => {
     const lv = Number(u.metadata?.level) || 2;
     let n = 0;
+    let frag = 0;
     for (let j = i + 1; j < sorted.length; j++) {
       if ((Number(sorted[j].metadata?.level) || 2) <= lv) break;
       n++;
+      if (sorted[j].metadata?.role === "fragment") frag++;
     }
-    if (n > 0 && lv > 1) swallows.set(u.id, n); // 1단은 아래를 품는 것이 정상이다
+    if (n > 0) {
+      // 단위의 끝은 《같은 깊이 이상의 다음 경계》라(D-092) 부모의 본문에는 자식 본문이 그대로 들어 있다.
+      // 그것을 카드에 다 보이면 쪼갠 뒤에도 쪼개기 전 글이 한 번 더 보였다(사용자 지적 2026-12-01 —
+      // 《쪼개기 전의 텍스트 블럭이 두 개로 중복되어 보임》). 카드에는 첫 자식 앞까지만 보인다.
+      const full = Array.from(u.original_text || "");
+      const key = Array.from(sorted[i + 1].original_text || "").slice(0, 12).join("");
+      const at = key ? (u.original_text || "").indexOf(key) : -1;
+      if (at >= 0) ownText.set(u.id, Array.from((u.original_text || "").slice(0, at)).join(""));
+      else ownText.set(u.id, full.join(""));
+    }
+    if (frag > 0 && frag === n) fragments.set(u.id, n);
+    else if (n > 0 && lv > 1) swallows.set(u.id, n); // 1단은 아래를 품는 것이 정상이다
   });
 
   sorted.forEach((tb) => {
+    const shownText = ownText.has(tb.id) ? ownText.get(tb.id) : tb.original_text || "";
     const isSelectedTb = compState.selectedTbId === tb.id;
     const card = document.createElement("div");
     card.className = "comp-tb-card";
@@ -299,7 +332,7 @@ function _renderUnits() {
     // 깊이·글자 수 — 무엇을 고르는지 카드에서 바로 보이게(역할은 화면에서 물러났다)
     const kindBadge = document.createElement("span");
     kindBadge.style.cssText = "font-size:10px; color:var(--text-muted);";
-    const chars = Array.from(tb.original_text || "").length; // 코드포인트 — 확장 한자를 둘로 세지 않는다
+    const chars = Array.from(shownText).length; // 코드포인트 — 확장 한자를 둘로 세지 않는다. 자식이 있으면 제 몫만
     kindBadge.textContent = `${Number(tb.metadata?.level) || 2}단 · ${chars.toLocaleString()}자`;
 
     // 출처는 《몇 쪽에 걸쳐 있는가》만 보인다. v1.3부터 단위는 LayoutBlock을 기억하지 않아
@@ -351,6 +384,14 @@ function _renderUnits() {
         "사이드바 「내용」에서 ⇥로 깊이를 한 단 내리세요(1단이면 아래를 품는 것이 정상입니다).";
       header.insertBefore(warn, statusBadge);
     }
+    const nFrag = fragments.get(tb.id);
+    if (nFrag) {
+      const note = document.createElement("span");
+      note.style.cssText = "font-size:10px; color:var(--text-muted);";
+      note.textContent = `▾ 아래 조각 ${nFrag}개로 나뉨`;
+      note.title = "쪼개기로 나눈 조각이 이 단위 아래에 있습니다. 카드에는 첫 조각 앞의 글만 보입니다.";
+      header.insertBefore(note, statusBadge);
+    }
     // 삭제 버튼은 항상 맨 오른쪽에 위치
     header.appendChild(deleteBtn);
 
@@ -359,8 +400,12 @@ function _renderUnits() {
     preview.style.cssText =
       "font-size:12px; line-height:1.6; white-space:pre-wrap; max-height:60px; overflow:hidden; color:var(--text-primary);";
     // 코드포인트로 자른다 — UTF-16 substring은 확장 한자의 서로게이트 쌍을 반으로 끊었다
-    const tcs = Array.from(tb.original_text || "");
+    const tcs = Array.from(shownText);
     preview.textContent = tcs.length > 150 ? tcs.slice(0, 150).join("") + "..." : tcs.join("");
+    if (!tcs.length && ownText.has(tb.id)) {
+      preview.textContent = "(글은 모두 아래 조각에 있습니다)";
+      preview.style.color = "var(--text-muted)";
+    }
 
     card.appendChild(header);
     card.appendChild(preview);
@@ -562,7 +607,8 @@ async function _resetComposition() {
 
   if (
     !confirm(
-      `현재 표시된 단위 ${targets.length}개를 모두 리셋(deprecated)하시겠습니까?\n\n이력은 보존되며, 나중에 복원할 수 있습니다.`,
+      `이 권의 단위 ${targets.length}개를 모두 리셋(deprecated)하시겠습니까? 지금 쪽만이 아니라 권 전체입니다.\n\n` +
+        `리셋하면 표점·현토·번역 탭의 원문도 비고, ③ 「적용」으로 경계를 다시 세우면 돌아옵니다.\n이력은 보존되며 나중에 복원할 수 있습니다.`,
     )
   ) {
     return;
@@ -612,6 +658,15 @@ async function _resetComposition() {
 
   // 데이터 새로고침
   await _loadCompositionData();
+  // 리셋 뒤 화면에 남은 옛 상태를 모두 버린다(사용자 지적 2026-12-01 — 《리셋 뒤 텍스트가 계속 빔》).
+  // ① 사이드바 「내용」이 고른 단위 id는 이제 deprecated라 해석 편집기 다섯이 빈 단위를 붙들고 있었다.
+  // ② ③ 후보 목록(proposeState.data)은 죽은 경계를 《지금·적용됨》으로 계속 보여 「적용」이 바꿀 것이
+  //    없다고 여겼다 — 「적용」 경로(_applyProposals)처럼 지금 경계를 다시 읽고 후보를 다시 세운다.
+  if (typeof contentsState !== "undefined") contentsState.selectedUnitId = null;
+  if (typeof refreshContentsTree === "function") await refreshContentsTree();
+  compState.currentBoundariesTag = null;
+  _renderCurrentBoundaries();
+  if (compState.active) await _proposeBoundaries();
 }
 
 /**

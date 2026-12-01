@@ -1836,9 +1836,11 @@ OPENAI_OAUTH_BASE_URL=http://127.0.0.1:10532/v1
 
 ### 8.4 외부 표점 서비스
 
-Windows에서는 `start_server.bat`가 `punctuation-service/.env` 또는 `PUNCT_MODEL_HOST_PATH`를
-감지하면 Docker Compose로 SikuRoBERTa 표점 서비스를 자동 실행합니다. Docker Desktop은 먼저
-켜져 있어야 합니다. 기본 주소는 `http://127.0.0.1:8765`이므로 보통 본체에
+SikuRoBERTa 표점 서비스(Docker)는 **서버를 켤 때 띄우지 않습니다**(시작이 빨라지고 GPU 메모리를 잡지 않습니다).
+표점 탭에서 `외부 표점 서비스`로 「AI 표점」을 처음 누르면 앱이 컨테이너를 켜고(10~30초) 이어서 표점합니다.
+첫 표점은 모델을 읽느라 1~2분 더 걸릴 수 있습니다. `punctuation-service/.env` 또는 `PUNCT_MODEL_HOST_PATH`가
+설정되어 있고 Docker Desktop이 켜져 있어야 합니다. 예전처럼 서버를 켤 때 함께 띄우려면 환경 변수
+`PUNCT_AUTO_START=1`을 두세요. 기본 주소는 `http://127.0.0.1:8765`이므로 보통 본체에
 `EXTERNAL_PUNCT_URL`을 따로 지정하지 않아도 됩니다.
 
 `punctuation-service/.env` 예시:
