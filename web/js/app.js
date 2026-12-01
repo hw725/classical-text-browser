@@ -2590,6 +2590,110 @@ async function restoreKind() {
   selectKind(k);
 }
 
+// ── 작업 화면 칸 폭 조절 ──
+// 쪽 목록 | 그림 | 글 세 칸 사이 구분선 둘을 끌어(또는 ←→ 키) 폭을 바꾼다. 끈 폭은 .work의 CSS 변수 --w-list·--w-text(px)로
+// 넣고 이 브라우저에 기억한다. 두 번 누르면 기본값(CSS에 적힌 폭)으로 돌아간다. 그림은 끄는 동안 다시 그리지 않고 끝난 뒤
+// 한 번 그린다 — 쪽 이미지를 매 움직임마다 다시 그리면 끌기가 끊긴다
+const SPLIT_PREF = "ctb-web.split";
+let splitDragging = false;
+
+function initSplitters() {
+  const grid = $("work-grid");
+  // 칸마다 가장 좁은 폭(px) — 목록은 쪽 번호와 이름 앞머리, 그림은 쪽을 알아볼 만큼, 글은 단추 줄이 접히지 않을 만큼
+  const MIN = { list: 160, view: 300, text: 280 };
+  const STEP = 16; // ←→ 한 번에 움직이는 폭
+  const widths = { list: 0, text: 0 }; // 0 = 기본값(CSS)
+  try {
+    const saved = JSON.parse(prefGet(SPLIT_PREF) || "{}");
+    for (const k of ["list", "text"]) if (Number.isFinite(saved[k]) && saved[k] > 0) widths[k] = saved[k];
+  } catch {
+    /* 기억이 깨졌으면 기본값으로 */
+  }
+  const colW = (cls) => grid.querySelector(`.col.${cls}`).getBoundingClientRect().width;
+  // 끌 수 있는 가장 넓은 폭: 전체에서 구분선 둘(12px)·그림 최소 폭·다른 칸 폭을 뺀 것
+  const maxOf = (which) => {
+    const other = which === "list" ? colW("text") : colW("list");
+    return Math.max(MIN[which], grid.getBoundingClientRect().width - 12 - MIN.view - other);
+  };
+  const clamp = (which, px) => Math.round(Math.max(MIN[which], Math.min(maxOf(which), px)));
+  const seps = { list: $("split-list"), text: $("split-text") };
+  const showAria = () => {
+    for (const k of ["list", "text"]) {
+      seps[k].setAttribute("aria-valuenow", String(Math.round(colW(k))));
+      seps[k].setAttribute("aria-valuemin", String(MIN[k]));
+      seps[k].setAttribute("aria-valuemax", String(Math.round(maxOf(k))));
+    }
+  };
+  const apply = () => {
+    for (const k of ["list", "text"]) {
+      if (widths[k]) grid.style.setProperty(`--w-${k}`, `${widths[k]}px`);
+      else grid.style.removeProperty(`--w-${k}`);
+    }
+    showAria();
+  };
+  const save = () => prefSet(SPLIT_PREF, JSON.stringify(widths));
+  for (const which of ["list", "text"]) {
+    const sep = seps[which];
+    // 목록은 구분선을 오른쪽으로 끌면 넓어지고, 글 칸은 왼쪽으로 끌면 넓어진다
+    const sign = which === "list" ? 1 : -1;
+    let startX = 0;
+    let startW = 0;
+    sep.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      sep.setPointerCapture(e.pointerId);
+      startX = e.clientX;
+      startW = colW(which);
+      splitDragging = true;
+      sep.classList.add("dragging");
+      grid.classList.add("resizing");
+    });
+    sep.addEventListener("pointermove", (e) => {
+      if (!splitDragging || !sep.hasPointerCapture(e.pointerId)) return;
+      widths[which] = clamp(which, startW + sign * (e.clientX - startX));
+      apply();
+    });
+    const end = (e) => {
+      if (!sep.hasPointerCapture(e.pointerId)) return;
+      sep.releasePointerCapture(e.pointerId);
+      splitDragging = false;
+      sep.classList.remove("dragging");
+      grid.classList.remove("resizing");
+      save();
+      drawPage(); // 끌기가 끝난 뒤 그림을 새 폭에 맞춰 한 번 다시 그린다
+    };
+    sep.addEventListener("pointerup", end);
+    sep.addEventListener("pointercancel", end);
+    sep.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      widths[which] = clamp(which, colW(which) + sign * dir * STEP);
+      apply();
+      save();
+    });
+    // 작업 화면이 처음 열릴 때는 칸 폭이 0이었다 — 구분선에 닿으면 읽어 주는 값을 지금 폭으로 고친다
+    sep.addEventListener("focus", showAria);
+    sep.addEventListener("pointerenter", showAria);
+    // 두 번 눌러 기본값으로
+    sep.addEventListener("dblclick", () => {
+      widths[which] = 0;
+      apply();
+      save();
+      drawPage();
+    });
+  }
+  // 창이 좁아지면 기억한 폭이 그림 칸을 밀어내지 않게 다시 죈다(기억한 값은 그대로 — 창을 넓히면 돌아온다)
+  window.addEventListener("resize", () => {
+    if (getComputedStyle(grid).display !== "grid") return;
+    for (const k of ["list", "text"]) {
+      if (widths[k]) grid.style.setProperty(`--w-${k}`, `${Math.min(widths[k], Math.round(maxOf(k)))}px`);
+    }
+    showAria();
+  });
+  apply();
+}
+
 function wire() {
   renderKinds();
   const input = $("file-input");
@@ -2734,8 +2838,11 @@ function wire() {
   let resizeTimer = 0;
   new ResizeObserver(() => {
     clearTimeout(resizeTimer);
+    // 칸 구분선을 끄는 동안은 다시 그리지 않는다 — 끌기가 끝나면 initSplitters가 한 번 그린다
+    if (splitDragging) return;
     resizeTimer = setTimeout(drawPage, 80);
   }).observe($("stage"));
+  initSplitters();
   syncToolbar();
   restore();
   restoreKind();

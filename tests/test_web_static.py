@@ -2914,3 +2914,98 @@ def test_mdclean_small_number_box_on_same_row_is_footnote_reference(tmp_path):
     ls2[-2] = _md_line("8) 다른 각주다.", 150, 900, 500, h=16)
     md2 = _md_modes(tmp_path, [_pg(1, ls2)])["remove"]["markdown"]
     assert "조성되었다.7" in md2 and "" not in md2, md2
+
+
+# ── 미주(글 끝 「註」 아래 (1)~(N))와 괄호 참조 「(N)」(2026-12-01) ──
+_EN = "千字文は梁の周興嗣の編著であって我国には古くから伝わっている"
+
+
+def test_mdclean_endnotes_under_chu_heading_link_paren_refs(tmp_path):
+    """「註」 홀로 줄 뒤 (1)부터 차례로 이어지는 문단은 미주 정의다.
+    본문의 글자 바로 뒤 「(2)」는 참조다.
+    줄 머리 「(1)恩頼堂…」 개요 번호와, 꽉 찬 줄에 이어 붙은 줄 머리 「(3)宮内庁…」는 참조가 아니다.
+    앞 미주가 문장 끝 없이 끝나 다음 미주가 이어 붙은 자리도 나눈다.
+    짝 못 지은 미주는 제자리에 평문."""
+    lines = [_EN, _EN + "。", "(1)恩頼堂蔵延慶庵旧蔵註" + _EN, "(2)宮内庁書陵部蔵纂図付" + _EN,
+             "これは小川環樹博士の説である(2)。" + _EN, _EN, "終わる。", "註",
+             "(1)小川環樹「千字文について』(平凡社『書道全集』所収。後に同題で" + _EN,
+             "(2)須羽源一「歴代の千字文考察」(『書苑』3巻1号)",
+             "(3)那波利貞「唐鈔本雑抄」(『支那学』所収。"]
+    out = _md_modes(tmp_path, [_md_text_page(1, lines)])
+    md = out["remove"]["markdown"]
+    # 꽉 찬 개요 줄 「(1)…」에 이어 붙은 「(2)宮内庁」은 줄 머리였으므로 참조가 아니다
+    # — 참조였다면 뒤 「(2)」가 짝을 못 얻는다
+    assert "伝わっている(2)宮内庁" in md, md
+    assert "説である[^2]。" in md
+    assert "\n(1)恩頼堂蔵" in md and "[^1]" not in md and "[^3]" not in md
+    assert "[^2]: 須羽源一「歴代の千字文考察」(『書苑』3巻1号)" in md
+    # 꽉 찬 미주 (1)에 이어 붙은 (2)를 나눠 냈다
+    assert "\n(1)小川環樹" in md and "\n(3)那波利貞" in md
+    assert "# 註" in md or "## 註" in md
+    rep = out["remove"]["report"]
+    assert rep["endnotes"] == 3 and rep["footnotesLinked"] == 1
+    assert "각주 3개 중 1개만 본문과 짝지음" in _summary(tmp_path, rep)["text"]
+
+
+def test_mdclean_paren_refs_exclude_years_ranges_and_words(tmp_path):
+    """「(年代不詳)」 같은 숫자 아닌 괄호, 네 자리 해 「(1998)」, 범위 「(1513~1577)」,
+    공백 뒤 「(2)」는 참조가 아니다.
+    번호가 1부터 차례로 이어지지 않으면 「註」 아래 문단도 미주로 보지 않는다."""
+    lines = [_EN, "胡粛注(年代不詳)と李遍(1513~1577)および論文(1998)が見える。",
+             "列挙は (2) のとおり。" + _EN,
+             _EN, "終わる。", "註", "(1)第一の注。", "(2)第二の注。", "(3)第三の注。"]
+    md = _md_modes(tmp_path, [_md_text_page(1, lines)])["remove"]["markdown"]
+    assert "[^" not in md, md
+    bad = ["註", "(3)第三の注。", "(1)第一の注。", "(7)第七の注。"]
+    body = [_EN, "説である(1)。" + _EN, _EN, "終わる。"]
+    md2 = _md_modes(tmp_path, [_md_text_page(1, body + bad)])
+    assert "[^" not in md2["remove"]["markdown"]
+    assert md2["remove"]["report"]["endnotes"] == 0
+
+
+# ── 작업 화면 칸 폭 조절(2026-12-01) ──
+
+
+def test_work_columns_have_two_draggable_separators():
+    """쪽 목록 | 그림 | 글 세 칸 사이에 끌 수 있는 구분선 둘.
+    접근성 속성(role=separator·aria-valuenow·aria-valuemin·tabindex)을 갖고,
+    칸 폭은 CSS 변수(--w-list·--w-text)로 바뀐다. 좁은 화면(760px 이하)은
+    한 칸씩 보이므로 구분선을 숨긴다."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    grid = html[html.index('id="work-grid"'):html.index('class="col text"')]
+    seps = re.findall(r"<div[^>]*class=\"splitter\"[^>]*>", grid)
+    assert len(seps) == 2, seps
+    for s in seps:
+        for attr in ('role="separator"', 'aria-orientation="vertical"', 'tabindex="0"',
+                     "aria-valuenow=", "aria-valuemin=", "aria-label="):
+            assert attr in s, (attr, s)
+    # 차례: 목록 → 구분선 → 그림 → 구분선 → 글
+    order = [grid.index('class="col list"'), grid.index('id="split-list"'),
+             grid.index('class="col view"'), grid.index('id="split-text"')]
+    assert order == sorted(order)
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    work = re.search(r"\n\.work \{[^}]*\}", css).group(0)
+    assert "var(--w-list, 250px)" in work and "var(--w-text," in work, work
+    narrow = css[css.index("@media (max-width: 760px)"):]
+    assert ".splitter" in narrow and "display: none" in narrow[narrow.index(".splitter"):][:80]
+    wide = css[css.index("@media (max-width: 1100px)"):css.index("@media (max-width: 760px)")]
+    assert "var(--w-list, 220px)" in wide
+
+
+def test_work_splitter_script_limits_keys_memory_and_redraw():
+    """끌기 규칙: 최소 폭(목록 160·그림 300·글 280), ←→ 키, 두 번 눌러 기본값, localStorage 기억,
+    그림은 끌기가 끝난 뒤 한 번 다시 그린다(끄는 동안은 크기 감시의 다시 그리기를 멈춘다)."""
+    src = _strip_js_comments((WEB / "js" / "app.js").read_text(encoding="utf-8"))
+    assert "function initSplitters" in src
+    body = src[src.index("function initSplitters"):]
+    body = body[:body.index("\nfunction ")]
+    for pat in (r"list:\s*160", r"view:\s*300", r"text:\s*280"):
+        assert re.search(pat, body), pat
+    for needle in ("ArrowLeft", "ArrowRight", "dblclick", "pointerdown", "pointerup",
+                   "setPointerCapture",
+                   "aria-valuenow", "prefSet(", "prefGet(", "drawPage()"):
+        assert needle in body, needle
+    # 크기 감시: 끄는 동안은 다시 그리지 않는다
+    obs = src[src.index("new ResizeObserver"):][:200]
+    assert "splitDragging" in obs, obs
+    assert "initSplitters()" in src

@@ -283,11 +283,23 @@ a { color: var(--accent); }
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr) minmax(340px, 38%);
+  /* 목록 | 구분선 | 그림 | 구분선 | 글. 끈 폭은 app.js가 --w-list·--w-text(px)로 넣는다 — 없으면 기본값 */
+  grid-template-columns: var(--w-list, 250px) 6px minmax(0, 1fr) 6px var(--w-text, minmax(340px, 38%));
 }
+/* 칸 사이 구분선: 끌거나(마우스·손가락) ←→ 키로 폭을 바꾼다. 선은 가운데 1px, 잡는 자리는 6px */
+.splitter {
+  cursor: col-resize;
+  touch-action: none;
+  background: linear-gradient(to right, transparent 2px, var(--line) 2px, var(--line) 3px, transparent 3px);
+}
+.splitter:hover, .splitter.dragging, .splitter:focus-visible {
+  background: linear-gradient(to right, transparent 1px, var(--accent) 1px, var(--accent) 4px, transparent 4px);
+  outline: none;
+}
+.work.resizing { cursor: col-resize; user-select: none; }
 .col { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
-.list { border-right: 1px solid var(--line); background: var(--surface); }
+.list { background: var(--surface); } /* 칸 경계선은 구분선(.splitter)이 그린다 */
 .list-head { display: grid; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .list-head .r1 { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer; }
 .list-head .range { width: 100%; font-family: var(--mono); font-size: 0.85rem; }
@@ -329,7 +341,7 @@ a { color: var(--accent); }
 #page-canvas { display: block; margin: auto; flex: none; cursor: crosshair; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18); }
 .image-note { margin: auto; max-width: 30em; padding: 16px; color: var(--muted); font-size: 0.9rem; text-align: center; }
 
-.text { border-left: 1px solid var(--line); background: var(--surface); }
+.text { background: var(--surface); }
 .tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
 .tab { padding: 6px 14px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; font-size: 0.9rem; color: var(--muted); background: transparent; }
 .tab:hover:not(.on) { color: var(--ink); background: transparent; }
@@ -461,7 +473,7 @@ a { color: var(--accent); }
 /* ── 좁은 화면 ─────────────────────────────────────────────── */
 
 @media (max-width: 1100px) {
-  .work { grid-template-columns: 220px minmax(0, 1fr) minmax(300px, 40%); }
+  .work { grid-template-columns: var(--w-list, 220px) 6px minmax(0, 1fr) 6px var(--w-text, minmax(300px, 40%)); }
 }
 
 @media (max-width: 760px) {
@@ -484,6 +496,8 @@ a { color: var(--accent); }
   .mtab.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
   .work { display: flex; flex-direction: column; }
   .work > .col { display: none; flex: 1 1 auto; border: 0; }
+  /* 한 칸씩 보이는 좁은 화면에는 칸 사이가 없다 — 끈 폭(--w-*)도 grid가 아니라서 쓰이지 않는다 */
+  .work > .splitter { display: none; }
   .work[data-pane="list"] > .list,
   .work[data-pane="view"] > .view,
   .work[data-pane="text"] > .text { display: flex; }
