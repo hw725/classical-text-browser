@@ -73,7 +73,10 @@ def ensure_cu13_dll_dir(
     `torch/lib`이 아닌 다른 판의 cuBLAS·cuDNN을 잡을 여지가 생기고, 자식 프로세스에도 물려진다.
     서버에서도 `PaddleOcrEngine()` 생성 때 장치 판정(_resolve_use_gpu)이 이 함수를 부르므로
     호출 자리마다 조건을 다는 대신 여기서 막는다(2026-12-01 리뷰 지적). 그 프로세스에서는
-    어차피 paddle을 쓰지 않는다 — PaddleOCR은 torch를 막은 워커에서 돈다(D-091).
+    어차피 paddle을 GPU로 쓰지 않는다 — torch와 paddle GPU는 한 프로세스에 못 산다(WinError 127,
+    D-091)라서 PaddleOCR·줄 검출의 GPU 경로는 torch를 막은 워커에서 돈다. torch가 **깔려만** 있어도
+    막는 까닭: 서버는 torch를 늦게(엔진 첫 사용 때) 읽으므로
+    《이미 읽었나》로는 서버를 가려내지 못한다.
 
     입력: search_paths·platform·torch_here — 시험용(기본 sys.path·sys.platform·torch_usable_here()).
     출력: 넣은 폴더 경로 문자열, 넣을 것이 없거나 넣지 않았으면 None.

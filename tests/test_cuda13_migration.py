@@ -65,6 +65,27 @@ def test_torch_process_never_gets_cu13_dir(tmp_path, monkeypatch):
     assert added == [] and os.environ["PATH"] == "X"
 
 
+def test_auto_detect_blocks_when_torch_loaded_or_installed(tmp_path, monkeypatch):
+    """torch_here를 주지 않아도 스스로 판정한다 — 읽힌 torch, 깔리기만 한 torch 둘 다 막는다."""
+    import importlib.util
+    import sys
+    import types
+
+    import src.ocr.cuda_dlls as cd
+
+    (tmp_path / "nvidia" / "cu13" / "bin" / "x86_64").mkdir(parents=True)
+    monkeypatch.setattr(os, "add_dll_directory", lambda p: None, raising=False)
+    monkeypatch.setenv("PATH", "X")
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))  # 읽힌 torch
+    assert cd.ensure_cu13_dll_dir([str(tmp_path)], platform="win32") is None
+    monkeypatch.delitem(sys.modules, "torch")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())  # 깔리기만 한 torch
+    assert cd.ensure_cu13_dll_dir([str(tmp_path)], platform="win32") is None
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)  # torch 없음 → 넣는다
+    assert cd.ensure_cu13_dll_dir([str(tmp_path)], platform="win32") is not None
+    assert os.environ["PATH"].endswith("x86_64")
+
+
 def test_torch_usable_here_respects_worker_block(monkeypatch):
     import sys
 

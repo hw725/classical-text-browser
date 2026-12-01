@@ -172,7 +172,7 @@ def compare(a_path: str, b_path: str) -> int:
         # 앞에서 돌던 엔진이 뒤에 《사용 불가》가 된 것도 여기 걸린다. 앞뒤 모두 사용 불가인 엔진
         # (그 PC에 안 깐 엔진)만 넘어간다. 옛 보고서에 status가 없으면 ok로 읽는다.
         y_status, x_status = _status(y), _status(x)
-        if y_status == "skipped" or (y_status == "unavailable" and x_status != "ok"):
+        if y_status == "skipped" or (y_status == "unavailable" and x_status in ("unavailable", "missing")):
             pass
         elif not (y_status == "ok" and gpu):
             bad += 1
