@@ -115,7 +115,7 @@ Say "    3) + 고서·일본어 엔진  5분+, +340MB. 근현대 일본어 자�
 Say "    4) + くずし字 엔진도    5분+, +360MB(+모델 290MB). 붓으로 흘려 쓴 고문서(みんなで翻刻OCR)까지."
 Write-Host ""
 Say "  나중에 바꿔도 됩니다 — 앱 안 설정 ▸ 처음 설정 ▸ 글자 인식의 「설치」 단추."
-Say "  GPU판(4.5GB)은 별도 환경에 깝니다 — 사용자 가이드 7-A.6-2." "DarkGray"
+Say "  GPU판(6.5GB)은 별도 환경에 깝니다 — 사용자 가이드 7-A.6-2." "DarkGray"
 Write-Host ""
 # 설치 프로그램(CTB-Setup.exe)이 창에서 고른 값을 환경 변수로 넘긴다 — 그때는 묻지 않는다.
 if ($env:CTB_INSTALL_PICK) { $pick = "$env:CTB_INSTALL_PICK".Trim() }

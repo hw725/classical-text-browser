@@ -188,7 +188,8 @@ def _run_worker_ping(py: Path, root: Path, timeout: int, block_torch: bool = Fal
 def cudnn_conflict(e: dict) -> bool:
     """torch와 paddle이 각각 혼자서는 뜨는데 한 프로세스에서는 둘 중 하나가 죽는가.
 
-    Windows에서 둘은 cuDNN 9 DLL을 따로 들고 온다(torch/lib, nvidia/cudnn/bin). 판이 다르면
+    Windows에서 둘은 cuDNN 9 DLL을 따로 들고 온다(torch/lib, 그리고 paddle 쪽 nvidia/cudnn/bin —
+    CUDA 13 판은 nvidia/cu13/bin/x86_64). 판이 다르면
     먼저 뜬 쪽의 DLL이 이름으로 재사용되어 뒤에 뜨는 쪽이 WinError 127로 죽는다.
     앱은 엔진 등록 때 NDL古典籍 Full(torch) → PaddleOCR(paddle) 순으로 import하므로
     이 경우 화면에서는 PaddleOCR이 사용 불가로 보인다. 실측 2026-09-02.
@@ -279,6 +280,64 @@ def has_nvidia_gpu() -> bool:
         return False
 
 
+def nvidia_driver_version() -> Optional[str]:
+    """NVIDIA 드라이버 판(예: "580.97"). nvidia-smi가 없거나 실패하면 None."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        first = (out.stdout or "").strip().splitlines()
+        return first[0].strip() if out.returncode == 0 and first else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# CUDA 13 판(torch +cu130·onnxruntime-gpu 1.27 이상·paddlepaddle-gpu cu130)이 요구하는
+# 드라이버 최저 판(B-086·D-164).
+CUDA13_MIN_DRIVER = 580
+
+
+def ort_gpu_pin(env: dict) -> str:
+    """이 환경에 맞는 onnxruntime-gpu 판.
+
+    torch가 CUDA 12 판(+cu12x)이면 1.26.0, 그 밖은 1.32.0(D-164).
+
+    1.27부터 CUDA 13용이라 옛 cu124 환경에 넣으면 예외 없이 CPU로 떨어진다(Codex 리뷰 2026-12-01).
+    torch 판을 모르면 새 판을 권한다 — 새로 만드는 GPU 환경은 CUDA 13이다(user-guide 7-A.6-2).
+    """
+    torch_v = str((env.get("packages") or {}).get("torch") or "")
+    return "1.26.0" if "+cu12" in torch_v else "1.32.0"
+
+
+def cuda13_driver_too_old(env: dict, driver: Optional[str]) -> bool:
+    """이 환경이 CUDA 13 판인데 드라이버가 580 미만인가 — 그러면 GPU를 못 잡고 예외 없이 CPU로 돈다.
+
+    판 표시는 torch 판 꼬리(+cu130), 또는 CUDA를 내세우는 onnxruntime 1.27 이상(CUDA 13용 GPU판)으로
+    본다 — torch가 없거나 import에 실패한 GPU 환경도 놓치지 않으려고. 드라이버 판을 모르면 False.
+    """
+    pk = env.get("packages") or {}
+    torch_cu13 = "+cu13" in str(pk.get("torch") or "")
+    ort_cu13 = False
+    if "CUDAExecutionProvider" in (env.get("ort_providers") or []):
+        try:
+            major, minor = (int(x) for x in str(pk.get("onnxruntime") or "").split(".")[:2])
+            ort_cu13 = (major, minor) >= (1, 27)
+        except ValueError:
+            ort_cu13 = False
+    if not (torch_cu13 or ort_cu13) or not driver:
+        return False
+    try:
+        return int(driver.split(".")[0]) < CUDA13_MIN_DRIVER
+    except ValueError:
+        return False
+
+
 def requires_python(root: Path) -> Optional[str]:
     try:
         for ln in (root / "pyproject.toml").read_text(encoding="utf-8").splitlines():
@@ -301,6 +360,7 @@ def diagnose(root: Path) -> dict:
         "host_python": sys.version.split()[0],
         "platform": platform.system(),
         "nvidia_gpu": gpu,
+        "nvidia_driver": nvidia_driver_version() if gpu else None,
         "requires_python": requires_python(root),
         "start_server_picks": chosen,
         "envs": envs,
@@ -381,6 +441,18 @@ def recommend(report: dict) -> list[dict]:
                 }
             )
         err = e.get("errors", {})
+        if cuda13_driver_too_old(e, report.get("nvidia_driver")):
+            recs.append(
+                {
+                    "level": "fix",
+                    "text": f"{tag}: CUDA 13 판 GPU 환경은 NVIDIA 드라이버 "
+                    f"{CUDA13_MIN_DRIVER} 이상이 필요한데 지금 드라이버는 "
+                    f"{report['nvidia_driver']}입니다. "
+                    "이대로면 GPU를 잡지 못해 OCR 엔진이 CPU로 돌거나 쓸 수 없게 됩니다. "
+                    "NVIDIA 누리집이나 GeForce Experience·"
+                    "NVIDIA 앱에서 드라이버를 올리세요.",
+                }
+            )
         # onnxruntime 셋(みんなで翻刻·NDL古典籍 Lite·NDLOCR)은 GPU판이어야 GPU로 돈다(2026-09-10).
         # GPU 환경에 CPU판이 남아 있으면 《GPU PC인데 みんなで翻刻이 한 쪽 22초》가 된다.
         prov = e.get("ort_providers")
@@ -397,8 +469,10 @@ def recommend(report: dict) -> list[dict]:
                     "CPU로 돕니다(みんなで翻刻 한 쪽 22초, GPU면 6초). GPU판으로 바꾸려면: "
                     "`uv pip uninstall --python .venv-gpu\\Scripts\\python.exe onnxruntime` 뒤 "
                     "`uv pip install --python .venv-gpu\\Scripts\\python.exe "
-                    "onnxruntime-gpu==1.26.0` "
-                    "(둘을 같이 두면 서로 덮어씁니다 — 반드시 빼고 넣으세요).",
+                    f"onnxruntime-gpu=={ort_gpu_pin(e)}` "
+                    "(둘을 같이 두면 서로 덮어씁니다 — 반드시 빼고 넣으세요. "
+                    "판은 이 환경의 CUDA 판에 맞춘 것입니다 — "
+                    "CUDA 13용(1.27 이상)을 CUDA 12 환경에 넣으면 CPU로 떨어집니다).",
                 }
             )
         if cudnn_conflict(e):
@@ -449,7 +523,7 @@ def recommend(report: dict) -> list[dict]:
                         "text": f"{tag}: 깨진 torch(cuDNN DLL) 때문에 paddleocr이 못 뜹니다. "
                         "PaddleOCR만 GPU로 쓸 거면 `.venv-gpu\\Scripts\\python -m pip uninstall -y "
                         "torch torchvision`. NDL古典籍 TrOCR도 쓸 거면 user-guide §7-A.6-2의 "
-                        "torch 핀(<2.8, cu124)으로 다시 설치하세요.",
+                        "명령으로 GPU 환경을 다시 만드세요(CUDA 13 판).",
                     }
                 )
             continue
@@ -544,11 +618,19 @@ def recommend(report: dict) -> list[dict]:
     return recs
 
 
+def _gpu_label(report: dict) -> str:
+    """보고서 머리의 GPU 칸 — 드라이버 판을 알면 함께 보인다(CUDA 13은 580 이상, D-164)."""
+    if report.get("nvidia_driver"):
+        return f"있음(드라이버 {report['nvidia_driver']})"
+    return "있음" if report.get("nvidia_gpu") else "없음"
+
+
 def format_report(report: dict, recs: list[dict]) -> str:
     lines = [
         "── 환경 진단 ──",
         f"폴더: {report['root']}",
-        f"OS: {report['platform']} · NVIDIA GPU: {'있음' if report['nvidia_gpu'] else '없음'} · "
+        f"OS: {report['platform']} · NVIDIA GPU: "
+        f"{_gpu_label(report)} · "
         f"requires-python: {report.get('requires_python')}",
         f"start_server가 고를 환경: {report['start_server_picks']}",
         "",

@@ -1,6 +1,6 @@
 [project]
 name = "classical-text-browser"
-version = "1.4.5"
+version = "1.5.0"
 description = "고전서지 통합 브라우저 — 사람과 LLM이 함께 고전 텍스트를 읽고 번역하고 연구하는 통합 작업 환경"
 readme = "README.md"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
@@ -58,7 +58,7 @@ dependencies = [
     # 기본은 **CPU판**이다. GPU판(paddlepaddle-gpu)으로 바꾸면 검출·인식이
     # 쪽당 52.1초 → 1.0초가 되지만(실측 2026-08-12, RTX 3070 Ti Laptop, 200DPI),
     # 설치가 828MB → 약 4.3GB가 된다(paddle 1,077MB + nvidia-* 2,708MB 실측).
-    # 그 덩치는 `classical-gpu` extra(+4.5GB)와 맞먹는다. 이 저장소는 GPU 스택을
+    # 그 덩치는 `classical-gpu` extra(+6.5GB, CUDA 13 판)와 맞먹는다. 이 저장소는 GPU 스택을
     # 언제나 선택으로 두어 왔으므로 기본값으로 올리지 않는다.
     # GPU판은 별도 환경 .venv-gpu가 정본이다(D-078, docs/user-guide.md 7-A.6-2).
     "paddlepaddle>=3.3.1",
@@ -130,18 +130,20 @@ classical = [
 
 # 고서 — 최고 품질 (TrOCR). CUDA GPU 권장.
 #
-# 용량 주의: **약 4.5GB**다(실측 2026-07-26, torch 2.6+cu124).
+# 용량 주의: GPU 환경(.venv-gpu) 전체가 **약 6.5GB**다(실측 2026-12-01, torch 2.14+cu130·
+# paddlepaddle-gpu 3.4.0·onnxruntime-gpu 1.32.0 — D-164). 아래 내역은 옛 판(torch 2.6+cu124, 2026-07-26) 기준.
 # Windows는 CUDA 런타임이 별도 nvidia-* 패키지가 아니라 `torch/lib` 안에
 # 통째로 들어간다 — 그 폴더 하나가 4,359MB다.
 # Linux도 torch 1,550 + nvidia-* 2,742 + triton 440 ≈ 4.7GB로 비슷하다.
 # 원본: https://github.com/ndl-lab/ndlkotenocr_cli (CC BY 4.0, National Diet Library, Japan)
 classical-gpu = [
-    # 상한 <2.8인 이유 — paddlepaddle-gpu와 nvidia-* 런타임 핀을 맞추기 위해서다.
-    # torch 2.7.x+cu126은 nvidia-cublas-cu12==12.6.4.1 계열(paddle과 동일)을 쓰지만,
-    # 2.13+cu126은 Windows에서도 nvidia-* pip 패키지를 쓰면서 더 새 버전을 고정해
-    # paddle의 cudnn DLL 로드가 WinError 127로 죽는다 (실측 2026-08-20).
-    "torch>=2.6.0,<2.8",
-    "torchvision>=0.21.0",
+    # Windows는 cu130(B-086) — 아래 [tool.uv.sources]의 주석.
+    # Linux 상한 <2.8은 그대로다: torch 2.7.x+cu126의 nvidia-* 핀이 paddlepaddle-gpu 3.3.1(cu126)과
+    # 같아야 한 환경에서 의존성 해석이 성립한다(2026-08-20). Linux의 CUDA 13 이전은 재지 않았다.
+    "torch>=2.14.1; sys_platform == 'win32'",
+    "torch>=2.6.0,<2.8; sys_platform != 'win32'",
+    "torchvision>=0.29.1; sys_platform == 'win32'",
+    "torchvision>=0.21.0; sys_platform != 'win32'",
     "transformers>=4.47.0",
     "onnxruntime>=1.20.0",
     "opencv-contrib-python>=4.8.0",  # headless판과 섞지 말 것 — 아래 주석 참조
@@ -179,7 +181,7 @@ honkoku = [
 #   - 살아 있는 재측정 — 이 extra + 토큰이 있어야 한다.
 #
 # **`install.ps1`의 $pick 1~4 어느 가지에도 이 이름을 넣지 않는다.** 넣는 순간
-# 처음 까는 사람이 4.5GB 옆에 이것까지 받게 되고, 받아도 토큰이 없어 쓸 수 없다.
+# 처음 까는 사람이 GPU 스택(6.5GB) 옆에 이것까지 받게 되고, 받아도 토큰이 없어 쓸 수 없다.
 # 검사: tests/test_connectome.py::test_installer_never_offers_connectome
 #
 # 쓰려면: uv sync --extra connectome
@@ -236,14 +238,17 @@ timeout = 120
 #            paddlepaddle-gpu 3.3.1과 정확히 일치해, 한 환경에서 두 스택의
 #            의존성 해석이 성립한다. (cu124 시절엔 ==12.4.5.8 vs ==12.6.4.1로
 #            《No solution found》)
-#   Windows → cu124: torch 2.6.x+cu124는 CUDA DLL을 휠에 동봉해 nvidia-* 패키지를
-#            쓰지 않으므로 paddle과 부딪힐 공유 층 자체가 없다 — 공존 실증됨.
-#            cu126 통일도 시도했으나(2.7·2.13) Windows에서는 torch도 nvidia-*
-#            패키지를 쓰는데 그 cudnn(9.5·9.10·9.24 모두 시험)을 paddle이
-#            WinError 127로 로드하지 못했다. Windows에서 cu126 통일은 불가.
+#   Windows → cu130 (B-086, 2026-12-01): torch 2.14+cu130은 CUDA DLL을 휠(torch/lib)에
+#            동봉해 nvidia-* 패키지를 요구하지 않는다. paddlepaddle-gpu 3.4.0(cu130)·
+#            onnxruntime-gpu 1.32.0과 한 환경에 깔린다. torch와 paddle을 **한 프로세스**에
+#            올리면 cuDNN 판이 달라 여전히 WinError 127이므로 PaddleOCR 워커 분리(D-091)는
+#            그대로다. paddle 3.4.0은 CUDA 13 공용 DLL(nvidia/cu13/bin/x86_64)을 옛 자리에서
+#            찾아 못 여는데, 그 폴더는 ocr/cuda_dlls.py가 워커에 넣어 준다.
+#            NVIDIA 드라이버 580 이상이 필요하다(doctor.bat이 판정).
+#            옛 판: cu124(torch 2.6, <2.8) — cu126 통일은 nvidia-* cudnn 충돌로 불가였다.
 [[tool.uv.index]]
-name = "pytorch-cu124"
-url = "https://download.pytorch.org/whl/cu124"
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [[tool.uv.index]]
@@ -253,10 +258,10 @@ explicit = true
 
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cu124", marker = "sys_platform == 'win32'" },
+  { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
   { index = "pytorch-cu126", marker = "sys_platform != 'win32'" },
 ]
 torchvision = [
-  { index = "pytorch-cu124", marker = "sys_platform == 'win32'" },
+  { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
   { index = "pytorch-cu126", marker = "sys_platform != 'win32'" },
 ]

@@ -248,7 +248,18 @@ def test_cpu_onnxruntime_in_gpu_env_is_warned():
     gpu["ort_providers"] = ["CPUExecutionProvider"]
     recs = recommend(_report([venv, gpu], gpu=True))
     warn = [r["text"] for r in recs if r["level"] == "warn" and "onnxruntime이 CPU판" in r["text"]]
+    # torch가 cu124인 옛 환경에는 CUDA 12용 1.26.0을 권한다
+    # — 1.32.0(CUDA 13용)은 CPU로 떨어진다(D-164)
     assert warn and "onnxruntime-gpu==1.26.0" in warn[0]
+    gpu["packages"]["torch"] = "2.14.1+cu130"
+    recs13 = recommend(_report([venv, gpu], gpu=True))
+    warn13 = [
+        r["text"]
+        for r in recs13
+        if r["level"] == "warn" and "onnxruntime이 CPU판" in r["text"]
+    ]
+    assert warn13 and "onnxruntime-gpu==1.32.0" in warn13[0]
+    gpu["packages"]["torch"] = "2.6.0+cu124"
     gpu["ort_providers"] = ["CUDAExecutionProvider", "CPUExecutionProvider"]
     recs = recommend(_report([venv, gpu], gpu=True))
     assert not any("onnxruntime이 CPU판" in r["text"] for r in recs)

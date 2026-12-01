@@ -430,6 +430,7 @@ class NdlkotenOcrFullEngine(BaseOcrEngine):
             config_dir = get_config_dir()
 
             from .ndlkotenocr.rtmdet import RTMDet
+            from .ort_device import ort_device
 
             self._rtmdet = RTMDet(
                 model_path=str(lite_model_dir / "rtmdet-s-1280x1280.onnx"),
@@ -437,6 +438,9 @@ class NdlkotenOcrFullEngine(BaseOcrEngine):
                 score_threshold=0.3,
                 conf_threshold=0.3,
                 iou_threshold=0.3,
+                # Lite 엔진과 같이 GPU판 onnxruntime이면 cuda. 빠져 있어 GPU 환경에서도 탐지기가 늘
+                # CPU로 돌았다(RTMDet 기본값이 "CPU" — 2026-12-01 scripts/gpu_smoke.py로 확인).
+                device=ort_device(),
             )
             logger.info("RTMDet ONNX 모델 로딩 완료 (lite 공유)")
 
