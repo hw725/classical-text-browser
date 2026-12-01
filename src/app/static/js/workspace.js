@@ -59,6 +59,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (typeof initAlignmentView === "function") _safeInit("AlignmentView", initAlignmentView);
   // 편성 에디터 초기화 (LayoutBlock → 단위)
   if (typeof initCompositionEditor === "function") _safeInit("CompositionEditor", initCompositionEditor);
+  if (typeof initCompositionList === "function") _safeInit("CompositionList", initCompositionList);
   // Phase 11-1: 표점 편집기 초기화
   if (typeof initPunctuationEditor === "function") _safeInit("PunctuationEditor", initPunctuationEditor);
   // Phase 11-1: 현토 편집기 초기화

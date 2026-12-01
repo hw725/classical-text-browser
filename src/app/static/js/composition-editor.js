@@ -53,7 +53,6 @@ function _bindCompEvents() {
   const splitTextarea = document.getElementById("comp-split-textarea");
 
   const splitExecBtn = document.getElementById("comp-split-exec-btn");
-  const resetBtn = document.getElementById("comp-reset-btn");
 
   // 패널의 「쪼개기」는 고른 기사의 쪼개기 창을 연다 — 실행은 창 안의 단추가 한다(창이 닫혀 있으면 나눌 글이 없다)
   if (splitBtn)
@@ -70,7 +69,6 @@ function _bindCompEvents() {
     splitOverlay.addEventListener("click", (ev) => {
       if (ev.target === splitOverlay) _cancelSplit(); // 겉막을 누르면 닫는다
     });
-  if (resetBtn) resetBtn.addEventListener("click", _resetComposition);
   // 편성 흐름 ①②③ (D-122) — 단추는 「말로 넣기」·「더 묻기」·「후보 보기」·「적용」 넷뿐이다
   const sayBtn = document.getElementById("comp-say-btn");
   if (sayBtn) sayBtn.addEventListener("click", _rulesFromWords);
@@ -131,8 +129,6 @@ function _bindCompEvents() {
       list.querySelectorAll(".comp-cur-row").forEach((el) => {
         el.classList.toggle("is-selected", el.dataset.unitId === ev.detail.id);
       });
-    // 「단위 손보기」도 사이드바에서 고른 기사를 잡는다 — 그 《안》을 조각으로 나누는 도구다(사용자 지적 2026-09-11)
-    _pickUnitForTweak(ev.detail.id);
   });
   // textarea 입력 시 쪼개기 미리보기 업데이트
   if (splitTextarea)
@@ -197,10 +193,7 @@ async function _loadCompositionData() {
   // 편성이 바뀌면 사이드바 「내용」 트리도 따라간다 (D-085)
   if (typeof refreshContentsTree === "function") refreshContentsTree();
   const { docId, partId, pageNum } = viewerState;
-  if (!docId || !partId || !pageNum) {
-    _renderUnits();
-    return;
-  }
+  if (!docId || !partId || !pageNum) return;
 
   // 단위는 **원본 저장소**의 것이다(D-097). 이 패널만 해석 저장소에 묻고 있어서, 해석 저장소를
   // 고르지 않으면 조회조차 하지 않았고 목록이 늘 비어 「쪼개기」가 영영 꺼져 있었다
@@ -233,219 +226,10 @@ async function _loadCompositionData() {
     console.error("단위 목록을 읽지 못했습니다", e);
   }
 
-  _renderUnits();
-  _updateBlockCount();
-  if (compState.pendingUnitId) _pickUnitForTweak(compState.pendingUnitId); // 탭을 늦게 열어도 사이드바의 선택을 잡는다
+  if (typeof compListLoad === "function") compListLoad(false); // 새 「경계 목록」(D-167)
   _renderCurrentBoundaries();
   // 편성 흐름은 스스로 시작한다 — 다른 문헌·권으로 바뀌었으면 다시 센다(같으면 아무 일도 없다)
   if (compState.active) _startFlow();
-}
-
-/**
- * 이미 생성된 단위 목록을 렌더링한다.
- */
-function _renderUnits() {
-  const container = document.getElementById("comp-textblock-list");
-  if (!container) return;
-
-  if (!viewerState.docId || !viewerState.partId) {
-    container.innerHTML =
-      '<div class="placeholder" style="padding:20px; text-align:center; color:var(--text-muted);">' +
-      "사이드바에서 문헌과 권을 고르세요.<br>" +
-      '<span style="font-size:11px;">(편성은 원본 저장소의 것이라 해석 저장소를 고르지 않아도 됩니다)</span></div>';
-    return;
-  }
-
-  if (compState.units.length === 0) {
-    container.innerHTML =
-      '<div class="placeholder" style="padding:20px; text-align:center; color:var(--text-muted);">' +
-      '아직 단위가 없습니다. 위 ①②③으로 후보를 골라 「적용」하거나, 사이드바 「내용」의 《경계 넣기》로 첫 경계를 놓으세요.</div>';
-    return;
-  }
-
-  // 접기는 바깥 <details id="comp-manual">가 맡는다 — 여기서 또 접으면 두 겹이 된다.
-  container.innerHTML = "";
-
-  // sequence_index 순으로 정렬
-  const sorted = [...compState.units].sort(
-    (a, b) => (a.sequence_index || 0) - (b.sequence_index || 0),
-  );
-  // 《기사인데 아래 단위를 품은》 것을 찾는다.
-  // 단위의 끝은 《같은 깊이 이상의 다음 경계》다(D-092). 그래서 깊이가 이웃보다 얕은 기사는
-  // 뒤따르는 기사들을 통째로 삼킨다 — 천진담초 실측에서 기사 하나가 30,906자(권 뒤쪽 전부)였다.
-  // 논리로는 맞지만 사람이 알아채기 어려우므로 카드에 적어 준다.
-  const swallows = new Map();
-  const fragments = new Map(); // 쪼개기로 생긴 《조각》 자식 수 — 이것은 정상이라 경고하지 않는다
-  const ownText = new Map(); // 자식이 있는 단위의 《제 몫》 — 첫 자식이 시작하기 전까지
-  sorted.forEach((u, i) => {
-    const lv = Number(u.metadata?.level) || 2;
-    let n = 0;
-    let frag = 0;
-    for (let j = i + 1; j < sorted.length; j++) {
-      if ((Number(sorted[j].metadata?.level) || 2) <= lv) break;
-      n++;
-      if (sorted[j].metadata?.role === "fragment") frag++;
-    }
-    if (n > 0) {
-      // 단위의 끝은 《같은 깊이 이상의 다음 경계》라(D-092) 부모의 본문에는 자식 본문이 그대로 들어 있다.
-      // 그것을 카드에 다 보이면 쪼갠 뒤에도 쪼개기 전 글이 한 번 더 보였다(사용자 지적 2026-12-01 —
-      // 《쪼개기 전의 텍스트 블럭이 두 개로 중복되어 보임》). 카드에는 첫 자식 앞까지만 보인다.
-      const full = Array.from(u.original_text || "");
-      const key = Array.from(sorted[i + 1].original_text || "").slice(0, 12).join("");
-      const at = key ? (u.original_text || "").indexOf(key) : -1;
-      if (at >= 0) ownText.set(u.id, Array.from((u.original_text || "").slice(0, at)).join(""));
-      else ownText.set(u.id, full.join(""));
-    }
-    if (frag > 0 && frag === n) fragments.set(u.id, n);
-    else if (n > 0 && lv > 1) swallows.set(u.id, n); // 1단은 아래를 품는 것이 정상이다
-  });
-
-  sorted.forEach((tb) => {
-    const shownText = ownText.has(tb.id) ? ownText.get(tb.id) : tb.original_text || "";
-    const isSelectedTb = compState.selectedTbId === tb.id;
-    const card = document.createElement("div");
-    card.className = "comp-tb-card";
-    card.dataset.unitId = tb.id;
-    card.style.cssText = `
-      border: 1px solid ${isSelectedTb ? "var(--accent-primary, #3b82f6)" : "var(--accent-green, #22c55e)"};
-      border-radius: 4px;
-      padding: 8px;
-      cursor: pointer;
-      background: ${isSelectedTb ? "rgba(59,130,246,0.08)" : "rgba(34,197,94,0.03)"};
-    `;
-    card.addEventListener("click", (e) => {
-      // 삭제 버튼 클릭 시에는 쪼개기 편집기를 열지 않음
-      if (e.target.classList.contains("comp-tb-delete-btn")) return;
-      _selectUnit(tb);
-    });
-
-    // 헤더: seq# + source 요약 + 삭제 버튼
-    const header = document.createElement("div");
-    header.style.cssText =
-      "display:flex; align-items:center; gap:6px; margin-bottom:4px;";
-
-    const seqBadge = document.createElement("span");
-    seqBadge.style.cssText =
-      "font-size:10px; font-weight:700; color:var(--accent-green, #22c55e); background:rgba(34,197,94,0.1); padding:1px 5px; border-radius:2px;";
-    seqBadge.textContent = `#${tb.sequence_index}`;
-
-    // 깊이·글자 수 — 무엇을 고르는지 카드에서 바로 보이게(역할은 화면에서 물러났다)
-    const kindBadge = document.createElement("span");
-    kindBadge.style.cssText = "font-size:10px; color:var(--text-muted);";
-    const chars = Array.from(shownText).length; // 코드포인트 — 확장 한자를 둘로 세지 않는다. 자식이 있으면 제 몫만
-    kindBadge.textContent = `${Number(tb.metadata?.level) || 2}단 · ${chars.toLocaleString()}자`;
-
-    // 출처는 《몇 쪽에 걸쳐 있는가》만 보인다. v1.3부터 단위는 LayoutBlock을 기억하지 않아
-    // 그 id는 전부 《?》로 나왔다 — 카드의 절반을 뜻 없는 문자열이 차지하고 있었다(D-092).
-    const sourceInfo = document.createElement("span");
-    sourceInfo.style.cssText = "font-size:10px; color:var(--text-muted);";
-    const refs = (tb.source_refs || []).length
-      ? tb.source_refs
-      : tb.source_ref
-        ? [tb.source_ref]
-        : [];
-    const pageNums = [...new Set(refs.map((r) => r.page).filter((n) => n != null))].sort(
-      (a, b) => a - b,
-    );
-    if (pageNums.length === 1) sourceInfo.textContent = `${pageNums[0]}쪽`;
-    else if (pageNums.length > 1)
-      sourceInfo.textContent = `${pageNums[0]}~${pageNums[pageNums.length - 1]}쪽`;
-
-    const statusBadge = document.createElement("span");
-    statusBadge.style.cssText =
-      "font-size:10px; color:var(--text-muted); margin-left:auto;";
-    statusBadge.textContent = tb.status || "draft";
-
-    // 삭제 버튼 (× 표시, hover 시에만 표시됨)
-    const deleteBtn = document.createElement("button");
-    deleteBtn.className = "comp-tb-delete-btn";
-    deleteBtn.title = "이 단위를 물리기 (경계를 deprecated로 — 되돌릴 수 있음)";
-    deleteBtn.textContent = "\u00d7";
-    deleteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      _deleteUnit(tb);
-    });
-
-    header.appendChild(seqBadge);
-    header.appendChild(sourceInfo);
-    header.appendChild(statusBadge);
-
-    // 「52페이지」 뱃지는 없앴다 — 바로 옆의 「11~62쪽」이 같은 것을 더 잘 말한다
-    header.insertBefore(kindBadge, statusBadge);
-    const swallowed = swallows.get(tb.id);
-    if (swallowed) {
-      const warn = document.createElement("span");
-      warn.style.cssText =
-        "font-size:10px; color:var(--accent-warning, #f59e0b); background:rgba(245,158,11,0.12); padding:1px 5px; border-radius:2px;";
-      warn.textContent = `⚠ 아래 단위 ${swallowed}개를 품음`;
-      warn.title =
-        "이 단위의 깊이가 뒤따르는 단위들보다 얕아, 그것들을 통째로 삼키고 있습니다." +
-        "\n" +
-        "사이드바 「내용」에서 ⇥로 깊이를 한 단 내리세요(1단이면 아래를 품는 것이 정상입니다).";
-      header.insertBefore(warn, statusBadge);
-    }
-    const nFrag = fragments.get(tb.id);
-    if (nFrag) {
-      const note = document.createElement("span");
-      note.style.cssText = "font-size:10px; color:var(--text-muted);";
-      note.textContent = `▾ 아래 조각 ${nFrag}개로 나뉨`;
-      note.title = "쪼개기로 나눈 조각이 이 단위 아래에 있습니다. 카드에는 첫 조각 앞의 글만 보입니다.";
-      header.insertBefore(note, statusBadge);
-    }
-    // 삭제 버튼은 항상 맨 오른쪽에 위치
-    header.appendChild(deleteBtn);
-
-    // 텍스트 미리보기
-    const preview = document.createElement("div");
-    preview.style.cssText =
-      "font-size:12px; line-height:1.6; white-space:pre-wrap; max-height:60px; overflow:hidden; color:var(--text-primary);";
-    // 코드포인트로 자른다 — UTF-16 substring은 확장 한자의 서로게이트 쌍을 반으로 끊었다
-    const tcs = Array.from(shownText);
-    preview.textContent = tcs.length > 150 ? tcs.slice(0, 150).join("") + "..." : tcs.join("");
-    if (!tcs.length && ownText.has(tb.id)) {
-      preview.textContent = "(글은 모두 아래 조각에 있습니다)";
-      preview.style.color = "var(--text-muted)";
-    }
-
-    card.appendChild(header);
-    card.appendChild(preview);
-    container.appendChild(card);
-  });
-}
-
-/**
- * 블록 카운트 표시 업데이트.
- */
-function _updateBlockCount() {
-  const el = document.getElementById("comp-block-count");
-  if (!el) return;
-  const tb = compState.selectedTb;
-  el.textContent =
-    `단위 ${compState.units.length}개` +
-    (tb
-      ? ` · 고른 단위 #${tb.sequence_index} 「${Array.from(tb.metadata?.title || "").slice(0, 14).join("")}」 → 「쪼개기」로 그 안을 나눕니다`
-      : " · 사이드바 「내용」에서 단위를 고르면 여기서 그 안을 나눕니다");
-}
-
-/**
- * 사이드바 「내용」에서 고른 단위를 「단위 손보기」의 대상으로 잡는다(창은 열지 않는다 — 「쪼개기」를 누르면 연다).
- * 입력: 단위 id. 출력: 없음. 단위 목록이 아직 없으면 기억해 두었다가 목록이 오면 잡는다.
- */
-function _pickUnitForTweak(id) {
-  const tb = (compState.units || []).find((u) => u.id === id);
-  if (!tb) {
-    compState.pendingUnitId = id;
-    return;
-  }
-  compState.pendingUnitId = null;
-  compState.selectedTbId = tb.id;
-  compState.selectedTb = tb;
-  const splitBtn = document.getElementById("comp-split-btn");
-  if (splitBtn) splitBtn.disabled = false;
-  _updateBlockCount();
-  document.querySelectorAll("#comp-textblock-list .comp-tb-card").forEach((card) => {
-    card.classList.toggle("is-selected", card.dataset.unitId === tb.id);
-  });
 }
 
 /**
@@ -497,176 +281,6 @@ function _selectUnit(tb) {
   if (splitBtn) splitBtn.disabled = false;
 
   _updateSplitPreview();
-
-  // 단위 목록에서 선택 표시 갱신
-  _renderUnits();
-}
-
-/* ──────────────────────────
-   편성 액션: 개별 단위 삭제
-   ────────────────────────── */
-
-/**
- * 개별 단위를 deprecated 상태로 전환하여 삭제한다.
- *
- * 왜 이렇게 하는가:
- *   잘못 편성된 단위 하나만 골라서 삭제하고 싶을 때,
- *   전체 리셋 없이 개별 단위로 deprecated 전환할 수 있게 한다.
- *   deprecated된 단위는 목록에서 숨겨지지만 이력은 보존된다.
- *
- * 입력: tb — 단위 객체 ({id, original_text, sequence_index, ...})
- */
-async function _deleteUnit(tb) {
-  if (!viewerState.docId || !viewerState.partId) {
-    showToast("사이드바에서 문헌과 권을 먼저 고르세요.", "warning");
-    return;
-  }
-
-  // 텍스트 미리보기 (확인 대화상자에 표시)
-  const previewText = Array.from(tb.original_text || "").slice(0, 50).join("");
-  const displayText =
-    previewText +
-    (Array.from(tb.original_text || "").length > 50 ? "..." : "");
-
-  if (
-    !confirm(
-      `단위 #${tb.sequence_index} 을(를) 삭제하시겠습니까?\n\n"${displayText}"\n\n(deprecated 전환 — 이력은 보존됩니다)`,
-    )
-  ) {
-    return;
-  }
-
-  _updateCompStatus("삭제 중...", false);
-
-  try {
-    // 배치 리셋 엔드포인트를 1개 ID로 호출 (단일 git commit)
-    const res = await fetch(
-      `/api/documents/${encodeURIComponent(viewerState.docId)}/composition/reset`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ part_id: viewerState.partId, unit_ids: [tb.id] }),
-      },
-    );
-
-    // 207은 《일부 실패》다 — 하나만 보냈으니 그 하나가 실패한 것이다. 전에는 207도 《삭제 완료》로 보였다
-    // (2026-10-11 재확인 — 쪼개기와 같은 종류)
-    const out = res.status === 207 ? await res.json().catch(() => ({})) : null;
-    if (out && (out.errors || []).length) {
-      showToast(`삭제 실패: ${out.errors.join("\n")}`, "error");
-      return;
-    }
-    if (res.ok) {
-      _updateCompStatus(`단위 #${tb.sequence_index} 삭제 완료`, false);
-
-      // 삭제한 단위가 현재 쪼개기 편집기에 열려 있으면 닫기
-      if (compState.selectedTbId === tb.id) {
-        _cancelSplit();
-      }
-    } else {
-      const err = await res.json().catch(() => ({}));
-      const msg = err.error || err.detail || `HTTP ${res.status}`;
-      showToast(`삭제 실패: ${msg}`, 'error');
-      return;
-    }
-  } catch (e) {
-    showToast(`삭제 실패: ${e.message}`, 'error');
-    return;
-  }
-
-  // 데이터 새로고침
-  await _loadCompositionData();
-}
-
-/* ──────────────────────────
-   편성 리셋
-   ────────────────────────── */
-
-/**
- * 이 권의 단위를 모두 deprecated 상태로 전환한다(쪽 하나가 아니라 권 전체).
- *
- * 왜 이렇게 하는가:
- *   편성을 처음부터 다시 하고 싶을 때, 기존 단위를 삭제하는 대신
- *   deprecated 상태로 전환하여 이력을 보존한다.
- *   deprecated된 단위는 목록에서 숨겨지므로 깨끗하게 재시작할 수 있다.
- */
-async function _resetComposition() {
-  if (!viewerState.docId || !viewerState.partId) {
-    showToast("사이드바에서 문헌과 권을 먼저 고르세요.", "warning");
-    return;
-  }
-
-  const targets = compState.units.filter(
-    (tb) => tb.status !== "deprecated" && tb.status !== "archived",
-  );
-
-  if (targets.length === 0) {
-    showToast("물릴 단위가 없습니다.", 'warning');
-    return;
-  }
-
-  if (
-    !confirm(
-      `이 권의 단위 ${targets.length}개를 모두 리셋(deprecated)하시겠습니까? 지금 쪽만이 아니라 권 전체입니다.\n\n` +
-        `리셋하면 표점·현토·번역 탭의 원문도 비고, ③ 「적용」으로 경계를 다시 세우면 돌아옵니다.\n이력은 보존되며 나중에 복원할 수 있습니다.`,
-    )
-  ) {
-    return;
-  }
-
-  _updateCompStatus(`리셋 중... (${targets.length}개)`, false);
-
-  try {
-    // 배치 리셋 엔드포인트: 한 번의 API 호출 + 한 번의 git commit
-    const res = await fetch(
-      `/api/documents/${encodeURIComponent(viewerState.docId)}/composition/reset`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          part_id: viewerState.partId,
-          unit_ids: targets.map((tb) => tb.id),
-        }),
-      },
-    );
-
-    if (!res.ok && res.status !== 207) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || err.detail || `HTTP ${res.status}`);
-    }
-
-    const data = await res.json();
-    const done = data.deprecated_count || 0;
-    const errors = data.errors || [];
-
-    if (errors.length > 0) {
-      showToast(
-        `${done}개 리셋 완료, ${errors.length}개 실패:\n${errors.join("\n")}`,
-        'error',
-      );
-    }
-
-    _updateCompStatus(`리셋 완료: ${done}개 deprecated`, false);
-  } catch (e) {
-    showToast(`리셋 실패: ${e.message}`, 'error');
-    _updateCompStatus("리셋 실패", true);
-    return;
-  }
-
-  // 쪼개기 편집기 닫기
-  _cancelSplit();
-
-  // 데이터 새로고침
-  await _loadCompositionData();
-  // 리셋 뒤 화면에 남은 옛 상태를 모두 버린다(사용자 지적 2026-12-01 — 《리셋 뒤 텍스트가 계속 빔》).
-  // ① 사이드바 「내용」이 고른 단위 id는 이제 deprecated라 해석 편집기 다섯이 빈 단위를 붙들고 있었다.
-  // ② ③ 후보 목록(proposeState.data)은 죽은 경계를 《지금·적용됨》으로 계속 보여 「적용」이 바꿀 것이
-  //    없다고 여겼다 — 「적용」 경로(_applyProposals)처럼 지금 경계를 다시 읽고 후보를 다시 세운다.
-  if (typeof contentsState !== "undefined") contentsState.selectedUnitId = null;
-  if (typeof refreshContentsTree === "function") await refreshContentsTree();
-  compState.currentBoundariesTag = null;
-  _renderCurrentBoundaries();
-  if (compState.active) await _proposeBoundaries();
 }
 
 /**
@@ -685,9 +299,6 @@ function _cancelSplit() {
   if (textarea) textarea.value = "";
   if (splitBtn) splitBtn.disabled = true;
   if (preview) preview.textContent = "";
-  _updateBlockCount();
-
-  _renderUnits();
 }
 
 /**
@@ -1409,7 +1020,7 @@ function _renderUnmatchedToc(box, un) {
   const near = open.near || [];
   if (!near.length) {
     const el = document.createElement("div");
-    el.textContent = `「${open.title}」과 비슷한 행이 본문에 없습니다 — OCR이 제목을 다르게 읽었거나 이 권에 없는 글입니다. 사이드바 「경계 넣기」로 직접 넣을 수 있습니다.`;
+    el.textContent = `「${open.title}」과 비슷한 행이 본문에 없습니다 — OCR이 제목을 다르게 읽었거나 이 권에 없는 글입니다. 편성 탭 「경계 목록」 아래 「줄 찍어 경계 넣기」로 직접 넣을 수 있습니다.`;
     cands.appendChild(el);
   }
   for (const c of near) {

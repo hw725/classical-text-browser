@@ -90,11 +90,10 @@ async function refreshContentsTree() {
 function _renderContentsTree(container) {
   const data = contentsState.data;
   container.innerHTML = "";
-  container.appendChild(_renderInsertForm());
   if (!data || data.total_units === 0) {
     const ph = document.createElement("div");
     ph.className = "placeholder";
-    ph.textContent = "단위(권·기사)가 없습니다. 위의 《경계 넣기》로 첫 경계를 놓거나, 「자동 트리」·편성 인덱스(①②③ → 「적용」)를 쓰세요.";
+    ph.textContent = "단위(권·기사)가 없습니다. 편성 탭 「경계 목록」에서 「자동으로 나누기」를 누르거나 줄을 찍어 경계를 넣으세요.";
     container.appendChild(ph);
     return;
   }
@@ -274,50 +273,6 @@ function _createBlockRow(block) {
     badges.appendChild(badge);
   }
   row.appendChild(badges);
-
-  // 경계 색인에서 파생된 블록: 시작 행을 한 행씩 옮기는 단추 (D-090)
-  if (block.anchor) {
-    const tools = document.createElement("span");
-    tools.className = "contents-boundary-tools";
-    for (const [label, delta, tip] of [["▲", -1, "시작을 한 행 앞으로"], ["▼", 1, "시작을 한 행 뒤로"]]) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "contents-shift-btn";
-      b.textContent = label;
-      b.title = tip;
-      b.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        _shiftBoundary(block, delta);
-      });
-      tools.appendChild(b);
-    }
-    // 내어쓰기·들여쓰기 = 층위 바꾸기 (D-092). 층위 n을 바꿔도 더 얕은 층위의 id는 그대로다.
-    for (const [label, delta, tip] of [["⇤", -1, "내어쓰기 — 한 단 위로"], ["⇥", 1, "들여쓰기 — 한 단 아래로 (깊이는 제한 없음)"]]) {
-      const lv = document.createElement("button");
-      lv.type = "button";
-      lv.className = "contents-shift-btn";
-      lv.textContent = label;
-      lv.title = tip;
-      lv.disabled = delta < 0 && level <= 1; // 깊이는 위로만 제한(1), 아래는 무제한
-      lv.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        _setBoundaryLevel(block, level + delta);
-      });
-      tools.appendChild(lv);
-    }
-    // 지우기 = 앞 단위에 합치기 (앞 단위의 id가 남는다)
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "contents-shift-btn";
-    del.textContent = "×";
-    del.title = "이 경계를 지워 앞 단위에 합치기";
-    del.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      _deleteBoundary(block);
-    });
-    tools.appendChild(del);
-    row.appendChild(tools);
-  }
 
   row.addEventListener("click", () => {
     selectUnit(block); // 표점·현토·번역·주석·인용이 이 단위를 따라간다
@@ -675,34 +630,6 @@ async function _insertBoundary(spec) {
   }
 }
 
-async function _deleteBoundary(block) {
-  if (!viewerState.docId) return;
-  if (!confirm("이 경계를 지우면 이 단위가 앞 단위에 합쳐집니다. 계속할까요?")) return;
-  try {
-    const res = await fetch(
-      `${_boundaryUrl(block.id)}`,
-      { method: "DELETE" },
-    );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    const warn = data.dangling_tags?.length ? ` (이 단위를 가리키던 태그 ${data.dangling_tags.length}개는 그대로 남았습니다)` : "";
-    showToast(`앞 단위에 합쳤습니다.${warn}`, data.dangling_tags?.length ? "warning" : "success");
-    await refreshContentsTree();
-  } catch (e) {
-    showToast(`경계 지우기 실패: ${e.message}`, "error");
-  }
-}
-
-/**
- * 경계 하나의 API 주소. 편성은 문헌의 것이므로 해석 저장소가 끼지 않는다 (D-097).
- * part_id를 붙이면 서버가 그 권부터 찾는다(없으면 문헌의 모든 권을 훑는다).
- */
-function _boundaryUrl(boundaryId) {
-  const q = viewerState.partId ? `?part_id=${encodeURIComponent(viewerState.partId)}` : "";
-  return `/api/documents/${encodeURIComponent(viewerState.docId)}/boundaries/${encodeURIComponent(boundaryId)}${q}`;
-}
-
-
 /**
  * 「내용」 트리에서 단위을 고른다 — 해석 편집기 다섯의 《지금 단위》가 된다.
  *
@@ -799,105 +726,6 @@ function currentUnit() {
 
 
 /**
- * 경계의 층위(깊이)를 바꾼다. 입력: block(단위 보기), level(1~). 저장한 뒤 트리를 다시 읽는다.
- *
- * 층위는 단위의 중첩을 바꾸므로 화면만 먼저 칠하지 않고 서버의 답을 기다린다(실패하면 알리고
- * 트리는 그대로). — 이 자리에 붙어 있던 《역할을 바꾼다, 화면은 곧바로·저장은 뒤에서》 설명은
- * 역할 칸이 화면에서 물러난 뒤(D-092 덧붙임) 남은 옛 함수의 것이었다(2026-10-11 재확인).
- */
-async function _setBoundaryLevel(block, level) {
-  if (!viewerState.docId) return;
-  try {
-    const res = await fetch(
-      `${_boundaryUrl(block.id)}`,
-      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }) },
-    );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    await refreshContentsTree();
-  } catch (e) {
-    showToast(`층위 변경 실패: ${e.message}`, "error");
-  }
-}
-
-/**
- * 옮기면 어디로 가는지 미리 보여 준다. 「14쪽 3행 「…」 → 14쪽 2행 「…」」.
- *
- * 입력: block(단위 보기), delta(±1 행). 출력: 사람이 읽을 두 줄.
- * 시작 행 번호는 내용 트리에 없다(트리는 쪽과 미리보기만 안다) — 경계 색인에서 가져온다.
- * 확인 대화 한 번에 두 번 물어보는 값이지만, 무엇이 어디로 가는지 모른 채 누르는 것보다 낫다.
- */
-async function _shiftPreview(block, delta) {
-  const line = (txt) => (txt || "").trim().slice(0, 14);
-  try {
-    const q = `part_id=${encodeURIComponent(viewerState.partId)}`;
-    const bs = await (
-      await fetch(
-        `/api/documents/${encodeURIComponent(viewerState.docId)}/boundaries?${q}`,
-      )
-    ).json();
-    const row = (bs.boundaries || []).find((b) => b.id === block.id);
-    if (!row || !row.start) return "";
-    const { page, line: ln } = row.start;
-    const to = Number(ln) + delta;
-    let now = line(block.preview);
-    let next = "";
-    const res = await fetch(
-      `/api/documents/${encodeURIComponent(viewerState.docId)}/pages/${page}/corrected-text?part_id=${encodeURIComponent(viewerState.partId)}`,
-    );
-    if (res.ok) {
-      const lines = ((await res.json()).corrected_text || "").split("\n");
-      now = line(lines[ln]) || now;
-      next = line(lines[to]);
-    }
-    if (to < 0) return `${page}쪽 ${ln}행이 이 쪽의 첫 행입니다 — 더 앞으로는 못 갑니다.`;
-    return (
-      `지금:   ${page}쪽 ${ln}행${now ? " 「" + now + "」" : ""}` +
-      `\n옮기면: ${page}쪽 ${to}행${next ? " 「" + next + "」" : ""}`
-    );
-  } catch (e) {
-    return ""; // 미리보기를 못 만들어도 물어보기는 한다
-  }
-}
-
-/**
- * 경계의 시작 행을 ±1 행 옮긴다 (D-090). 앞 경계의 끝도 함께 조정되고 단위 본문이 다시 이어진다.
- */
-async function _shiftBoundary(block, delta) {
-  // 해석 저장소는 필요 없다 — 경계는 문헌의 것이다(D-097). 예전 조건은 해석 저장소를 고르지
-  // 않으면 아무 말 없이 무시했다(B-025)
-  if (!block.anchor) return;
-  // 옮기기 전에 묻는다.
-  //
-  // 왜: 이 단추들은 행 오른쪽에 겹쳐 떠 있어(마우스를 올렸을 때만) 스치듯 눌리기 쉽다.
-  // 그런데 시작 행이 한 줄만 밀려도 《그 기사가 어디서 시작하는가》가 바뀌고, 붙어 있던
-  // 표점·번역이 딴 대목을 가리키게 된다. 되돌리려면 어느 경계가 밀렸는지 먼저 알아내야
-  // 하는데, 조용히 바뀌면 그것부터 어렵다(실측 2026-09-04 — 시험이 모르고 밀었다).
-  // 역할·깊이는 화면에서 곧바로 보이고 되돌리기 쉬워 묻지 않는다.
-  const where = await _shiftPreview(block, delta);
-  const arrow = delta > 0 ? "한 행 뒤로" : "한 행 앞으로";
-  if (!confirm(`이 단위의 시작을 ${arrow} 옮깁니다.\n\n${where}\n\n계속할까요?`)) return;
-  try {
-    const res = await fetch(
-      `${_boundaryUrl(block.id)}`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ shift_start: delta }),
-      },
-    );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    showToast(`경계를 ${delta > 0 ? "한 행 뒤로" : "한 행 앞으로"} 옮겼습니다.`, "success");
-    await refreshContentsTree();
-    const b = _allUnits().find((x) => x.id === block.id);
-    if (b && b.pages?.[0]) _jumpToBlockPage(b, b.pages[0]);
-  } catch (e) {
-    showToast(`경계 이동 실패: ${e.message}`, "error");
-  }
-}
-
-/**
  * 레이아웃(L3)이 비동기로 로드되므로 블록이 나타날 때까지 잠깐 기다린 뒤 선택한다.
  * 3초 안에 안 뜨면 조용히 포기한다 — 쪽 이동 자체는 이미 끝났다.
  */
@@ -951,86 +779,3 @@ function highlightContentsForPage(pageNum) {
 }
 
 
-/**
- * 「자동 트리」: 편성 탭에서 규칙 후보를 전부 체크해 「적용」하는 것의 바로 가기 (D-092 후속, D-116).
- * 이 문헌에 저장된 규칙(신호 설정)으로 목차·卷頭·날짜·○권점·어휘를 찾아 개요를 한 번에 세운다.
- * 규칙이 아직 없으면 서버가 확정본 전문에서 먼저 찾아 문헌 설정에 저장한다.
- * 이 권의 기존 경계는 새로 세워진다(Git으로 되돌릴 수 있다). 손으로 고친 것이 많으면 편성 탭
- * ③에서 골라 체크하고 「적용」하는 쪽이 낫다 — 그쪽은 지목한 경계만 바꾼다(D-122).
- */
-async function _autoTree() {
-  if (!viewerState.docId || !viewerState.partId) {
-    showToast("문헌·권이 정해져야 트리를 세울 수 있습니다.", "warning");
-    return;
-  }
-  const n = contentsState.data?.total_units || 0;
-  // 확정본(L4)만 읽는다는 말을 여기서 한다 — OCR만 돌린 쪽은 규칙이 보지 못한다.
-  const how = "확정본(L4)이 있는 쪽에서 이 책의 규약(목차 → 시각 신호 → 텍스트 패턴)으로 개요를 세웁니다 (규칙만, LLM 안 씀).\n신호 설정이 아직 없으면 전문에서 찾아 문헌 설정에 저장합니다 (편성 인덱스 ②에서 고칠 수 있음).";
-  const msg = n ? `이 권의 단위 ${n}개를 지우고 개요를 다시 세웁니다.\n${how} 계속할까요?` : `${how} 계속할까요?`;
-  if (!confirm(msg)) return;
-  // 이 단추는 LLM을 부르지 않는다(D-117 ③-B). 배지 없는 단추가 모델을 부르면 《표시 없는 것은
-  // LLM을 안 쓴다》(D-115)에 예외가 생긴다. 목차 항목 구조화에 모델을 쓰려면 스위치가 보이는
-  // 편성 탭 ①「더 묻기…」를 쓴다. 경계 찾기(층계 1~3단)는 언제나 규칙이다.
-  const btn = document.getElementById("contents-auto-btn");
-  if (btn) { btn.disabled = true; btn.textContent = "세우는 중…"; }
-  try {
-    const res = await fetch(`/api/documents/${encodeURIComponent(viewerState.docId)}/segmentation/auto`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        part_id: viewerState.partId,
-        use_llm_toc: false, // 사이드바는 규칙만 — 저장된 toc_llm이 켜져 있어도 부르지 않는다
-        replace: "all",
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
-    showToast(describeAutoTreeResult(d, false), "success");
-    // 일부 쪽에만 확정본이 있으면 나머지는 규칙이 보지도 못했다 — 「후보 0」의 흔한 원인.
-    if (d.pages_total && d.pages_with_text < d.pages_total) {
-      showToast(
-        `확정본(L4)이 있는 쪽은 ${d.pages_with_text}/${d.pages_total}쪽입니다. 나머지 쪽은 규칙이 읽지 못했습니다. ` +
-          "교정 인덱스에서 그 쪽들을 열면 확정본이 채워집니다 — 그 뒤 다시 세우세요.",
-        "warning",
-      );
-    }
-    await refreshContentsTree();
-  } catch (e) {
-    showToast(`자동 트리 실패: ${e.message}`, "error");
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "자동 트리"; }
-  }
-}
-
-/**
- * 자동 트리 응답 → 토스트 한 줄. 편성 탭의 「전부 적용해 새로 세우기」도 같은 말을 쓴다.
- * 목차가 없으면 LLM은 아예 불리지 않는다 — 스위치가 켜져 있어도 《규칙만》으로 적는다.
- */
-function describeAutoTreeResult(d, useLlm) {
-  const llmUsed = useLlm && d.toc_pages?.length;
-  const how = llmUsed ? `LLM 구조화${d.toc_meta?.model ? `(${d.toc_meta.model})` : ""} · ` : "규칙만 · ";
-  const toc = d.toc_pages?.length ? `목차 ${d.toc_pages.join(",")}쪽 · ` : "목차 없음 · ";
-  let text = `${how}${toc}후보 ${d.proposals} 중 ${d.applied}개로 개요를 세웠습니다`;
-  if (d.removed) text += ` (이전 ${d.removed}개 정리)`;
-  if (d.unmatched_toc?.length) text += ` · 목차에만 있는 항목 ${d.unmatched_toc.length}`;
-  if (d.stage && d.stage.summary) text += ` · 이 책의 규약: ${d.stage.summary}`;
-  if (d.induced && d.stage?.level !== 1) {
-    // 목차로 결정한 1단은 저장할 텍스트 규칙이 없다. 미저장을 규약 발견 실패로 말하지 않는다.
-    // 이번에 전문에서 규약을 새로 찾아 저장했다 — 무엇을 켰는지 말한다(D-116)
-    const names = d.induced
-      .filter((id) => !["short_line", "after_short", "indent"].includes(id))
-      .map((id) => (typeof _signalLabel === "function" ? _signalLabel(id) : id));
-    text += names.length
-      ? ` · 이 책의 규약을 찾아 저장했습니다: ${names.join(", ")}`
-      : " · 되풀이되는 표지를 찾지 못해 기본 신호로 세웠습니다";
-  }
-  return text;
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  const b = document.getElementById("contents-auto-btn");
-  if (b && !b.dataset.bound) {
-    b.dataset.bound = "1";
-    b.addEventListener("click", _autoTree);
-  }
-});
