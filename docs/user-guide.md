@@ -205,7 +205,7 @@ uv sync
 uv sync --extra japanese       # NDLOCR-Lite — 일본어 문헌(근현대), 약 170MB
 uv sync --extra classical      # NDL古典籍OCR-Lite — 고서(古典籍), 약 170MB
 uv sync --extra honkoku        # みんなで翻刻OCR — くずし字(초서·변체가나) 고문서, 약 20MB + 모델 290MB(첫 사용 때 받음)
-# NDL古典籍OCR Full(GPU, 약 6.5GB)은 이 환경이 아니라 별도 환경 .venv-gpu에 깝니다 — 7-A.6-2
+# NDL古典籍OCR Full(GPU)은 이 환경이 아니라 별도 환경 .venv-gpu에 깝니다(Windows·Linux) — 7-A.6-2
 ```
 
 > **828MB 중 79%가 OCR 스택입니다**(PaddleOCR + numpy·OpenCV 등 651MB,
@@ -1539,9 +1539,9 @@ NVIDIA GPU가 있으면 **GPU 전용 가상환경을 따로 만듭니다.** 예�
 | 환경 | 내용 | 관리 |
 |---|---|---|
 | `.venv` | CPU 정본 — 락파일과 항상 일치 | `uv sync`·`uv run` 자유롭게 사용 |
-| `.venv-gpu` | GPU 스택(torch + NDL Full + paddlepaddle-gpu — Windows는 CUDA 13(cu130), Linux는 cu126) | 아래 재생성 명령으로만 관리. **이 환경에 `uv sync`·`uv run` 금지** |
+| `.venv-gpu` | GPU 스택, CUDA 13 — Windows는 torch + NDL Full + paddlepaddle-gpu + onnxruntime-gpu, Linux는 torch + NDL Full + onnxruntime-gpu(PaddleOCR은 CPU) | 아래 재생성 명령으로만 관리. **이 환경에 `uv sync`·`uv run` 금지** |
 
-`start_server.bat`이 실행할 때마다 `nvidia-smi`로 GPU를 감지해 **자동으로
+`start_server.bat`(Linux는 `start_server.sh`)이 실행할 때마다 `nvidia-smi`로 GPU를 감지해 **자동으로
 골라 줍니다** — GPU가 보이고 `.venv-gpu`가 있으면 그쪽 python을 직접 실행하고,
 아니면 `.venv`(CPU)로 갑니다. 사용자가 고를 것은 없습니다.
 
@@ -1573,7 +1573,18 @@ set UV_PROJECT_ENVIRONMENT=
 doctor.bat
 ```
 
-앞의 두 줄이 `True`이고 `doctor.bat`이 PaddleOCR 워커를 GPU로 띄웠다고 하면 됩니다. torch와 paddle을
+**Linux** — 같은 일을 이렇게 합니다. Linux에서는 paddlepaddle-gpu가 torch와 한 환경에 들어가지 않아
+PaddleOCR은 CPU로 돌고, 나머지(NDL古典籍 Full·ONNX 엔진 셋)가 GPU로 돕니다.
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --extra classical --extra classical-gpu
+uv pip uninstall --python .venv-gpu/bin/python onnxruntime
+uv pip install --python .venv-gpu/bin/python "onnxruntime-gpu==1.32.0"
+.venv-gpu/bin/python -c "import torch; print(torch.cuda.is_available())"
+uv run python scripts/doctor.py
+```
+
+앞의 두 줄(Windows)이 `True`이고 `doctor.bat`이 PaddleOCR 워커를 GPU로 띄웠다고 하면 됩니다. torch와 paddle을
 **한 명령에서 함께 import하면 WinError 127로 죽는 것이 정상**입니다(cuDNN 판이 달라서) — 앱은 PaddleOCR을
 따로 띄운 프로세스에서 돌리므로 영향이 없습니다. 코드는 손댈 것이 없습니다 — 장치 기본값이 `auto`라
 GPU 빌드가 보이면 알아서 씁니다.

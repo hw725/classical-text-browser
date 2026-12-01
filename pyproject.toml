@@ -134,7 +134,7 @@ classical = [
 # paddlepaddle-gpu 3.4.0·onnxruntime-gpu 1.32.0 — D-164). 아래 내역은 옛 판(torch 2.6+cu124, 2026-07-26) 기준.
 # Windows는 CUDA 런타임이 별도 nvidia-* 패키지가 아니라 `torch/lib` 안에
 # 통째로 들어간다 — 그 폴더 하나가 4,359MB다.
-# Linux도 torch 1,550 + nvidia-* 2,742 + triton 440 ≈ 4.7GB로 비슷하다.
+# Linux는 CUDA 런타임을 nvidia-*·cuda-toolkit 패키지로 받는다(아래 고정, D-165).
 # 원본: https://github.com/ndl-lab/ndlkotenocr_cli (CC BY 4.0, National Diet Library, Japan)
 classical-gpu = [
     # Windows·Linux는 cu130(B-086, D-164·D-165) — 아래 [tool.uv.sources]의 주석.
@@ -245,10 +245,13 @@ timeout = 120
 #
 # CUDA 인덱스는 플랫폼별로 갈린다 (2026-08-20 실측, D-078 후속).
 #
-#   Linux  → cu126: torch 2.7.x+cu126의 nvidia-* 핀(nvidia-cublas-cu12==12.6.4.1)이
-#            paddlepaddle-gpu 3.3.1과 정확히 일치해, 한 환경에서 두 스택의
-#            의존성 해석이 성립한다. (cu124 시절엔 ==12.4.5.8 vs ==12.6.4.1로
-#            《No solution found》)
+#   Linux  → cu130 (D-165, 2026-12-01): torch 2.14.1+cu130. 휠이 CUDA 런타임을
+#            nvidia-*·cuda-toolkit 패키지로 요구하는데 lock이 그것을 빠뜨려 classical-gpu에
+#            직접 적었다(위). Linux의 .venv-gpu는 torch + onnxruntime-gpu + PaddleOCR(CPU)다 —
+#            paddlepaddle-gpu의 cu130 판(3.2.2~3.4.0)은 torch 2.9~2.14 cu130 어느 것과도
+#            nccl·cuDNN·cuda-toolkit 고정이 어긋나 한 환경에 못 든다(uv 해석 15조합 전부 실패).
+#            옛 판: cu126(torch 2.7, <2.8) — 그때는 paddlepaddle-gpu 3.3.1과 핀이 맞았다.
+#   macOS  → cu126 인덱스 그대로(CUDA가 없어 CPU 휠, <2.8).
 #   Windows → cu130 (B-086, 2026-12-01): torch 2.14+cu130은 CUDA DLL을 휠(torch/lib)에
 #            동봉해 nvidia-* 패키지를 요구하지 않는다. paddlepaddle-gpu 3.4.0(cu130)·
 #            onnxruntime-gpu 1.32.0과 한 환경에 깔린다. torch와 paddle을 **한 프로세스**에
