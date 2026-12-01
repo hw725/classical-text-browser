@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-48a7dfcd",
-    "ts": "2026-12-01T12:21:44",
+    "request": "A-3dd36c16",
+    "ts": "2026-12-01T13:35:32",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -608,6 +608,7 @@
       "tests/test_boundaries.py": "401b7741bf0f3ef4c741f401f6ba4dc6316123efaee2246a6ace15e2cf4e4785",
       "tests/test_boundaries_index.py": "3db49c815a07830823dba2d8cc5416455c6c8d69cd488f5c27cedbfea22e28c1",
       "tests/test_cache_headers.py": "ba903569d6201976e741b47fe3340c5b053a9d34af2c55c0e8aa44a24ac88594",
+      "tests/test_char_boxes.py": "3821d1ff6c4ec2d239e092ad28c847f2a84f5952441e2f1d6af193d86f6172c4",
       "tests/test_citation_mark.py": "1ff9cac1282a6dab3a11df258b127cd6a5f1be240946d95b9eb7b76ae8749c4e",
       "tests/test_clef_availability.py": "af2cb6d526a903b6f67d06ab7c663857c10a8fcb4fcf056b51e59c0d57d3df79",
       "tests/test_clef_cf.py": "74281dc5fff64966223669949aaf05d67eab2d1a34a440e3ff0cd3e2de3e8e43",
@@ -719,6 +720,7 @@
       "tests/test_validation_panel.py": "024163768c6c6adc507e77b0430a39521696f8f5086358687926ec1cbae92602",
       "tests/test_variant_tiers.py": "55030247fe2432ea7439a739bc8ca1544a40104e5468588367fe4bef0ee7b0b8",
       "tests/test_vision_default_20261018.py": "286ca4b2c0aca64dc4f1c50c4644bcd01fcd14d9fc87386420a2958b3191d8e5",
+      "tests/test_web_import.py": "b786c0b023f5ef73d8613c7577f1faf98dc97ff809a3aed7389bd4c8741c05c9",
       "tests/test_web_static.py": "4fc4161158c3ee45e8bd8c994d8c74ee2dccb09435a26f9bd8162c5e8a2434c0"
     }
   }
