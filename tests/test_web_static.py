@@ -2551,8 +2551,8 @@ for (const mode of ["remove", "mark", "keep"]) {{
   const r = M.buildCleanMarkdown(structuredClone(pages), o);
   const pn = r.report.pageNumbers.filter((p) => mode !== "keep" && !p.inHeader);
   const gone = r.report.headers.map((h) => h.text).join("") +
-    pn.map((p) => p.text).join("");
-  const a = [...M.plainOf(r.markdown) + M.plainOf(gone)].sort().join("");
+    pn.map((p) => p.text).join("") + (r.report.footnoteMarks || []).join("");
+  const a =[...M.plainOf(r.markdown) + M.plainOf(gone)].sort().join("");
   const kept = a === [...src].sort().join("");
   res[mode] = {{ ...r, plain: M.plainOf(r.markdown), kept }};
 }}
@@ -2809,3 +2809,108 @@ def test_mdclean_sparse_pages_get_upfront_warning_with_ai_suggestion(tmp_path):
     kept = dict(rep, sparse=[],
                 keptBreaks=[{"page": 4, "reason": "세로쓰기 — 열 좌표를 돌리지 못함"}])
     assert "AI로 다듬기" in _summary(tmp_path, kept)["head"]
+
+
+# ── 정리본 각주를 마크다운 각주로(2026-12-01) ──
+# 각주 묶음의 번호 머리(「7)」「(7)」「7.」「注7」)는 [^7]: 정의로,
+# 본문의 붙은 「7)」은 [^7] 참조로 바꾼다.
+# 바꾼 원래 토막은 report.footnoteMarks에 두고 _md_modes가 지운 글자로 함께 센다(보장 ①).
+
+_FN_FULL = "조선 후기 일기는 개인의 생활을 자세히 적은 기록으로서 사료 가치가 높다"
+
+
+def _fn_page(no, body_rows, notes, foot):
+    """본문 줄(꽉 참·짧음)과 쪽 아래 작은 글씨 각주 줄, 꼬리 쪽 번호로 쪽 하나.
+
+    body_rows: [(글, x1)], notes: [(글, x0, x1)].
+    각주 구역은 위에 본문 줄이 셋 이상일 때만 찾으므로 꽉 찬 줄 둘을 앞에 둔다.
+    """
+    body_rows = [(_FN_FULL, 900), (_FN_FULL, 900)] + list(body_rows)
+    ls =[_md_line(t, 150, 200 + 40 * i, x1) for i, (t, x1) in enumerate(body_rows)]
+    ls += [_md_line(t, x0, 900 + 25 * i, x1, h=16) for i, (t, x0, x1) in enumerate(notes)]
+    ls.append(_md_line(foot, 490, 1300, 510))
+    return _pg(no, ls)
+
+
+def test_mdclean_footnotes_become_markdown_footnotes(tmp_path):
+    """각주 구역 머리 「1)」「2)」는 [^1]: 정의, 본문에 공백 없이 붙은 「1)」은 [^1] 참조가 된다.
+    번호 없는 다음 문단은 4칸 들여 같은 각주에 붙인다. 공백 뒤 「1) 2)」 목록은 건드리지 않는다.
+    쪽 표지는 각주에서 빼되 「표시」 모드에서는 정의 앞에 (p.5)로 남긴다."""
+    body = [(_FN_FULL, 900), ("역사기록을 중시하는 분위기가 조성되었다1) 그래서", 900),
+            (_FN_FULL, 900), ("적은 것이다.2)", 500),
+            ("목록은 다음과 같다. 1) 하나 2) 둘이다.", 600)]
+    notes = [("1) 이는 문집에도 실려 있으나 문집의 일기는 편집 시에 일상생활의", 150, 900),
+             ("구체적 기록이 생략되었다.", 172, 500),
+             ("더 자세한 것은 따로 다룬다.", 150, 500),
+             ("2) 국사편찬위원회에서 출판된 판본이 있다.", 150, 700)]
+    out = _md_modes(tmp_path, [_fn_page(1, body, notes, "5")])
+    md = out["remove"]["markdown"]
+    assert "조성되었다[^1] 그래서" in md, md
+    assert "것이다.[^2]" in md
+    assert "다음과 같다. 1) 하나 2) 둘이다." in md
+    assert "[^1]: 이는 문집에도 실려 있으나 문집의 일기는 편집 시에 일상생활의 구체적 기록이" in md
+    assert "\n\n    더 자세한 것은 따로 다룬다." in md
+    assert "[^2]: 국사편찬위원회에서" in md
+    assert "[p.5]" not in md and "# 각주" not in md
+    assert md.index("[^1]:") > md.index("둘이다.")
+    assert "[^1]: (p.5) 이는" in out["mark"]["markdown"]
+    rep = out["remove"]["report"]
+    assert rep["footnotes"] == 2 and rep["footnotesLinked"] == 2
+
+
+def test_mdclean_unpaired_footnotes_stay_plain_and_are_reported(tmp_path):
+    """본문 참조를 못 찾은 각주는 평문 「N) …」으로 남긴다(참조 없는 정의는 렌더되지 않는다).
+    참조는 앞 참조보다 큰 번호만 짝짓는다 — 「3)」 다음의 「2)」는 짝이 아니다.
+    알림에 「각주 k개 중 m개만 본문과 짝지음」."""
+    body = [(_FN_FULL, 900), ("첫째 근거이다1) 셋째 근거이다3) 둘째는2) 뒤에 온다.", 700)]
+    notes = [("1) 첫 각주.", 150, 400), ("2) 둘째 각주.", 150, 400), ("3) 셋째 각주.", 150, 400)]
+    out = _md_modes(tmp_path, [_fn_page(1, body, notes, "5")])
+    md = out["remove"]["markdown"]
+    assert "근거이다[^1]" in md and "근거이다[^3]" in md, md
+    assert "둘째는2) 뒤에" in md
+    assert "[^1]: 첫 각주." in md and "[^3]: 셋째 각주." in md
+    assert "\n\n2\\) 둘째 각주." in md and "[^2]" not in md
+    rep = out["remove"]["report"]
+    assert rep["footnotes"] == 3 and rep["footnotesLinked"] == 2
+    assert "각주 3개 중 2개만 본문과 짝지음" in _summary(tmp_path, rep)["text"]
+    # 짝이 하나도 없으면 지금처럼 「각주」 묶음 평문
+    body0 = [(_FN_FULL, 900), ("참조가 없는 본문이다.", 400)]
+    md0 = _md_modes(tmp_path, [_fn_page(1, body0, notes, "5")])["remove"]["markdown"]
+    assert "# 각주" in md0 and "[^" not in md0 and "[p.5]" in md0
+
+
+def test_mdclean_footnote_numbers_restarting_per_page_get_page_keys(tmp_path):
+    """쪽마다 1부터 다시 시작하는 각주는 키에 쪽을 붙여 겹치지 않게 한다([^p5-1], [^p6-1])."""
+    p1 = _fn_page(1, [(_FN_FULL, 900), ("앞쪽 근거이다1) 이어진다.", 500)],
+                  [("1) 앞쪽 각주.", 150, 400)], "5")
+    p2 = _fn_page(2, [(_FN_FULL, 900), ("뒤쪽 근거이다1) 이어진다.", 500)],
+                  [("1) 뒤쪽 각주.", 150, 400)], "6")
+    md = _md_modes(tmp_path, [p1, p2])["remove"]["markdown"]
+    assert "앞쪽 근거이다[^p5-1]" in md and "뒤쪽 근거이다[^p6-1]" in md, md
+    assert "[^p5-1]: 앞쪽 각주." in md and "[^p6-1]: 뒤쪽 각주." in md
+
+
+def test_mdclean_footnote_heads_of_other_forms(tmp_path):
+    """머리 꼴 「(7)」「7.」「注7」도 각주 번호다. 본문 참조는 붙은 「7)」 꼴로 찾는다."""
+    body = [(_FN_FULL, 900), ("가이다7) 나이다8) 다이다9) 끝.", 600)]
+    notes = [("(7) 일곱째.", 150, 400), ("8. 여덟째.", 150, 400), ("注9 아홉째.", 150, 400)]
+    md = _md_modes(tmp_path, [_fn_page(1, body, notes, "5")])["remove"]["markdown"]
+    assert "[^7]: 일곱째." in md and "[^8]: 여덟째." in md and "[^9]: 아홉째." in md, md
+    assert "가이다[^7] 나이다[^8] 다이다[^9] 끝." in md
+
+
+def test_mdclean_small_number_box_on_same_row_is_footnote_reference(tmp_path):
+    """위첨자 각주 번호가 따로 읽힌 작은 숫자 상자(높이가 본문의 0.7배 미만, 같은 줄)는
+    참조 후보다 —
+    각주 머리가 있으면 [^7]로, 없으면 글자 그대로 붙여 둔다(띄우지 않는다)."""
+    ls = [_md_line(_FN_FULL, 150, 200 + 40 * i, 900) for i in range(3)]
+    ls += [_md_line("분위기가 조성되었다.", 150, 320, 400), _md_line("7", 402, 316, 412, h=12),
+           _md_line("다음 문장이 이어진다.", 172, 360, 500)]
+    ls += [_md_line("7) 이는 문집에도 실려 있다.", 150, 900, 500, h=16),
+           _md_line("5", 490, 1300, 510)]
+    md = _md_modes(tmp_path, [_pg(1, ls)])["remove"]["markdown"]
+    assert "조성되었다.[^7]" in md and "[^7]: 이는 문집에도" in md, md
+    ls2 = [dict(r) for r in ls]
+    ls2[-2] = _md_line("8) 다른 각주다.", 150, 900, 500, h=16)
+    md2 = _md_modes(tmp_path, [_pg(1, ls2)])["remove"]["markdown"]
+    assert "조성되었다.7" in md2 and "" not in md2, md2
