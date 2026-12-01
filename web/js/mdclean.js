@@ -11,6 +11,10 @@
 //   5. 각주: 쪽 아래 작은 글자 덩어리(번호 줄 「7)」을 품고 쪽 끝까지)는 본문에서 빼서 문서 끝 「각주」 묶음에 쪽 표지
 //      [p.N]와 함께 둔다 — 본문은 각주를 건너 다음 쪽과 잇는다. 글자 크기가 본문과 같으면 본문으로 두고 문단만 나눈다.
 //      번호 줄 다음의 내어쓴 줄(「①」「7)」 폭만큼 들어간 줄)은 그 항목의 둘째 줄이다.
+//      본문에 붙은 참조(「되었다7)」, 같은 줄의 작은 숫자 상자)와 짝지은 각주는 마크다운 각주([^7] / [^7]: …)로 낸다 —
+//      번호가 문서 하나로 이어지면 앞 참조보다 큰 번호만, 쪽마다 다시 시작하면 키에 쪽을 붙인다([^p6-7]). 짝 못 지은
+//      각주는 「각주」 아래 평문으로 두고 알린다(참조 없는 정의는 마크다운이 그리지 않는다). 바꾼 번호 토막은
+//      report.footnoteMarks에 있다 — 글자 보존 대조에서 지운 머리말처럼 센다.
 //   6. 세로쓰기 쪽은 열 좌표를 90° 돌려(오른쪽 열 = 맨 위 줄) 위 규칙을 그대로 쓴다 — 펼침은 오른쪽 쪽부터, 2단 조판은
 //      위 단부터. 줄 상자가 없거나(LLM 판독) 교정으로 줄 수가 바뀐 쪽은 글 길이로 판정한다(이웃 줄보다 짧게 끝난 줄 뒤가
 //      문단 끝, 들여 쓴 줄은 새 문단). 어느 쪽으로도 못 하는 쪽만 줄바꿈을 그대로 두고 알린다.
@@ -178,6 +182,23 @@ const letterCount = (s) => (String(s).match(/[\p{L}\p{Nl}]/gu) || []).length;
 const ITEM_HEAD = /^[\s　]*(?:\(?\d{1,3}\)|\([一二三四五六七八九十]+\)|[①-⑳⑴-⒇]|[一二三四五六七八九十]+[、.．])/u;
 
 const FOOTNOTE = /^\(?\d{1,3}\)/;
+// 각주 묶음 안 각주 머리 꼴: 「7)」「(7)」「7.」「注7」「*7」. 「7.」 뒤가 숫자면(「7.5」) 머리가 아니다
+const NOTE_HEAD = /^(?:\((\d{1,3})\)|(\d{1,3})\)|(\d{1,3})[.．](?!\d)|注\s*(\d{1,3})|[*＊](\d{1,3}))[ \t　]*/u;
+function noteHeadOf(text) {
+  const m = NOTE_HEAD.exec(text);
+  if (!m) return null;
+  // 「7.」 꼴은 뒤에 글자가 있어야 머리다 — 각주 안 인용 쪽수(「10.」「1.」)만 남은 줄이 머리로 잡혀 번호 차례가 깨졌다(현동)
+  if (m[3] && !/\p{L}/u.test(text.slice(m[0].length))) return null;
+  return { n: Number(m[1] || m[2] || m[3] || m[4] || m[5]), head: m[0] };
+}
+// 본문의 각주 참조: 글자·문장부호 바로 뒤에 공백 없이 붙은 「N)」(위첨자를 OCR이 한 줄로 읽은 꼴).
+// 앞이 숫자면(「1998)」) 해·쪽 수이고, 앞이 「(」이면 「(3)」 목록이다. 숫자 범위의 끝(「(918~935)」「pp.140-142)」)도
+// 아니다. 공백 뒤 「1) 2)」 목록은 앞 글자가 공백이라 걸리지 않는다
+const NOTE_REF = /(?<=[\p{L}\p{M}\p{P}\p{S}])(?<![(（[])(?<!\d[~\-–～])(\d{1,3})\)/gu;
+// 작은 숫자 상자(위첨자 각주 번호가 따로 읽힌 상자)를 문단에 넣을 때 두르는 표지 — 각주 짝짓기 뒤 반드시 걷는다
+const SUP_OPEN = "";
+const SUP_CLOSE = "";
+const SUP_TOKEN = /([^]*)/g;
 // 각주 묶음 머리 글(plainOf가 이 줄을 뺀다)
 const NOTES_HEAD = "각주";
 // 목차 머리(「<목차>」「목 차」「차례」「Contents」)
@@ -205,9 +226,13 @@ export function plainOf(md) {
     .replace(/\[p\.[^\]\s]{1,12}\]/g, "")
     // 본문 뒤 각주 묶음의 머리(정리본이 넣은 말이지 원문 글자가 아니다 — [p.N] 표지와 같다)
     .replace(new RegExp(`^#{1,6}[ \\t]+${NOTES_HEAD}[ \\t]*$`, "gm"), "")
+    // 마크다운 각주: 정의 앞 「(p.N)」 표지(표시 모드), 정의 [^키]:, 참조 [^키]. 원래 각주 번호 「7)」은 report.footnoteMarks에 있다
+    .replace(/^\[\^[^\]\s]{1,24}\]:[ \t]*\(p\.[^)\s]{1,12}\)/gm, "")
+    .replace(/\[\^[^\]\s]{1,24}\]:?/g, "")
     .replace(/^#{1,6}[ \t]+/gm, "")
-    .replace(/^(\d{1,9})\\([.)])/gm, "$1$2")
-    .replace(/^\\([#>+*\-=`~])/gm, "$1")
+    // 각주 다음 문단은 4칸 들여 있으므로 줄 머리 공백 뒤의 \ 도 되돌린다
+    .replace(/^([ \t]*)(\d{1,9})\\([.)])/gm, "$1$2$3")
+    .replace(/^([ \t]*)\\([#>+*\-=`~])/gm, "$1$2")
     .replace(/\s+/gu, "");
 }
 
@@ -928,6 +953,12 @@ export function buildCleanMarkdown(pages, opts = {}) {
           cont = sameRow || (prev.full && !indent && r.y0 - prev.y1 <= gapBreak && !r.foot);
         }
       }
+      // 같은 줄에 붙은 작은 숫자 상자(높이가 본문의 0.7배 미만, 「7」「7)」)는 위첨자 각주 번호 후보다 — 띄우지 않고 붙여
+      // 표지를 둘러 둔다. 아래 각주 짝짓기가 [^7]로 바꾸거나 표지만 걷는다
+      if (cont && sameRow && r.h < 0.7 * hMed && /^[(（]?\d{1,3}[)）]?$/.test(r.text.trim())) {
+        cur.text = `${cur.text.replace(/\s+$/, "")}${SUP_OPEN}${r.text.trim()}${SUP_CLOSE}`;
+        continue; // prev는 그대로 — 꽉 참 판정은 본 줄 상자로 한다
+      }
       if (cont) {
         const j = joiner.join(cur.text, r.text);
         {
@@ -972,26 +1003,104 @@ export function buildCleanMarkdown(pages, opts = {}) {
   // ── 각주 묶음(쓸기 G3): 쪽마다 [p.N] 표지 + 그 쪽 각주들. 번호 줄(「7)」)이나 앞 줄이 짧게 끝난 자리에서 새 각주 문단,
   // 꽉 찬 줄 다음은 잇는다(내어쓴 둘째 줄 포함). 쪽 표지는 「지우기」에서도 둔다 — 어느 쪽 각주인지 잃지 않게 ──
   report.footnotes = 0;
-  const noteBlocks = [];
+  report.footnotesLinked = 0;
+  report.footnoteMarks = [];
+  // 각주 문단: { page(쪽 표지 값), text, no: {n, head} | null }
+  const noteParas = [];
   for (const x of flow) {
     if (!x.notes || !x.notes.length) continue;
-    noteBlocks.push({ kind: "mark", text: `[p.${markOf(x)}]` });
     const tolN = Math.max(1.5 * hMed, 0.03 * (x.W || 1));
     let note = null;
     let last = null;
     for (const r of x.notes) {
       const t = r.text.trim();
-      if (note && last && !FOOTNOTE.test(t) && last.x1 >= x.R - tolN) {
+      if (note && last && !noteHeadOf(t) && last.x1 >= x.R - tolN) {
         note.text = joiner.join(note.text, t).text;
       } else {
-        note = { kind: "p", text: t, note: true };
-        noteBlocks.push(note);
-        report.footnotes++;
+        note = { page: markOf(x), text: t, no: noteHeadOf(t) };
+        noteParas.push(note);
       }
       last = r;
     }
   }
+
+  // ── 마크다운 각주: 머리 있는 각주를 정의 [^N]:로, 본문의 붙은 「N)」·작은 숫자 상자를 참조 [^N]로 ──
+  // 번호 있는 각주와 그 뒤 번호 없는 문단(같은 각주의 다음 문단·다음 쪽으로 넘어간 꼬리)을 한 각주로 묶는다
+  const notes = [];
+  for (const p of noteParas) {
+    if (p.no) notes.push({ page: p.page, n: p.no.n, head: p.no.head, text: p.text.slice(p.no.head.length), more: [] });
+    else if (notes.length) notes[notes.length - 1].more.push(p.text);
+    else notes.push({ page: p.page, n: null, head: "", text: p.text, more: [] });
+  }
+  // 각주 수 = 번호 머리로 시작한 각주(+ 맨 앞의 번호 없는 덩어리). 번호 없는 다음 문단은 같은 각주로 센다
+  report.footnotes = notes.length;
+  // 쪽마다 1부터 다시 시작하는 각주(쪽이 바뀌며 번호가 줄거나 같아짐)는 키에 쪽을 붙여 겹치지 않게 한다
+  const numbered = notes.filter((nt) => nt.n != null);
+  const perPage = numbered.some((nt, k) => k > 0 && nt.page !== numbered[k - 1].page && nt.n <= numbered[k - 1].n);
+  const usedKeys = new Set();
+  const keyOf = (nt) => {
+    let key = perPage ? `p${String(nt.page).replace(/[^\w-]/g, "")}-${nt.n}` : String(nt.n);
+    while (usedKeys.has(key)) key += "b";
+    usedKeys.add(key);
+    return key;
+  };
+  // 짝짓기: 본문 문단을 차례로 보며 참조 후보 N을 각주와 맞춘다. 번호가 문서 하나로 이어지면 「앞 참조보다 큰 N」만,
+  // 쪽마다 다시 시작하면 「앞에 짝지은 각주 뒤의 첫 N 각주」(건너뛴 각주가 5개 이하)만 받는다 — 본문에 우연히 붙은
+  // 「3)」이 뒤 번호를 모두 막거나 엉뚱한 각주를 잡지 않게 한다
+  let lastN = 0;
+  let ptr = -1;
+  const link = (N, token) => {
+    let j = -1;
+    if (perPage) {
+      j = notes.findIndex((nt, k) => k > ptr && nt.n === N && !nt.key);
+      if (j >= 0 && notes.slice(ptr + 1, j).filter((nt) => nt.n != null).length > 5) j = -1;
+    } else if (N > lastN) {
+      j = notes.findIndex((nt) => nt.n === N && !nt.key);
+    }
+    if (j < 0) return null;
+    notes[j].key = keyOf(notes[j]);
+    ptr = j;
+    lastN = N;
+    report.footnoteMarks.push(token, notes[j].head.trim());
+    return `[^${notes[j].key}]`;
+  };
+  if (notes.some((nt) => nt.n != null)) {
+    for (const bl of blocks) {
+      if (bl.kind !== "p") continue;
+      bl.text = bl.text.replace(new RegExp(`${NOTE_REF.source}|${SUP_TOKEN.source}`, "gu"), (m, d, sup) => {
+        if (d != null) return link(Number(d), m) || m;
+        const n = Number(String(sup).replace(/[^\d]/g, ""));
+        return link(n, sup) || m;
+      });
+    }
+  }
+  // 짝 못 지은 작은 숫자 상자는 표지만 걷는다(글자는 그대로)
+  for (const bl of blocks) if (bl.kind === "p") bl.text = bl.text.replace(SUP_TOKEN, "$1");
+  report.footnotesLinked = notes.filter((nt) => nt.key).length;
+
+  // 짝지은 각주는 [^키]: 정의(번호 없는 다음 문단은 4칸 들임), 못 지은 각주는 「각주」 묶음에 평문으로(참조 없는 정의는
+  // 마크다운이 그리지 않는다). 짝이 하나도 없으면 전처럼 쪽 표지 + 평문 묶음. 「표시」 모드는 정의 앞에 (p.N)을 둔다
+  const noteBlocks = [];
+  const defBlocks = [];
+  let lastPage = null;
+  for (const nt of notes) {
+    if (nt.key) {
+      const pageTag = mode === "mark" ? `(p.${nt.page}) ` : "";
+      // 번호만 있고 글이 다음 문단에 있으면(「4)」 홀로 선 줄) 그 문단을 첫 줄로 올린다 — 빈 정의 줄을 만들지 않는다
+      const more = [...nt.more];
+      const first = nt.text.trim() || (more.shift() || "").trim();
+      defBlocks.push({ kind: "fn", key: nt.key, text: `${pageTag}${first}`, more });
+      continue;
+    }
+    if (nt.page !== lastPage && (mode === "mark" || !report.footnotesLinked)) {
+      noteBlocks.push({ kind: "mark", text: `[p.${nt.page}]` });
+    }
+    lastPage = nt.page;
+    noteBlocks.push({ kind: "p", text: `${nt.head}${nt.text}`.trim(), note: true });
+    for (const t of nt.more) noteBlocks.push({ kind: "p", text: t, note: true });
+  }
   if (noteBlocks.length) blocks.push({ kind: "notesHead" }, ...noteBlocks);
+  blocks.push(...defBlocks);
 
   // ── 제목 수준: 번호 꼴이 처음 나온 차례(최대 ###). 번호 없는 제목(「목차」·「맺음말」 따위)은 # ──
   const order = [];
@@ -1007,6 +1116,10 @@ export function buildCleanMarkdown(pages, opts = {}) {
         bl.cls === "title" ? 1 : bl.cls === "none" ? 1 + shift : Math.min(3, order.indexOf(bl.cls) + 1) + shift;
       report.headings.push({ level, text: bl.text, page: bl.page });
       out.push(`${"#".repeat(level)} ${bl.text}`);
+    } else if (bl.kind === "fn") {
+      // 각주 정의 — 다음 문단은 4칸 들여 같은 각주에 붙인다(들인 줄도 마크다운 기호로 읽히지 않게 막는다)
+      const more = bl.more.map((t) => `    ${escapeStart(t.replace(/\s+$/, ""))}`);
+      out.push([`[^${bl.key}]: ${bl.text.replace(/\s+$/, "")}`, ...more].join("\n\n"));
     } else if (bl.kind === "notesHead") {
       out.push(`${"#".repeat(1 + shift)} ${NOTES_HEAD}`);
     } else if (bl.kind === "p") {
@@ -1040,10 +1153,15 @@ export function summarizeReport(rep, mode) {
   if (rep.textOnly && rep.textOnly.length) {
     head.push(`줄 상자 없이 글 길이로 문단을 나눈 쪽: ${rep.textOnly.map((k) => `p.${k.page}`).join(", ")} — 문단 경계를 확인해 주세요.`);
   }
+  // 각주를 일부만 본문과 짝지었으면 알린다 — 짝 못 지은 각주는 「각주」 묶음에 평문으로 남는다
+  if (rep.footnotesLinked && rep.footnotesLinked < rep.footnotes) {
+    head.push(`각주 ${rep.footnotes}개 중 ${rep.footnotesLinked}개만 본문과 짝지음 — 나머지는 「각주」 아래 평문으로 두었습니다.`);
+  }
   const body = [
     `머리말·꼬리말 ${rep.headers.length}줄을 지웠고 쪽 번호 ${rep.pageNumbers.length}개를 ${pn}.`,
     `제목 ${rep.headings.length}개, 문단 ${rep.paragraphs}개.`,
   ];
+  if (rep.footnotesLinked) body.push(`각주 ${rep.footnotesLinked}개를 마크다운 각주로 이었습니다.`);
   return {
     head: head.join(" "),
     body: body.join(" "),
