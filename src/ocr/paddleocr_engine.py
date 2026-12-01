@@ -190,7 +190,7 @@ class PaddleOcrEngine(BaseOcrEngine):
         self._use_gpu = use_gpu
         # 워커 모드 (D-091): 다른 가상환경의 파이썬으로 PaddleOCR을 돌린다.
         # CTB_PADDLE_PYTHON이 지금 파이썬과 다르면(또는 CTB_PADDLE_FORCE_WORKER=1) 자식 프로세스.
-        # 왜: torch(cu124)와 paddlepaddle-gpu의 cuDNN DLL이 한 프로세스에 공존하지 못한다.
+        # 왜: torch와 paddlepaddle-gpu의 cuDNN DLL이 한 프로세스에 공존하지 못한다.
         worker_py = (os.environ.get("CTB_PADDLE_PYTHON") or "").strip()
         force = os.environ.get("CTB_PADDLE_FORCE_WORKER") == "1"
         self._worker_python: str | None = None
@@ -244,6 +244,9 @@ class PaddleOcrEngine(BaseOcrEngine):
                 _v("paddlepaddle-gpu")
             except PackageNotFoundError:
                 return False
+            from .cuda_dlls import ensure_cu13_dll_dir
+
+            ensure_cu13_dll_dir()  # CUDA 13 판(B-086) — paddle import 전에
             import paddle
 
             return bool(
@@ -475,6 +478,12 @@ class PaddleOcrEngine(BaseOcrEngine):
             )
 
         try:
+            from .cuda_dlls import ensure_cu13_dll_dir
+
+            # CUDA 13 판(B-086): paddle 3.4.0이 공용 DLL 폴더(nvidia/cu13/bin/x86_64)를 못 찾는다.
+            # 이 프로세스에서 paddle을 처음 읽는 자리이므로 여기서 넣는다
+            # (워커는 paddle_worker.py 맨 앞).
+            ensure_cu13_dll_dir()
             from paddleocr import PaddleOCR as _PaddleOCR
 
             # Windows + CPU 환경에서는 OneDNN(MKLDNN) 경로가 런타임 오류를 낸다.

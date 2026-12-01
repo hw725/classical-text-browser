@@ -248,7 +248,7 @@ def test_cpu_onnxruntime_in_gpu_env_is_warned():
     gpu["ort_providers"] = ["CPUExecutionProvider"]
     recs = recommend(_report([venv, gpu], gpu=True))
     warn = [r["text"] for r in recs if r["level"] == "warn" and "onnxruntime이 CPU판" in r["text"]]
-    assert warn and "onnxruntime-gpu==1.26.0" in warn[0]
+    assert warn and "onnxruntime-gpu==1.32.0" in warn[0]
     gpu["ort_providers"] = ["CUDAExecutionProvider", "CPUExecutionProvider"]
     recs = recommend(_report([venv, gpu], gpu=True))
     assert not any("onnxruntime이 CPU판" in r["text"] for r in recs)

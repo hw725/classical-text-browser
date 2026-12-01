@@ -279,6 +279,43 @@ def has_nvidia_gpu() -> bool:
         return False
 
 
+def nvidia_driver_version() -> Optional[str]:
+    """NVIDIA 드라이버 판(예: "580.97"). nvidia-smi가 없거나 실패하면 None."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        first = (out.stdout or "").strip().splitlines()
+        return first[0].strip() if out.returncode == 0 and first else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# CUDA 13 판(torch +cu130·onnxruntime-gpu 1.27 이상·paddlepaddle-gpu cu130)이 요구하는
+# 드라이버 최저 판(B-086·D-164).
+CUDA13_MIN_DRIVER = 580
+
+
+def cuda13_driver_too_old(env: dict, driver: Optional[str]) -> bool:
+    """이 환경이 CUDA 13 판인데 드라이버가 580 미만인가 — 그러면 GPU를 못 잡고 예외 없이 CPU로 돈다.
+
+    판 표시는 torch 판 꼬리(+cu130)로 본다. 드라이버 판을 모르면 False(판정하지 않는다).
+    """
+    torch_v = str((env.get("packages") or {}).get("torch") or "")
+    if "+cu13" not in torch_v or not driver:
+        return False
+    try:
+        return int(driver.split(".")[0]) < CUDA13_MIN_DRIVER
+    except ValueError:
+        return False
+
+
 def requires_python(root: Path) -> Optional[str]:
     try:
         for ln in (root / "pyproject.toml").read_text(encoding="utf-8").splitlines():
@@ -301,6 +338,7 @@ def diagnose(root: Path) -> dict:
         "host_python": sys.version.split()[0],
         "platform": platform.system(),
         "nvidia_gpu": gpu,
+        "nvidia_driver": nvidia_driver_version() if gpu else None,
         "requires_python": requires_python(root),
         "start_server_picks": chosen,
         "envs": envs,
@@ -381,6 +419,18 @@ def recommend(report: dict) -> list[dict]:
                 }
             )
         err = e.get("errors", {})
+        if cuda13_driver_too_old(e, report.get("nvidia_driver")):
+            recs.append(
+                {
+                    "level": "fix",
+                    "text": f"{tag}: CUDA 13 판(torch {e['packages']['torch']})은 NVIDIA 드라이버 "
+                    f"{CUDA13_MIN_DRIVER} 이상이 필요한데 지금 드라이버는 "
+                    f"{report['nvidia_driver']}입니다. "
+                    "이대로면 OCR 엔진이 오류 없이 CPU로 돕니다. "
+                    "NVIDIA 누리집이나 GeForce Experience·"
+                    "NVIDIA 앱에서 드라이버를 올리세요.",
+                }
+            )
         # onnxruntime 셋(みんなで翻刻·NDL古典籍 Lite·NDLOCR)은 GPU판이어야 GPU로 돈다(2026-09-10).
         # GPU 환경에 CPU판이 남아 있으면 《GPU PC인데 みんなで翻刻이 한 쪽 22초》가 된다.
         prov = e.get("ort_providers")
@@ -397,7 +447,7 @@ def recommend(report: dict) -> list[dict]:
                     "CPU로 돕니다(みんなで翻刻 한 쪽 22초, GPU면 6초). GPU판으로 바꾸려면: "
                     "`uv pip uninstall --python .venv-gpu\\Scripts\\python.exe onnxruntime` 뒤 "
                     "`uv pip install --python .venv-gpu\\Scripts\\python.exe "
-                    "onnxruntime-gpu==1.26.0` "
+                    "onnxruntime-gpu==1.32.0` "
                     "(둘을 같이 두면 서로 덮어씁니다 — 반드시 빼고 넣으세요).",
                 }
             )
@@ -449,7 +499,7 @@ def recommend(report: dict) -> list[dict]:
                         "text": f"{tag}: 깨진 torch(cuDNN DLL) 때문에 paddleocr이 못 뜹니다. "
                         "PaddleOCR만 GPU로 쓸 거면 `.venv-gpu\\Scripts\\python -m pip uninstall -y "
                         "torch torchvision`. NDL古典籍 TrOCR도 쓸 거면 user-guide §7-A.6-2의 "
-                        "torch 핀(<2.8, cu124)으로 다시 설치하세요.",
+                        "명령으로 GPU 환경을 다시 만드세요(CUDA 13 판).",
                     }
                 )
             continue
@@ -544,11 +594,19 @@ def recommend(report: dict) -> list[dict]:
     return recs
 
 
+def _gpu_label(report: dict) -> str:
+    """보고서 머리의 GPU 칸 — 드라이버 판을 알면 함께 보인다(CUDA 13은 580 이상, D-164)."""
+    if report.get("nvidia_driver"):
+        return f"있음(드라이버 {report['nvidia_driver']})"
+    return "있음" if report.get("nvidia_gpu") else "없음"
+
+
 def format_report(report: dict, recs: list[dict]) -> str:
     lines = [
         "── 환경 진단 ──",
         f"폴더: {report['root']}",
-        f"OS: {report['platform']} · NVIDIA GPU: {'있음' if report['nvidia_gpu'] else '없음'} · "
+        f"OS: {report['platform']} · NVIDIA GPU: "
+        f"{_gpu_label(report)} · "
         f"requires-python: {report.get('requires_python')}",
         f"start_server가 고를 환경: {report['start_server_picks']}",
         "",

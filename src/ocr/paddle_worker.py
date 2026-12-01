@@ -1,7 +1,7 @@
 """PaddleOCR 워커 — 다른 가상환경의 파이썬에서 PaddleOCR을 돌리는 자식 프로세스 (D-091).
 
 왜 필요한가:
-    Windows에서 torch(cu124)와 paddlepaddle-gpu는 서로 다른 판의 cuDNN 9 DLL을 들고 온다.
+    Windows에서 torch와 paddlepaddle-gpu는(cu124·cu130 모두) 서로 다른 판의 cuDNN 9 DLL을 들고 온다.
     한 프로세스에 둘을 올리면 먼저 뜬 쪽이 이기고 뒤쪽이 WinError 127로 죽는다(CLAUDE.md
     결합 지점 표). 그래서 GPU 환경(.venv-gpu)에서 NDL古典籍 TrOCR(torch)을 쓰면 PaddleOCR이
     사용 불가가 됐다. 프로세스를 나누면 둘 다 산다 — 서버는 .venv-gpu에서, PaddleOCR은
@@ -40,6 +40,12 @@ force_utf8_console()
 # (2026-09-10 실측). 모든 import보다 먼저.
 if os.environ.get("CTB_PADDLE_BLOCK_TORCH") == "1":
     sys.modules["torch"] = None  # type: ignore[assignment]
+
+# CUDA 13(D-164): paddle 3.4.0(cu130)이 공용 DLL 폴더 nvidia/cu13/bin/x86_64를 못 찾는다 —
+# paddle import 전에 넣는다(워커는 torch가 막혀 있어 다른 판 DLL을 잡을 걱정이 없다).
+from ocr.cuda_dlls import ensure_cu13_dll_dir  # noqa: E402
+
+ensure_cu13_dll_dir()
 
 
 def _engine():

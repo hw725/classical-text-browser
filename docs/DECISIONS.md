@@ -9872,3 +9872,60 @@ PNG는 무손실, PDF 쪽은 pdf-lib(1.17.1, `web/vendor/pdf-lib`)로 원본 PDF
 맞는다. 원본 PDF를 열 수 없을 때(암호 등)만 그린 그림을 PNG(무손실)로 담고 그 쪽 수를 알린다.
 시험: `tests/test_web_static.py::test_searchable_pdf_keeps_original_image_quality`·`test_searchable_pdf_copies_original_pdf_page`.
 
+
+---
+
+## D-164: Windows GPU 스택을 CUDA 13으로 — paddle의 DLL 폴더는 워커가 넣고, 드라이버는 doctor가 본다 (2026-12-01)
+
+**상황.** B-086(GPU 스택 CUDA 13)·B-087 ①. `.venv-gpu`는 torch 2.6.0+cu124·paddlepaddle-gpu 3.3.1(cu126)·onnxruntime-gpu 1.26.0에
+묶여 있었다. onnxruntime-gpu는 1.27부터 CUDA 13용이라 1.26.0이 끝이었고, torch 상한 `<2.8`도 이 저장소가 건 것이었다.
+
+**결정.**
+
+1. **Windows: torch 2.14.1+cu130·torchvision 0.29.1+cu130·paddlepaddle-gpu 3.4.0(cu130)·onnxruntime-gpu 1.32.0.** `pyproject.toml`의
+   torch 인덱스를 `pytorch-cu130`으로, torch·torchvision 하한을 Windows만 올렸다. **Linux는 cu126(torch <2.8) 그대로다** — 이 PC에서
+   잴 수 없어서다(B-086 ③). paddle 판은 잠금 밖이라 user-guide 7-A.6-2의 재생성 명령에 있다.
+2. **paddle 3.4.0의 DLL 폴더는 `ocr/cuda_dlls.py`가 넣는다.** CUDA 13 공용 패키지는 DLL을 `nvidia/cu13/bin/x86_64/`에 까는데
+   paddle은 옛 자리를 보고 `cublas64_13.dll`(오류 코드 126)로 GPU 연산에 실패한다. paddle을 import하기 **전**에 그 폴더를
+   `add_dll_directory`와 PATH **끝**에 넣는다 — `paddle_worker.py` 맨 앞(인식·줄 검출 워커가 모두 이 모듈로 뜬다)과
+   `paddleocr_engine.py`에서 paddle을 처음 읽는 두 자리. **torch를 올린 서버 프로세스에는 넣지 않는다**(torch가 다른 판 DLL을
+   잡을 여지를 만들지 않으려고). 폴더가 없으면(cu12 환경·CPU판·Linux) 아무것도 하지 않으므로 이미 만든 cu124 환경도 그대로 돈다.
+3. **torch와 paddle은 여전히 한 프로세스에 못 산다**(cuDNN 9.24 vs 9.15 — WinError 127). 워커 분리(D-091)는 그대로다.
+4. **드라이버 580 이상이 필요하다.** 모자라면 엔진이 예외 없이 CPU로 돈다. doctor가 `nvidia-smi`로 드라이버 판을 읽어, torch 판이
+   `+cu13`인데 580 미만이면 「고칠 것」으로 알린다(`env_doctor.cuda13_driver_too_old`). 보고서 머리에 드라이버 판을 보인다.
+5. **NDL古典籍 Full의 RTMDet 탐지기에 `device=ort_device()`를 준다.** 빠져 있어 GPU 환경에서도 RTMDet의 기본값 "CPU"로 돌았다
+   (Lite 엔진에는 있었다). 아래 `scripts/gpu_smoke.py`가 처음 찾았다.
+6. **판을 올린 뒤 엔진마다 실제 장치를 잰다 — `scripts/gpu_smoke.py`.** onnxruntime은 CUDA DLL을 못 찾으면 경고만 내고 CPU 세션을
+   만들고, `get_available_providers()`에는 CUDA가 그대로 보인다. 그래서 한 장을 실제로 읽힌 뒤 **만들어진 세션의 providers**,
+   늘어난 torch CUDA 메모리, 워커가 보고한 장치를 적고, 바꾸기 전후 글자 지문을 견준다(`--compare`).
+
+**확인(2026-12-01, RTX 3070 Ti Laptop·드라이버 580.97·파이썬 3.12.13, 浩齋辰巳日錄 권2 4쪽).**
+
+| 엔진 | cu124 → cu130 | 글자 |
+|---|---|---|
+| NDLOCR-Lite 2.0.0 | 탐지기·인식기 넷 CUDA → 그대로 (1.35s → 0.82s) | 같음 |
+| NDL古典籍 Lite | RTMDet·PARSeq CUDA → 그대로 | 같음 |
+| NDL古典籍 Full | RTMDet **CPU**·TrOCR CUDA → 둘 다 CUDA | 21줄 중 2자 다름(아래) |
+| みんなで翻刻 | 인코더·탐지기 CUDA, int8 디코더 둘 CPU(상류가 일부러 CPU) → 그대로 | 같음 |
+| PaddleOCR(워커) | GPU → GPU | 같음 |
+
+古典籍 Full의 두 글자는 **이전이 아니라 5항(탐지기 CPU→CUDA) 때문이다** — 같은 코드끼리는 cu124와 cu130의 지문이 같고, cu130에서
+탐지기만 CPU로 강제하면 옛 결과와 같다. 탐지 상자가 부동소수 수준에서 달라져 TrOCR이 받는 줄 그림이 바뀐 것이다(春→勝, 待→侍 —
+이 쪽에서는 하나가 나빠졌고 하나는 둘 다 틀렸다. 표본 한 쪽이라 품질의 방향은 말할 수 없다). paddle 단독 GPU 연산은 도우미가
+없으면 `cublas64_13.dll`(126)로 실패하고 있으면 cuBLAS·cuDNN 모두 GPU에서 됐다. doctor: 「paddle GPU 워커 ping (torch 차단,
+paddle 3.4.0, GPU)」.
+
+**잠금 파일.** `uv lock --upgrade-package torch --upgrade-package torchvision`. 파이썬 3.10 갈래의 onnxruntime이 1.24.3 → 1.23.2로
+바뀌었다 — 1.24.3에는 cp310 휠이 없어(cp311부터) 옛 잠금은 3.10에서 설치할 수 없는 값이었다. 3.10 갈래는 표 구조 모델을 못 여는 것이
+그대로다(D-151).
+
+**설치.** 설치 파일은 GPU 환경을 만들지 않는다(사용자가 7-A.6-2 명령으로 만든다). paddle 설치에 `--index-url`을 쓰면 PyPI가 빠져
+paddle이 요구하는 `nvidia-cudnn-cu13==9.15.1.9`를 못 찾는다 — `--index … --index-strategy unsafe-best-match`. 가이드의 옛 확인 명령은
+torch와 paddle을 한 줄에서 import해 WinError 127로 죽었다 — 따로 확인하고 `doctor.bat`으로 끝내게 고쳤다.
+
+**재지 않은 것.** Linux·Docker(cu126 그대로), 古典籍 Full 한 쪽 밖의 품질, 긴 배치의 메모리, 드라이버 580 미만 PC의 실제 증상
+(문서·doctor 판정만).
+
+**시험.** `tests/test_cuda13_migration.py` — DLL 폴더 찾기·PATH 끝에 붙이기·없으면 아무것도 안 하기, 워커가 paddle보다 먼저
+부르기(AST), 드라이버 판정(옛 드라이버+cu130은 고칠 것, 새 드라이버·옛 스택·모름은 조용), Full 엔진 RTMDet의 `device=ort_device()`
+(고치기 전 실패 확인).

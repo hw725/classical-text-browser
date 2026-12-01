@@ -205,7 +205,7 @@ uv sync
 uv sync --extra japanese       # NDLOCR-Lite — 일본어 문헌(근현대), 약 170MB
 uv sync --extra classical      # NDL古典籍OCR-Lite — 고서(古典籍), 약 170MB
 uv sync --extra honkoku        # みんなで翻刻OCR — くずし字(초서·변체가나) 고문서, 약 20MB + 모델 290MB(첫 사용 때 받음)
-# NDL古典籍OCR Full(GPU, 약 4.5GB)은 이 환경이 아니라 별도 환경 .venv-gpu에 깝니다 — 7-A.6-2
+# NDL古典籍OCR Full(GPU, 약 6.5GB)은 이 환경이 아니라 별도 환경 .venv-gpu에 깝니다 — 7-A.6-2
 ```
 
 > **828MB 중 79%가 OCR 스택입니다**(PaddleOCR + numpy·OpenCV 등 651MB,
@@ -1539,41 +1539,48 @@ NVIDIA GPU가 있으면 **GPU 전용 가상환경을 따로 만듭니다.** 예�
 | 환경 | 내용 | 관리 |
 |---|---|---|
 | `.venv` | CPU 정본 — 락파일과 항상 일치 | `uv sync`·`uv run` 자유롭게 사용 |
-| `.venv-gpu` | GPU 스택(torch + NDL Full + paddlepaddle-gpu — torch는 Windows cu124·Linux cu126 자동 분기) | 아래 재생성 명령으로만 관리. **이 환경에 `uv sync`·`uv run` 금지** |
+| `.venv-gpu` | GPU 스택(torch + NDL Full + paddlepaddle-gpu — Windows는 CUDA 13(cu130), Linux는 cu126) | 아래 재생성 명령으로만 관리. **이 환경에 `uv sync`·`uv run` 금지** |
 
 `start_server.bat`이 실행할 때마다 `nvidia-smi`로 GPU를 감지해 **자동으로
 골라 줍니다** — GPU가 보이고 `.venv-gpu`가 있으면 그쪽 python을 직접 실행하고,
 아니면 `.venv`(CPU)로 갑니다. 사용자가 고를 것은 없습니다.
 
-`.venv-gpu` 만들기(또는 재생성):
+**NVIDIA 드라이버 580 이상이 필요합니다**(CUDA 13). 드라이버 판은 `nvidia-smi` 첫 화면 오른쪽 위
+「Driver Version」에 있습니다. 모자라면 GPU를 잡지 못하고 오류 없이 CPU로 돕니다 — `doctor.bat`이 알려 줍니다.
+
+`.venv-gpu` 만들기(또는 재생성 — 옛 판 환경이 있으면 먼저 폴더를 휴지통으로 보냅니다):
 
 ```bat
 set UV_PROJECT_ENVIRONMENT=.venv-gpu
 uv sync --extra classical --extra classical-gpu
 uv pip uninstall --python .venv-gpu\Scripts\python.exe paddlepaddle
-uv pip install --python .venv-gpu\Scripts\python.exe "paddlepaddle-gpu==3.3.1" --index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+uv pip install --python .venv-gpu\Scripts\python.exe "paddlepaddle-gpu==3.4.0" --index https://www.paddlepaddle.org.cn/packages/stable/cu130/ --index-strategy unsafe-best-match
+# (--index-url을 쓰면 PyPI를 빼 버려 paddle이 요구하는 nvidia-cudnn-cu13 등을 못 찾습니다)
 # (선택) くずし字 엔진(みんなで翻刻OCR)도 이 환경에서 쓰려면 — 앱 안 「설치」 단추는 .venv에만 깝니다
 uv pip install --python .venv-gpu\Scripts\python.exe "honkoku-ocr-py>=0.3.0"
 # ONNX 엔진 셋(みんなで翻刻·NDL古典籍 Lite·NDLOCR)도 GPU로 — onnxruntime을 GPU판으로 바꿔 끼웁니다(207MB).
 # 둘을 같이 두면 서로 덮어쓰므로 반드시 빼고 넣습니다
 uv pip uninstall --python .venv-gpu\Scripts\python.exe onnxruntime
-uv pip install --python .venv-gpu\Scripts\python.exe "onnxruntime-gpu==1.26.0"
+uv pip install --python .venv-gpu\Scripts\python.exe "onnxruntime-gpu==1.32.0"
 set UV_PROJECT_ENVIRONMENT=
 ```
 
 확인:
 
 ```bat
-.venv-gpu\Scripts\python.exe -c "import paddle, torch; print(paddle.device.is_compiled_with_cuda(), torch.cuda.is_available())"
+.venv-gpu\Scripts\python.exe -c "import torch; print(torch.cuda.is_available())"
 .venv-gpu\Scripts\python.exe -c "import onnxruntime as o; print('CUDAExecutionProvider' in o.get_available_providers())"
+doctor.bat
 ```
 
-`True True`가 나오면 됩니다. 코드는 손댈 것이 없습니다 — 장치 기본값이 `auto`라
+앞의 두 줄이 `True`이고 `doctor.bat`이 PaddleOCR 워커를 GPU로 띄웠다고 하면 됩니다. torch와 paddle을
+**한 명령에서 함께 import하면 WinError 127로 죽는 것이 정상**입니다(cuDNN 판이 달라서) — 앱은 PaddleOCR을
+따로 띄운 프로세스에서 돌리므로 영향이 없습니다. 코드는 손댈 것이 없습니다 — 장치 기본값이 `auto`라
 GPU 빌드가 보이면 알아서 씁니다.
 
 **알아 둘 것 세 가지.**
 
-1. **디스크가 두 환경 몫으로 듭니다**(GPU 환경 약 4.5GB). uv가 패키지를
+1. **디스크가 두 환경 몫으로 듭니다**(GPU 환경 약 6.5GB). uv가 패키지를
    하드링크로 공유하므로 겉보기 합계만큼 다 쓰지는 않습니다.
 2. **`uv pip`은 대상 환경을 못 알아듣습니다** — `UV_PROJECT_ENVIRONMENT`를
    무시하고 기본 `.venv`에 설치합니다(2026-08-20 실측). `.venv-gpu`를 만질 때는
