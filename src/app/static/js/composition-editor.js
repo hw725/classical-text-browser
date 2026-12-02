@@ -4,7 +4,7 @@
  * 기능:
  *   ① 이 책의 신호(규약) 찾기·말로 넣기·더 묻기(LLM 표지·목차·구조·판정 모델)
  *   ② 규칙 고르기(미리 보기)
- *   ③ 후보 보기 — 규칙 제안·목차·LLM·지금 경계를 합쳐 체크하고 「적용」 하나로 저장
+ *   고르는 중(옛 ③, D-168) — 규칙 제안·목차·LLM·지금 경계를 「경계 목록」 자리에 펼쳐 체크하고 「저장」 하나로 저장
  *   + 단위 목록·쪼개기(원본은 남기고 한 단 깊은 조각 경계를 넣는다)·애매한 후보 2차 판정(D-137)
  *
  * 의존성:
@@ -69,7 +69,7 @@ function _bindCompEvents() {
     splitOverlay.addEventListener("click", (ev) => {
       if (ev.target === splitOverlay) _cancelSplit(); // 겉막을 누르면 닫는다
     });
-  // 편성 흐름 ①②③ (D-122) — 단추는 「말로 넣기」·「더 묻기」·「후보 보기」·「적용」 넷뿐이다
+  // 편성 흐름 ①② (D-122) — 단추는 「말로 넣기」·「더 묻기」·「후보 보기」 셋이고, 저장은 목록의 「저장」이다(D-168)
   const sayBtn = document.getElementById("comp-say-btn");
   if (sayBtn) sayBtn.addEventListener("click", _rulesFromWords);
   const sayBox = document.getElementById("comp-llm-say");
@@ -80,10 +80,18 @@ function _bindCompEvents() {
   const sigRefresh = document.getElementById("comp-signals-refresh");
   if (sigRefresh) sigRefresh.addEventListener("click", () => _startFlow(true));
   const sigPropose = document.getElementById("comp-signals-propose-btn");
-  if (sigPropose) sigPropose.addEventListener("click", () => _proposeBoundaries());
-  const proposeApply = document.getElementById("comp-propose-apply-btn");
+  if (sigPropose)
+    sigPropose.addEventListener("click", async () => {
+      await _proposeBoundaries();
+      // 후보는 위쪽 「경계 목록」 자리에 펼쳐진다 — 거기를 보인다
+      document.getElementById("comp-list")?.scrollIntoView({ block: "start" });
+    });
+  // 저장·취소는 목록 위 막대 하나다(D-168) — 옛 ③의 「적용」 단추가 이리로 왔다
+  const proposeApply = document.getElementById("comp-list-save");
   if (proposeApply) proposeApply.addEventListener("click", _applyProposals);
-  // ②의 칸이 바뀌면 ③의 후보는 낡는다 — 「적용」을 막고 「후보 보기」를 가리킨다
+  const proposeCancel = document.getElementById("comp-list-cancel");
+  if (proposeCancel) proposeCancel.addEventListener("click", _exitReview);
+  // ②의 칸이 바뀌면 펼친 후보는 낡는다 — 「저장」을 막고 「후보 보기」를 가리킨다
   const sigBox = document.getElementById("comp-signals");
   if (sigBox) {
     sigBox.addEventListener("change", _refreshApplyState);
@@ -98,13 +106,6 @@ function _bindCompEvents() {
   // LLM 진입점 — 「말로 넣기」와 「더 묻기」 창. 창에서 무엇을 물을지 고른다
   const llmBtn = document.getElementById("comp-llm-btn");
   if (llmBtn) llmBtn.addEventListener("click", _openLlmModal);
-  // 「LLM에게 맡기기」 칸 (2026-12-02) — 같은 두 길을 목록 바로 아래에서
-  const slot = document.getElementById("comp-llm-slot");
-  if (slot) slot.addEventListener("toggle", () => slot.open && _openLlmSlot());
-  const slotRules = document.getElementById("comp-llm-slot-rules");
-  if (slotRules) slotRules.addEventListener("click", () => _runLlmSlot("rules"));
-  const slotSplit = document.getElementById("comp-llm-slot-split");
-  if (slotSplit) slotSplit.addEventListener("click", () => _runLlmSlot("split"));
   const llmRun = document.getElementById("comp-llm-run");
   if (llmRun) llmRun.addEventListener("click", _runLlmModal);
   for (const id of ["comp-llm-close", "comp-llm-cancel"]) {
@@ -178,6 +179,11 @@ function deactivateCompositionMode() {
 document.addEventListener("boundaries-changed", () => {
   if (!compState.active) return;
   compState.currentBoundariesTag = null;
+  // 고르는 중이면 펼친 후보는 낡은 것이 된다 — 저장은 서버가 거절(409)하므로 미리 알린다
+  if (proposeState.review && !proposeState.busy) {
+    proposeState.stale = true;
+    _refreshApplyState();
+  }
   _loadCompositionData();
 });
 
@@ -484,6 +490,11 @@ const _LIST_TOGGLES = ["title_words", "head_words", "symbols", "head_templates",
 /**
  * 답 한 줄 (D-117) — 층계가 어디서 멈췄는지. 0단이면 LLM 단추를 내고 《자세히》를 펼친다.
  */
+function _openLlmSlotForNotice() {
+  const slot = document.getElementById("comp-llm-slot");
+  if (slot) slot.open = true;
+}
+
 function _renderVerdict() {
   const box = document.getElementById("comp-verdict");
   const text = document.getElementById("comp-verdict-text");
@@ -493,6 +504,7 @@ function _renderVerdict() {
   box.classList.remove("is-none", "is-toc");
   if (!stage) {
     text.textContent = "전문을 세지 못했습니다.";
+    _openLlmSlotForNotice();
     return;
   }
   const saved = d.saved_rules;
@@ -508,7 +520,7 @@ function _renderVerdict() {
   text.appendChild(tag);
   if (stage.level === 1) box.classList.add("is-toc");
   if (stage.level === 0) box.classList.add("is-none");
-  // 규약은 OCR(L2)로도 세지만 후보는 확정본(L4)만 읽는다 — 없으면 ③이 비는 까닭을 여기서 말한다
+  // 규약은 OCR(L2)로도 세지만 후보는 확정본(L4)만 읽는다 — 없으면 후보가 비는 까닭을 여기서 말한다
   box.querySelectorAll(".comp-verdict-warn").forEach((el) => el.remove());
   if (!(d.source || {}).l4_pages) {
     const warn = document.createElement("span");
@@ -524,7 +536,7 @@ function _renderVerdict() {
     b.type = "button";
     b.className = "text-btn text-btn-sm comp-verdict-reset";
     b.textContent = "권고대로";
-    b.title = "저장된 설정을 버리고 이번에 찾은 규약(권고)대로 체크합니다. 「후보 보기」나 「전부 적용」을 눌러야 저장됩니다";
+    b.title = "저장된 설정을 버리고 이번에 찾은 규약(권고)대로 체크합니다. 「후보 보기」 뒤 「저장」을 눌러야 저장됩니다";
     b.addEventListener("click", () => {
       signalState.checked = new Set();
       signalState.manual = signalState.manual.filter((m) => m.llm);
@@ -584,7 +596,7 @@ function _openLlmModal() {
   _updateLlmJudgeNote();
 }
 
-/** ①의 글(해제·서지 설명 + 아는 것). 세 선택지와 「말로 넣기」가 다 이것을 보낸다. 저장은 「적용」(reference_text). */
+/** ①의 글(해제·서지 설명 + 아는 것). 세 선택지와 「말로 넣기」가 다 이것을 보낸다. 저장은 목록의 「저장」(reference_text). */
 function _llmReferenceText() {
   return (document.getElementById("comp-llm-say")?.value || "").trim();
 }
@@ -597,10 +609,10 @@ function _updateLlmRefNote() {
   const note = document.getElementById("comp-llm-ref-note");
   if (!note) return;
   const n = _llmReferenceText().length;
-  note.textContent = n ? `①의 글 ${n.toLocaleString()}자를 함께 읽습니다` : "①이 비어 있습니다 — 해제·서지 설명을 붙여 넣으면 더 정확합니다";
+  note.textContent = n ? `글 칸의 ${n.toLocaleString()}자를 함께 읽습니다` : "글 칸이 비어 있습니다 — 해제·서지 설명을 붙여 넣으면 더 정확합니다";
   note.title = n
     ? "아래 선택지가 모두 함께 읽습니다. 긴 해제는 권별 서술이 있는 데를 골라 넘깁니다"
-    : "한국고전종합DB 해제 같은 것을 ①에 통째로 붙여 넣으면 아래 선택지가 모두 더 정확해집니다";
+    : "한국고전종합DB 해제 같은 것을 글 칸에 통째로 붙여 넣으면 아래 선택지가 모두 더 정확해집니다";
 }
 
 /** 표본 범위의 크기(줄·글자)를 보내기 전에 보인다 — 실행 게이트는 도구 층에(전역 규칙 11). */
@@ -691,7 +703,7 @@ async function _runLlmModal() {
     }
     _closeLlmModal();
     const out = document.getElementById("comp-llm-pattern-out");
-    if (out && !wantPat && !wantStruct && !wantJudge) out.textContent = `LLM: ${done.join(" · ")} — ②에서 확인하고 「후보 보기」`;
+    if (out && !wantPat && !wantStruct && !wantJudge) out.textContent = `LLM: ${done.join(" · ")} — 「규칙·목차」에서 확인하고 「후보 보기」`;
     if (wantToc || wantStruct || wantJudge) await _proposeBoundaries();
     else _refreshApplyState();
   } finally {
@@ -857,7 +869,7 @@ async function _askJudgeStructure() {
       const nEsc = props.filter((p) => p.band === "escalate").length;
       const split = nEsc ? ` — 확신 ${props.length - nEsc} · 애매 ${nEsc}(체크 안 함)` : "";
       out.textContent = props.length
-        ? `판정 모델이 ${props.length}자리를 ③에 세웠습니다${split} (질문 ${d.questions}개·호출 ${d.calls}번${cost}${toc}${whoNote})` +
+        ? `판정 모델이 ${props.length}자리를 경계 목록에 후보로 세웠습니다${split} (질문 ${d.questions}개·호출 ${d.calls}번${cost}${toc}${whoNote})` +
           (d.error ? ` — 일부 실패: ${d.error}` : "") + tocSkip
         : `판정 모델이 고른 자리가 없습니다${d.error ? ` — ${d.error}` : ""}`;
       _renderTocUnplaced(out, (d.toc && d.toc.unplaced) || []);
@@ -870,7 +882,7 @@ async function _askJudgeStructure() {
 /**
  * 판정 모델이 《없음》을 고른 목차 항목을 제목 목록으로 보인다 (Jev 1차 거름망, 2026-09-27).
  * 입력: 결과 줄 요소, [{title, top_sim, why}]. 출력: 없음(그 요소 뒤에 접힌 목록을 둔다).
- * 자리가 없어 ③의 후보가 될 수 없지만, 개수만 말하면 버린 것과 같다 — 제목을 보고 본문에 실제로
+ * 자리가 없어 고르는 목록의 후보가 될 수 없지만, 개수만 말하면 버린 것과 같다 — 제목을 보고 본문에 실제로
  * 있는 것이면 「목차에는 있으나 본문에서 못 찾음」의 찾기나 ＋ 경계 넣기로 사람이 넣는다.
  * 제목은 OCR 글자이므로 textContent로만 넣는다(D-069).
  */
@@ -901,7 +913,7 @@ function _renderTocUnplaced(out, unplaced) {
 /**
  * 《구조를 통째로 묻기》 (D-125): 권의 확정본 전문을 행 번호와 함께 보내 《새 글이 시작하는 행》을 받는다.
  * 모델은 위치를 만들지 않고 고르기만 한다 — 서버가 실제 행에 대조한 것만 온다. 답은 proposeState.llm에
- * 두고, _proposeBoundaries가 규칙 후보와 합쳐 ③에 세운다. 저장은 「적용」이 한다.
+ * 두고, _proposeBoundaries가 규칙 후보와 합쳐 고르는 목록에 세운다. 저장은 「저장」이 한다.
  */
 async function _askLlmStructure() {
   const out = document.getElementById("comp-llm-pattern-out");
@@ -929,7 +941,7 @@ async function _askLlmStructure() {
       const fixed = d.title_fixed ? ` · 제목을 행 글자로 바꾼 것 ${d.title_fixed}` : "";
       const dropped = d.dropped ? ` · 실제 행이 아니라 버린 것 ${d.dropped}` : "";
       out.textContent = props.length
-        ? `모델(${d.model || "?"})이 가리킨 ${d.said}자리 중 ${props.length}개가 실제 행과 맞아 ③에 《LLM 구조》로 섰습니다 (${sent}${fixed}${dropped})` +
+        ? `모델(${d.model || "?"})이 가리킨 ${d.said}자리 중 ${props.length}개가 실제 행과 맞아 경계 목록에 《LLM 구조》 후보로 섰습니다 (${sent}${fixed}${dropped})` +
           (d.error ? ` — 일부 실패: ${d.error}` : "")
         : d.error
           ? `LLM 실패: ${d.error} — 「모델」에서 다른 모델을 골라 다시 물으세요 (실측: 답 대신 영문 추론을 써 내려가는 모델이 있습니다)`
@@ -937,87 +949,6 @@ async function _askLlmStructure() {
     }
   } catch (e) {
     if (out) out.textContent = `실패: ${e.message}`;
-  }
-}
-
-/**
- * 「LLM에게 맡기기」 칸을 열 때: ①의 글을 가져오고, 보낼 크기를 미리 보인다(실행 게이트는 도구 층에 —
- * 「더 묻기」 창과 같은 dry_run). 입력·출력: 없음.
- *
- * 왜 이 칸이 있나(2026-12-02 사용자 요청): D-167에서 편성 화면을 「경계 목록」 하나로 줄이며 LLM 두 길
- * (규칙 찾기 · 알려 주고 나누기)이 접힌 「나누는 방식」 ①과 「더 묻기」 창 안으로 들어가 보이지 않았다.
- * 새 저장 길은 만들지 않는다 — 기존 함수(_suggestRules·_askLlmPatterns·_askLlmStructure)를 부르고
- * 결과는 ②·③에 선다. 저장은 ③ 「적용」 하나다.
- */
-async function _openLlmSlot() {
-  const box = document.getElementById("comp-llm-slot-say");
-  const say = document.getElementById("comp-llm-say");
-  if (box && say && !box.value.trim() && say.value.trim()) box.value = say.value;
-  const size = document.getElementById("comp-llm-slot-size");
-  if (!size || !viewerState.docId || !viewerState.partId) return;
-  size.textContent = "보낼 크기를 재는 중…";
-  try {
-    const res = await fetch(`/api/documents/${encodeURIComponent(viewerState.docId)}/segmentation/structure/llm`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ part_id: viewerState.partId, dry_run: true }),
-    });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
-    size.textContent = `나누게 하기는 권 전문 ${d.lines}행 · ${Number(d.chars).toLocaleString()}자 · 호출 ${d.calls}번 (규칙 찾기는 표본만)`;
-  } catch (e) {
-    size.textContent = `크기 못 잼: ${e.message}`;
-  }
-}
-
-/**
- * 「규칙 찾게 하기」(kind="rules") · 「알려 주고 나누게 하기」(kind="split").
- * 칸의 글을 ①에 옮긴 뒤 기존 함수를 부르고, 「나누는 방식」을 펴 결과 자리(②·③)를 보인다.
- */
-async function _runLlmSlot(kind) {
-  const out = document.getElementById("comp-llm-slot-out");
-  const btns = ["comp-llm-slot-rules", "comp-llm-slot-split"].map((id) => document.getElementById(id));
-  const tell = (t) => {
-    if (out) out.textContent = t;
-  };
-  if (!viewerState.docId || !viewerState.partId) {
-    tell("문헌과 권을 먼저 고르세요.");
-    return;
-  }
-  const box = document.getElementById("comp-llm-slot-say");
-  const say = document.getElementById("comp-llm-say");
-  if (box && say) say.value = box.value; // 세 함수가 모두 ①의 글(_llmReferenceText)을 읽는다
-  btns.forEach((b) => b && (b.disabled = true));
-  try {
-    if (!_signalsCurrent()) {
-      tell("전문을 세는 중…");
-      await _startFlow();
-      if (!_signalsCurrent()) {
-        tell("전문을 세지 못했습니다.");
-        return;
-      }
-    }
-    const more = document.getElementById("comp-list-more");
-    if (kind === "rules") {
-      tell("표본을 모델에 보내는 중… (표제 어휘 → 시작 표지)");
-      await _suggestRules();
-      await _askLlmPatterns();
-      const a = document.getElementById("comp-rules-suggest-out")?.textContent || "";
-      const b = document.getElementById("comp-llm-pattern-out")?.textContent || "";
-      tell(`${[a, b].filter(Boolean).join(" / ")} — 아래 ②에서 확인하고 「후보 보기」 → 「적용」`);
-      if (more) more.open = true;
-      document.getElementById("comp-signals")?.scrollIntoView({ block: "nearest" });
-    } else {
-      tell("권 전문을 모델에 보내는 중… (묶음마다 한 번씩 부릅니다)");
-      await _askLlmStructure();
-      await _proposeBoundaries();
-      const b = document.getElementById("comp-llm-pattern-out")?.textContent || "";
-      tell(`${b} — 아래 ③에서 체크를 확인하고 「적용」`);
-      if (more) more.open = true;
-      document.getElementById("comp-step-list")?.scrollIntoView({ block: "nearest" });
-    }
-  } finally {
-    btns.forEach((b) => b && (b.disabled = false));
   }
 }
 
@@ -1077,7 +1008,7 @@ function _mergeLlmProposals(data, docId, partId) {
 /**
  * 목차에는 있으나 본문에서 대조 못 한 항목(D-122 덧붙임 2026-09-11). 입력: 상자·unmatched 목록. 출력: 없음.
  * 제목마다 《비슷한 행》 후보(서버 locate_title, 느슨한 유사도·순서 무시)를 접어 두고, 「여기서 시작」을 누르면
- * 그 자리가 ③의 후보로 선다(체크된 채, 《목차·찾아 넣음》). 저장은 여전히 「적용」 — 자동으로 경계가 되지 않는다.
+ * 그 자리가 고르는 목록의 후보로 선다(체크된 채, 《목차·찾아 넣음》). 저장은 여전히 「저장」 — 자동으로 경계가 되지 않는다.
  */
 function _renderUnmatchedToc(box, un) {
   box.style.display = un.length ? "" : "none";
@@ -1093,7 +1024,7 @@ function _renderUnmatchedToc(box, un) {
     b.type = "button";
     b.className = "comp-unmatched-chip" + (placed.has(u.index) ? " is-placed" : "") + (proposeState.unmatchedOpen === u.index ? " is-open" : "");
     b.textContent = u.title + (placed.has(u.index) ? " ✓" : "");
-    b.title = placed.has(u.index) ? "③에 넣었습니다 — 다른 자리로 바꾸려면 다시 누르세요" : `비슷한 행 ${(u.near || []).length}개`;
+    b.title = placed.has(u.index) ? "후보로 넣었습니다 — 다른 자리로 바꾸려면 다시 누르세요" : `비슷한 행 ${(u.near || []).length}개`;
     b.addEventListener("click", () => {
       proposeState.unmatchedOpen = proposeState.unmatchedOpen === u.index ? null : u.index;
       _renderUnmatchedToc(box, un);
@@ -1127,7 +1058,7 @@ function _renderUnmatchedToc(box, un) {
     btn.type = "button";
     btn.className = "text-btn text-btn-sm";
     btn.textContent = "여기서 시작";
-    btn.title = `이 행을 「${open.title}」의 시작으로 ③에 넣습니다(체크된 채). 저장은 「적용」`;
+    btn.title = `이 행을 「${open.title}」의 시작으로 후보에 넣습니다(체크된 채). 저장은 「저장」`;
     btn.addEventListener("click", () => _addLocatedProposal(open, c));
     row.append(where, txt, btn);
     cands.appendChild(row);
@@ -1135,7 +1066,7 @@ function _renderUnmatchedToc(box, un) {
   box.appendChild(cands);
 }
 
-/** 못 찾은 목차 항목 하나를 고른 행에 놓는다. 입력: 항목·후보 행. 출력: 없음(③을 다시 그린다). */
+/** 못 찾은 목차 항목 하나를 고른 행에 놓는다. 입력: 항목·후보 행. 출력: 없음(고르는 목록을 다시 그린다). */
 function _addLocatedProposal(entry, cand) {
   const docId = viewerState.docId, partId = viewerState.partId;
   if (!proposeState.located || proposeState.located.docId !== docId || proposeState.located.partId !== partId)
@@ -1163,7 +1094,7 @@ function _addLocatedProposal(entry, cand) {
     _renderProposals();
     _refreshApplyState();
   }
-  showToast(`「${entry.title}」을(를) ${cand.page}쪽 ${cand.line_index + 1}행에서 시작하는 후보로 넣었습니다 — 저장은 「적용」`, "success");
+  showToast(`「${entry.title}」을(를) ${cand.page}쪽 ${cand.line_index + 1}행에서 시작하는 후보로 넣었습니다 — 저장은 「저장」`, "success");
 }
 
 /** 사람이 찾아 넣은 목차 자리를 후보 목록에 합친다(다시 세어도 남는다). 입력: propose 응답·문헌·권. */
@@ -1284,6 +1215,7 @@ async function _loadSignals() {
     list.innerHTML = `<div class="placeholder">신호를 세지 못했습니다: ${_escHtml(e.message)}</div>`;
     const text = document.getElementById("comp-verdict-text");
     if (text) text.textContent = `전문을 세지 못했습니다: ${e.message}`;
+    _openLlmSlotForNotice();
   }
 }
 
@@ -1341,7 +1273,7 @@ function _checkFromRules(base) {
   _rulesToForm(base);
 }
 
-/** 저장이 끝났다는 것을 요약 줄이 말하게 한다 — 「적용」 뒤에도 《아직 저장 안 됨》이 남으면 안 된다. */
+/** 저장이 끝났다는 것을 요약 줄이 말하게 한다 — 「저장」 뒤에도 《아직 저장 안 됨》이 남으면 안 된다. */
 function _markRulesSaved(saved) {
   if (signalState.data) signalState.data.saved_rules = saved;
   signalState.draft = saved;
@@ -1546,15 +1478,23 @@ const proposeState = {
   levels: new Map(), // 자리 키 → 사람이 바꾼 깊이
   roles: new Map(), // 자리 키 → 사람이 바꾼 역할
   toc: null, // {pages, entries} — 목차 감지로 확인한 것. null이면 서버가 규칙으로 자동
-  llm: null, // {docId, partId, proposals, meta} — 《구조를 통째로 묻기》의 답(D-125). 규칙 후보와 합쳐 ③에 선다
+  llm: null, // {docId, partId, proposals, meta} — 《구조를 통째로 묻기》의 답(D-125). 규칙 후보와 합쳐 고르는 목록에 선다
   topN: null, // 모델 후보를 몇 개까지 볼지(null = 전부). 확률 내림차순으로 자른다 — 문턱이 아니라 개수다
   located: null, // {docId, partId, proposals} — 목차에는 있으나 대조 못 한 항목을 사람이 찾아 넣은 자리(D-122 덧붙임)
   unmatchedOpen: null, // 펼쳐 둔 못 찾은 항목의 index
   lastClicked: null, // 마지막으로 누른 행(자리 키) — 도구가 이 행 아래에 뜬다(D-122 덧붙임 2)
   escExport: null, // {key, chunks:[{label, text}], next} — 애매한 후보 내보내기의 덩어리와 다음에 복사할 차례(D-137)
   hideSecondNo: false, // 2차 판정이 《아니오》라 한 애매한 후보를 가리는가
+  // ── 고르는 중 (D-168): 옛 ③이 「경계 목록」 자리로 왔다 ──
+  review: false, // 후보가 목록 자리에 펼쳐져 있는가(그동안 저장된 목록과 그 줄 도구는 감춘다)
+  source: null, // "propose"(②의 규칙으로 센 것 — 저장하면 그 규칙도 저장) | "auto"(자동으로 나누기 — 저장된 규칙으로 센 것)
+  base: null, // 후보를 본 때의 지문(경계·저장된 규칙·확정본) — 저장할 때 돌려보내 그사이 바뀐 것을 잡는다
+  stale: false, // 고르는 동안 다른 곳(사이드바·다른 창)에서 경계가 바뀌었다 — 저장을 막는다
+  autoRules: null, // 자동으로 나누기가 전문에서 새로 찾은 규칙. 저장할 때 함께 보낸다(없으면 규칙은 건드리지 않는다)
+  busy: false, // 저장 중
 };
-const flowState = { loading: false }; // ①이 세는 중인가 — 겹쳐 시작하지 않는다
+// loading: ①이 세는 중인가 — 겹쳐 시작하지 않는다. wantPropose: 세기가 끝나면 후보를 펼칠 것인가
+const flowState = { loading: false, wantPropose: false };
 
 function _tocPagesFromInput() {
   const raw = document.getElementById("comp-toc-pages")?.value || "";
@@ -1706,9 +1646,9 @@ function _updateReferenceCount() {
   if (!n) {
     out.textContent = "";
   } else if (n <= 8000) {
-    out.textContent = `${n.toLocaleString()}자 · 저장은 「적용」`;
+    out.textContent = `${n.toLocaleString()}자 · 저장은 목록의 「저장」`;
   } else {
-    out.textContent = `${n.toLocaleString()}자 — 통째로 저장하고, 모델에는 권별 내용이 있는 데를 골라 넘깁니다 · 저장은 「적용」`;
+    out.textContent = `${n.toLocaleString()}자 — 통째로 저장하고, 모델에는 권별 내용이 있는 데를 골라 넘깁니다 · 저장은 목록의 「저장」`;
   }
 }
 
@@ -1757,7 +1697,7 @@ async function _renderCurrentBoundaries() {
     list.innerHTML = "";
     if (!rows.length) {
       list.innerHTML =
-        '<div class="placeholder">아직 경계가 없습니다. 아래 ①②③으로 세우거나, 사이드바 「내용」의 《＋ 경계 넣기》로 첫 경계를 놓으세요.</div>';
+        '<div class="placeholder">아직 경계가 없습니다. 「자동으로 나누기」로 세우거나, 사이드바 「내용」의 《＋ 경계 넣기》로 첫 경계를 놓으세요.</div>';
       return;
     }
     const selected = typeof currentUnitId === "function" ? currentUnitId() : null;
@@ -1804,13 +1744,17 @@ async function _renderCurrentBoundaries() {
 /**
  * 편성 흐름의 입구 (D-116·D-122) — 탭을 열면 스스로 돈다. 단추가 아니다.
  *
- * 순서: 전문에서 신호를 센다(규칙만) → 목차 쪽을 찾는다(규칙만) → 저장된 규칙(없으면 권고)으로
- * 후보를 보인다. 아무것도 저장하지 않는다 — 저장은 ③「적용」 한 곳이다.
+ * 순서: 전문에서 신호를 센다(규칙만) → 목차 쪽을 찾는다(규칙만). 아무것도 저장하지 않는다.
+ * 후보는 스스로 펼치지 않는다(D-168) — 목록은 평소에 저장된 경계를 보이고, 「후보 보기」·「자동으로
+ * 나누기」·LLM 길을 눌렀을 때만 《고르는 중》이 된다. 이미 고르는 중이거나 그 단추가 세기를 기다리고
+ * 있으면(flowState.wantPropose) 끝에서 후보를 다시 센다.
  * 입력: force(같은 문헌·권이어도 다시 셀 것인가). 출력: 없음.
  */
 async function _startFlow(force) {
   if (!viewerState.docId || !viewerState.partId) return;
   if (!force && (_signalsCurrent() || flowState.loading)) return;
+  // 다른 문헌·권으로 갔으면 펼쳐 둔 후보는 그 책의 것이 아니다
+  if (proposeState.review && (proposeState.docId !== viewerState.docId || proposeState.partId !== viewerState.partId)) _exitReview();
   flowState.loading = true;
   try {
     // 다른 문헌·권이면 전 책의 목차 쪽 번호가 이어지면 안 된다
@@ -1832,10 +1776,88 @@ async function _startFlow(force) {
     // 둘이 같은 규칙(detect_toc_pages·extract_toc_entries_rule)을 쓰므로 어긋나지 않는다.
     await Promise.all([_loadSignals(), _detectToc(false)]);
     if (!_signalsCurrent()) return;
-    await _proposeBoundaries();
+    flowState.loading = false; // 아래 _proposeBoundaries가 다시 이리로 돌아오지 않게
+    if (flowState.wantPropose || proposeState.review) {
+      flowState.wantPropose = false;
+      await _proposeBoundaries();
+    }
   } finally {
     flowState.loading = false;
+    flowState.wantPropose = false;
   }
+}
+
+/* ── 고르는 중 (D-168) ── */
+
+/** 후보를 목록 자리에 펼친다 — 저장된 목록과 그 줄 도구는 composition-list.js가 감춘다. */
+function _enterReview() {
+  proposeState.review = true;
+  const rv = document.getElementById("comp-review");
+  if (rv) rv.hidden = false;
+  if (typeof compListSetReview === "function") compListSetReview(true);
+}
+
+/**
+ * 고르는 중을 끝낸다(취소·저장 뒤·다른 권으로 감). 아무것도 저장하지 않는다.
+ * 체크·고른 줄·바꾼 깊이는 버린다. LLM 답(proposeState.llm)과 찾아 넣은 목차 자리(located)는
+ * 남긴다 — 다시 「후보 보기」를 누르면 그대로 합쳐진다(비용을 들인 답을 취소 한 번에 잃지 않게).
+ */
+function _exitReview() {
+  _parkRowTools(); // 목록을 비우기 전에 도구를 거둔다
+  proposeState.seq++; // 오고 있는 응답이 있으면 버린다
+  proposeState.review = false;
+  proposeState.data = null;
+  proposeState.source = null;
+  proposeState.base = null;
+  proposeState.stale = false;
+  proposeState.autoRules = null;
+  proposeState.checked = new Set();
+  proposeState.selected = new Set();
+  proposeState.levels = new Map();
+  proposeState.roles = new Map();
+  proposeState.anchor = null;
+  const list = document.getElementById("comp-propose-list");
+  if (list) list.innerHTML = "";
+  const stats = document.getElementById("comp-propose-stats");
+  if (stats) stats.textContent = ""; // 「문턱 아래 보기」 같은 단추도 함께 거둔다
+  for (const id of ["comp-review", "comp-escalate-panel", "comp-preview-out"]) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
+  }
+  const un = document.getElementById("comp-toc-unmatched");
+  if (un) un.style.display = "none";
+  if (typeof compListSetReview === "function") compListSetReview(false);
+  _refreshApplyState();
+}
+
+/**
+ * `_planApply`에 줄 선택지 — 「(앞부분)」 구간(첫 체크 앞에 남는 글)을 세울 것인가.
+ * 세우는 것은 「후보 보기」로 **처음** 나눌 때뿐이다. 자동으로 나누기는 세우지 않고(D-167 때와 같게),
+ * 저장된 경계가 이미 있으면 세우지 않는다 — 안 그러면 자동으로 나눈 책에서 「후보 보기」만 눌러도
+ * 《새로 1개》가 떠서 《아무것도 안 건드리면 아무 일도 없다》가 거짓이 된다(D-168).
+ */
+function _planOpts() {
+  const hasSaved = ((proposeState.data || {}).proposals || []).some((p) => p.boundary_id);
+  return { noFront: proposeState.source === "auto" || hasSaved };
+}
+
+/**
+ * 저장할 때 함께 보낼 규칙. 「후보 보기」로 센 것이면 ②의 규칙(그 규칙으로 센 후보다),
+ * 「자동으로 나누기」면 서버가 새로 찾은 규칙만(없으면 null — 규칙은 건드리지 않는다).
+ */
+function _rulesToSave() {
+  return proposeState.source === "auto" ? proposeState.autoRules : _rulesFromForm();
+}
+
+/**
+ * 「자동으로 나누기」의 미리 보기 응답을 목록 자리에 펼친다(composition-list.js가 부른다).
+ * 응답은 `segmentation/propose`와 같은 모양이다(D-168 1단계) — 같은 줄·같은 도구로 고른다.
+ */
+// eslint-disable-next-line no-unused-vars
+async function compReviewFromAuto(data) {
+  const docId = viewerState.docId, partId = viewerState.partId;
+  const seq = ++proposeState.seq;
+  await _adoptProposals(data, { docId, partId, seq, digest: null, source: "auto" });
 }
 
 /**
@@ -1849,9 +1871,13 @@ function _formDigest(rules) {
   });
 }
 
-/** 후보의 자리 키. 입력: 후보. 출력: "쪽:행:글자". */
+/**
+ * 후보의 자리 키. 입력: 후보. 출력: "쪽:행:글자".
+ * 같은 자리에 깊이가 다른 저장 경계가 둘 이상이면 둘째부터는 `dup`(경계 id)이 붙어 따로 선다(D-168) —
+ * 예전에는 한 줄로 겹쳐 뒤의 것이 화면에서 사라졌다(체크를 빼도 하나만 지워졌다).
+ */
 function _propKey(p) {
-  return `${p.page}:${p.line_index}:${p.char_offset || 0}`;
+  return `${p.page}:${p.line_index}:${p.char_offset || 0}` + (p.dup ? `:${p.dup}` : "");
 }
 
 
@@ -1870,10 +1896,10 @@ function _isProposalBoundary(b) {
 }
 
 /**
- * 저장된 경계를 ③의 행으로 합친다(D-122 덧붙임 2). 입력: propose 응답. 출력: 없음(data를 고친다).
+ * 저장된 경계를 고르는 목록의 행으로 합친다(D-122 덧붙임 2). 입력: propose 응답. 출력: 없음(data를 고친다).
  * 같은 자리의 후보가 있으면 그 행에 《지금 경계》 표지를 얹고 제목·역할·깊이는 저장된 것으로(사람이 확정한
  * 것이다). 없으면 행을 더한다. 행 목록(data.lines)에 없는 자리(목차 쪽 등)는 넣지 않는다 — 그런 경계는
- * 「적용」이 건드리지 않는다(replace="listed"는 지목한 id만 지운다).
+ * 「저장」이 건드리지 않는다(replace="listed"는 지목한 id만 지운다).
  */
 function _mergeCurrentBoundaries(data) {
   const rows = (compState.currentBoundaries || []).filter((b) => b.status !== "deprecated" && b.status !== "archived");
@@ -1887,7 +1913,18 @@ function _mergeCurrentBoundaries(data) {
     if (!lineKeys.has(`${page}:${line}`)) continue;
     const k = `${page}:${line}:${off}`;
     const manual = !_isProposalBoundary(b);
-    const cur = byKey.get(k);
+    let cur = byKey.get(k);
+    if (cur && cur.boundary_id && cur.boundary_id !== b.id) {
+      // 같은 자리의 둘째 저장 경계(깊이가 다르다) — 제 줄을 따로 갖는다
+      const p = {
+        page, line_index: line, char_offset: off, title: b.title || "", level: b.level || 2,
+        role: b.role || "article", kind: b.kind === "volume" ? "volume" : "", reasons: manual ? ["current", "manual"] : ["current"],
+        confidence: 1, accepted: true, suppressed: false, boundary_id: b.id, manual, dup: b.id,
+      };
+      data.proposals.push(p);
+      added++;
+      continue;
+    }
     if (cur) {
       if (!cur.reasons.includes("current")) cur.reasons.push("current");
       if (manual && !cur.reasons.includes("manual")) cur.reasons.push("manual");
@@ -1926,10 +1963,12 @@ async function _proposeBoundaries() {
   const list = document.getElementById("comp-propose-list");
   if (!list) return;
   if (!_signalsCurrent()) {
-    await _startFlow(); // 신호부터 센다 — 끝에서 다시 여기로 온다
+    flowState.wantPropose = true; // 세고 있는 중이면 그 끝에서, 아니면 새로 세고 나서 여기로 온다
+    await _startFlow();
     return;
   }
   _parkRowTools(); // 목록을 비우기 전에 도구를 거둔다
+  _enterReview();
   list.innerHTML = '<div class="placeholder">권 전체 확정본을 읽어 경계를 찾는 중…</div>';
   const docId = viewerState.docId;
   const partId = viewerState.partId;
@@ -1958,48 +1997,73 @@ async function _proposeBoundaries() {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     // 그 사이 다시 눌렀거나 다른 문헌·권으로 갔으면 이 응답은 버린다
     if (seq !== proposeState.seq || docId !== viewerState.docId || partId !== viewerState.partId) return;
-    _mergeLlmProposals(data, docId, partId); // 모델이 가리킨 자리(D-125)는 규칙 후보와 같은 목록에 선다
-    _mergeLocatedProposals(data, docId, partId); // 사람이 찾아 넣은 목차 자리도(D-122 덧붙임)
-    // 저장된 경계가 ③의 바탕이다(D-122 덧붙임 2) — 닫았다 열어도 사이드바 「내용」과 같은 것을 본다
-    await _ensureCurrentBoundaries();
-    if (seq !== proposeState.seq || docId !== viewerState.docId || partId !== viewerState.partId) return;
-    _mergeCurrentBoundaries(data);
-    const hasSaved = data.proposals.some((p) => p.boundary_id);
-    const same = proposeState.docId === docId && proposeState.partId === partId;
-    const prevKeys = same && proposeState.data ? new Set(proposeState.data.proposals.map(_propKey)) : null;
-    const hasToc = !!(data.toc && data.toc.matches && data.toc.matches.length);
-    // 체크: 전에 있던 자리는 그대로, 새 자리는 기본(목차가 있는 책은 목차 항목만 — 날짜·형식 후보는
-    // 목차 없는 일기류를 위한 것이다. 「전체」로 언제든 넓힐 수 있다)
-    const checked = new Set();
-    for (const p of data.proposals) {
-      const k = _propKey(p);
-      if (p.suppressed) continue; // 억제한 자리는 체크에서 빠진다 — 남으면 적용은 되고 화면만 꺼진다(Codex 지적)
-      if (prevKeys && prevKeys.has(k)) {
-        if (proposeState.checked.has(k)) checked.add(k);
-      } else if (p.boundary_id) checked.add(k); // 저장된 경계는 처음부터 체크 — 아무것도 안 건드리면 아무 일도 없다
-      else if (!hasSaved && p.accepted && (!hasToc || _isTocProposal(p) || _isLlmProposal(p))) checked.add(k);
-    }
-    const keys = new Set(data.proposals.map(_propKey));
-    const keep = (map) => new Map([...map].filter(([k]) => keys.has(k)));
-    proposeState.data = data;
-    proposeState.docId = docId;
-    proposeState.partId = partId;
-    proposeState.rulesDigest = digest;
-    proposeState.checked = checked;
-    proposeState.levels = same ? keep(proposeState.levels) : new Map();
-    proposeState.roles = same ? keep(proposeState.roles) : new Map();
-    proposeState.selected = new Set([...proposeState.selected].filter((k) => keys.has(k)));
-    // 《바뀐 것》의 기준은 따로 들고 있지 않는다 — 늘 《지금 저장된 경계》(compState.currentBoundaries)와
-    // 체크를 `_planApply`로 견준다(2026-10-05: 저장된 경계가 없을 때 accept 후보를 세던 옛 기준이
-    // 「적용」과 어긋났다)
-    _renderProposals();
-    _renderDiff();
-    _refreshApplyState();
+    await _adoptProposals(data, { docId, partId, seq, digest, source: "propose" });
   } catch (e) {
     _parkRowTools();
     list.innerHTML = `<div class="placeholder">${_treeEscHtml ? _treeEscHtml(e.message) : e.message}</div>`;
     _refreshApplyState();
   }
+}
+
+/**
+ * 받은 후보를 《고르는 중》 상태로 들인다 — 「후보 보기」(propose)와 「자동으로 나누기」(auto)가 같이 쓴다.
+ *
+ * 체크의 뜻은 하나다(D-168): **체크 = 저장 뒤에 남을 경계.** 두 입구는 처음 체크만 다르다.
+ *  - propose: 저장된 경계는 모두 체크(아무것도 안 건드리면 아무 일도 없다). 저장된 것이 없을 때만
+ *    확신 후보를 체크한다. 다시 센 경우 전에 있던 자리의 체크는 그대로 둔다.
+ *  - auto: 서버가 고른 자리(chosen)와 손으로 넣은 경계를 체크한다. 자동으로 생긴 저장 경계 중
+ *    이번에 고르지 않은 것은 체크가 빠진 채 선다 — 예전 미리 보기의 《없어짐》 줄이다.
+ * 입력: data(propose 모양의 응답), ctx {docId, partId, seq, digest(보낸 규칙의 지문), source}.
+ */
+async function _adoptProposals(data, ctx) {
+  const { docId, partId, seq, digest, source } = ctx;
+  const auto = source === "auto";
+  const fresh = () => seq === proposeState.seq && docId === viewerState.docId && partId === viewerState.partId;
+  if (!auto) {
+    _mergeLlmProposals(data, docId, partId); // 모델이 가리킨 자리(D-125)는 규칙 후보와 같은 목록에 선다
+    _mergeLocatedProposals(data, docId, partId); // 사람이 찾아 넣은 목차 자리도(D-122 덧붙임)
+  }
+  // 저장된 경계가 바탕이다(D-122 덧붙임 2) — 사이드바 「내용」과 같은 것을 본다
+  await _ensureCurrentBoundaries();
+  if (!fresh()) return;
+  _mergeCurrentBoundaries(data);
+  const hasSaved = data.proposals.some((p) => p.boundary_id);
+  const same = !auto && proposeState.docId === docId && proposeState.partId === partId;
+  const prevKeys = same && proposeState.data ? new Set(proposeState.data.proposals.map(_propKey)) : null;
+  const hasToc = !!(data.toc && data.toc.matches && data.toc.matches.length);
+  // 체크: 전에 있던 자리는 그대로, 새 자리는 기본(목차가 있는 책은 목차 항목만 — 날짜·형식 후보는
+  // 목차 없는 일기류를 위한 것이다. 「전체」로 언제든 넓힐 수 있다)
+  const checked = new Set();
+  for (const p of data.proposals) {
+    const k = _propKey(p);
+    if (p.suppressed) continue; // 억제한 자리는 체크에서 빠진다 — 남으면 저장은 되고 화면만 꺼진다(Codex 지적)
+    if (auto) {
+      if (p.boundary_id ? p.manual || p.chosen : p.chosen) checked.add(k);
+    } else if (prevKeys && prevKeys.has(k)) {
+      if (proposeState.checked.has(k)) checked.add(k);
+    } else if (p.boundary_id) checked.add(k); // 저장된 경계는 처음부터 체크 — 아무것도 안 건드리면 아무 일도 없다
+    else if (!hasSaved && p.accepted && (!hasToc || _isTocProposal(p) || _isLlmProposal(p))) checked.add(k);
+  }
+  const keys = new Set(data.proposals.map(_propKey));
+  const keep = (map) => new Map([...map].filter(([k]) => keys.has(k)));
+  proposeState.data = data;
+  proposeState.docId = docId;
+  proposeState.partId = partId;
+  proposeState.rulesDigest = digest;
+  proposeState.source = source;
+  proposeState.base = data.base || null;
+  proposeState.stale = false;
+  proposeState.autoRules = auto ? data.suggested_rules || null : null;
+  proposeState.checked = checked;
+  proposeState.levels = same ? keep(proposeState.levels) : new Map();
+  proposeState.roles = same ? keep(proposeState.roles) : new Map();
+  proposeState.selected = same ? new Set([...proposeState.selected].filter((k) => keys.has(k))) : new Set();
+  _enterReview();
+  // 《바뀐 것》의 기준은 따로 들고 있지 않는다 — 늘 《지금 저장된 경계》(compState.currentBoundaries)와
+  // 체크를 `_planApply`로 견준다(2026-10-05: 저장된 경계가 없을 때 accept 후보를 세던 옛 기준이
+  // 저장과 어긋났다)
+  _renderProposals();
+  _refreshApplyState();
 }
 
 // 근거 토큰 → 사람 말 (양수 신호는 초록, 감점은 붉게)
@@ -2049,7 +2113,7 @@ function _propRoleLevel(p) {
   };
 }
 
-/** ③ 머리 줄: 행 수·후보·체크 + 문턱 아래 보기. */
+/** 고르는 목록 머리 줄: 행 수·후보·체크 + 문턱 아래 보기. */
 function _updateStats() {
   const data = proposeState.data;
   const stats = document.getElementById("comp-propose-stats");
@@ -2134,7 +2198,7 @@ function _modelRanked(proposals) {
 /**
  * 「모델 후보 상위 N개」 손잡이 — 확률을 문턱이 아니라 **개수**로 자른다.
  * 왜 개수인가: 사람에게 0.7은 뜻이 없고, 좋은 문턱은 책마다 다르다(실측 2026-09-21).
- * 자른 것은 목록에서 빠지고 체크도 풀린다 — 「적용」이 저장하는 것은 체크된 것뿐이다.
+ * 자른 것은 목록에서 빠지고 체크도 풀린다 — 「저장」이 저장하는 것은 체크된 것뿐이다.
  */
 function _renderTopNBar(ranked) {
   const bar = document.getElementById("comp-topn-bar");
@@ -2260,7 +2324,7 @@ function _toggleEscalateImport(open) {
 /**
  * 판정 들이기 (D-137). 서버가 답을 내보낸 후보에 대조한다(없는 id 거부·빠진 id 누락·모양 틀림 건너뜀).
  * 결과는 **체크 제안**뿐이다: 《예》 → 체크(대역은 그대로 escalate, 《2차: 예》 표시), 《아니오》 → 체크 해제 +
- * 《2차: 아니오》 표시. 저장은 「적용」.
+ * 《2차: 아니오》 표시. 저장은 「저장」.
  */
 async function _importEscalate() {
   const out = document.getElementById("comp-escalate-out");
@@ -2315,11 +2379,11 @@ async function _loadSavedEscalate() {
 }
 
 /**
- * 2차 판정을 지금 ③의 애매한 후보에 얹는다. 입력: {id: {start, conf}}.
+ * 2차 판정을 지금 고르는 목록의 애매한 후보에 얹는다. 입력: {id: {start, conf}}.
  * 출력: {yes, no, absent, checked, hidden} — yes는 《예》 답을 얹은 자리 수, checked는 그 가운데 **그린 뒤에도
  * 실제로 체크된** 수, hidden은 「상위 N」 손잡이가 가려 체크가 풀린 수.
  * 왜 따로 세는가: _renderProposals가 손잡이 밖 후보의 체크를 푼다. 예전에는 《예 N》만 말해 사람이 N개가
- * 체크된 줄 알았는데 실제 체크는 그보다 적었다(「적용」은 체크된 것만 저장한다).
+ * 체크된 줄 알았는데 실제 체크는 그보다 적었다(「저장」은 체크된 것만 저장한다).
  * 애매한 후보(_isEscalated)에만 얹는다 — 확신 후보·규칙 후보의 체크를 2차 답이 바꾸지 않는다.
  */
 function _applySecondVerdicts(verdicts) {
@@ -2359,7 +2423,7 @@ function _secondYesText(nYes, applied) {
 }
 
 /**
- * ③ 후보 목록. 체크 = 경계가 될 것, 행 선택(Shift 범위·Ctrl 하나씩) = 한꺼번에 고칠 것.
+ * 고르는 목록 후보 목록. 체크 = 경계가 될 것, 행 선택(Shift 범위·Ctrl 하나씩) = 한꺼번에 고칠 것.
  * 행마다 있던 역할 select·깊이 input·「억제」 단추는 없앴다 — 몇백 개를 하나씩 만지지 않는다(D-122).
  */
 function _renderProposals() {
@@ -2386,14 +2450,14 @@ function _renderProposals() {
   const ranked = _modelRanked(data.proposals);
   _renderTopNBar(ranked);
   _renderDivergence(data.proposals);
-  // 상위 N 밖의 모델 후보는 가리고 체크도 푼다 — 「적용」이 저장하는 것은 체크된 것뿐이다
+  // 상위 N 밖의 모델 후보는 가리고 체크도 푼다 — 「저장」이 저장하는 것은 체크된 것뿐이다
   const hidden = new Set(ranked.slice(proposeState.topN === null ? ranked.length : proposeState.topN));
   for (const k of hidden) proposeState.checked.delete(k);
   list.innerHTML = "";
   proposeState.visible = [];
   if (!data.proposals.length) {
     list.innerHTML =
-      '<div class="placeholder">경계 후보가 없습니다. ②에서 규칙을 더 켜거나 어휘를 더해 「후보 보기」를 누르세요.</div>';
+      '<div class="placeholder">경계 후보가 없습니다. 아래 「규칙·목차」에서 규칙을 더 켜거나 어휘를 더해 「후보 보기」를 누르세요.</div>';
     _renderBatchBar();
     _updateCheckAll();
     return;
@@ -2409,6 +2473,12 @@ function _renderProposals() {
     const row = document.createElement("div");
     row.className = "comp-propose-row" + (p.suppressed ? " suppressed" : "") + (proposeState.selected.has(k) ? " is-selected" : "") + (p.boundary_id ? " is-current" : "");
     row.dataset.key = k;
+    // 새로 설 줄은 초록, 없어질 줄(체크를 뺀 저장 경계)은 줄 그음 — 저장하면 무엇이 달라지는지 줄에서 보인다
+    const markChange = (on) => {
+      row.classList.toggle("is-new", on && !p.boundary_id);
+      row.classList.toggle("is-drop", !on && !!p.boundary_id);
+    };
+    markChange(proposeState.checked.has(k));
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.checked = proposeState.checked.has(k);
@@ -2417,11 +2487,12 @@ function _renderProposals() {
     cb.addEventListener("change", () => {
       if (cb.checked) proposeState.checked.add(k);
       else proposeState.checked.delete(k);
+      markChange(cb.checked);
       _updateStats();
       _updateCheckAll();
       _refreshApplyState();
     });
-    if (p.boundary_id) cb.title = p.manual ? "저장된 경계(손으로 넣음) — 체크를 빼면 「적용」 때 지웁니다" : "저장된 경계 — 체크를 빼면 「적용」 때 지웁니다";
+    if (p.boundary_id) cb.title = p.manual ? "저장된 경계(손으로 넣음) — 체크를 빼면 「저장」 때 지웁니다" : "저장된 경계 — 체크를 빼면 「저장」 때 지웁니다";
     const body = document.createElement("div");
     const title = document.createElement("div");
     title.className = "prop-title";
@@ -2442,7 +2513,7 @@ function _renderProposals() {
         const sb = document.createElement("span");
         sb.className = `prop-badge-second ${p.second === "yes" ? "is-yes" : "is-no"}`;
         sb.textContent = p.second === "yes" ? "2차: 예" : "2차: 아니오";
-        sb.title = "붙여 넣은 2차 판정의 제안입니다 — 저장은 「적용」을 눌러야 됩니다" +
+        sb.title = "붙여 넣은 2차 판정의 제안입니다 — 저장은 「저장」을 눌러야 됩니다" +
           (typeof p.secondConf === "number" ? ` (확신 ${p.secondConf})` : "");
         title.appendChild(sb);
       }
@@ -2636,9 +2707,10 @@ function _batchChange() {
   }
   for (const k of proposeState.selected) proposeState.levels.set(k, level);
   _renderProposals();
+  _refreshApplyState(); // 깊이도 《바뀐 것》이다(D-168)
 }
 
-/** 고른 행을 억제 목록에 넣고 다시 센다 — 저장은 「적용」이 한다. */
+/** 고른 행을 억제 목록에 넣고 다시 센다 — 저장은 「저장」이 한다. */
 async function _batchSuppress() {
   const data = proposeState.data;
   if (!data || !proposeState.selected.size) return;
@@ -2659,10 +2731,10 @@ async function _batchSuppress() {
 }
 
 /**
- * 「적용」이 쓸 것을 한 곳에서 계산한다 — 《바뀐 것》과 「적용」의 요청이 **같은 함수**를 쓴다.
+ * 「저장」이 쓸 것을 한 곳에서 계산한다 — 《바뀐 것》과 「저장」의 요청이 **같은 함수**를 쓴다.
  *
  * 왜 하나로 묶는가: 예전 《바뀐 것》은 저장된 경계가 없을 때 《판정의 확신 후보(accept)》를 셌고,
- * 「적용」은 《체크된 후보》를 저장했다. 애매한 후보를 「판정 들이기」나 손으로 체크하면 화면은
+ * 「저장」은 《체크된 후보》를 저장했다. 애매한 후보를 「판정 들이기」나 손으로 체크하면 화면은
  * 《새로 잡히는 자리 27》인데 실제로는 45개가 서는 일이 생겼다(2026-10-05 headless 확인). 체크
  * 상태가 곧 트리다(D-121) — 그러니 미리 보기도 체크에서만 나와야 하고, 두 곳이 따로 계산하면
  * 언젠가 다시 어긋난다.
@@ -2675,12 +2747,18 @@ async function _batchSuppress() {
  *  - 체크 앞에 글이 남으면 「(앞부분)」 구간 하나가 더 선다 — 그것도 쓰이므로 센다.
  * 가림(2차 아니오 숨기기·문턱 아래 숨기기)은 화면 표시일 뿐이라 여기에 들어오지 않는다.
  *
- * 입력: data(propose 응답 + 합친 행), checked(Set 자리 키), boundaries(지금 저장된 경계 배열).
- * 출력: {spans, drop, added:[{page,line_index,title}], removed:[{page,line_index,title}]} — 후보가
- *       하나도 체크되지 않았으면 spans가 빈 배열(「적용」은 막힌다).
+ * 깊이(D-168): 저장된 경계의 깊이를 바꾼 줄은 새로 세우지 않고 **제자리에서** 고친다(levels).
+ * 예전에는 새 깊이의 구간만 보내 옛 깊이 경계가 남고 하나가 더 섰다. id를 지켜야 그 단위에 단
+ * 표점·번역·주석이 따라온다. 그래서 그 줄은 《새로 세움》이 아니라 《깊이 바꿈》으로 센다.
+ *
+ * 입력: data(propose 응답 + 합친 행), checked(Set 자리 키), boundaries(지금 저장된 경계 배열),
+ *       opts {noFront: 「(앞부분)」 구간을 세우지 않는다 — 자동으로 나누기}.
+ * 출력: {spans, drop, levels:{경계 id: 깊이}, added:[{page,line_index,title}], removed:[…],
+ *        releveled:[{page,line_index,title,from,to}]}. 체크가 하나도 없으면 spans는 빈 배열이고,
+ *        저장된 줄이 있었다면 drop에 그것들이 든다(지우기만 하는 저장).
  */
-function _planApply(data, checked, boundaries) {
-  const empty = { spans: [], drop: [], added: [], removed: [] };
+function _planApply(data, checked, boundaries, opts) {
+  const empty = { spans: [], drop: [], levels: {}, added: [], removed: [], releveled: [] };
   if (!data || !Array.isArray(data.lines) || !data.lines.length) return empty;
   const lines = data.lines;
   const keyOf = (l) => `${l.page}:${l.line_index}`;
@@ -2698,7 +2776,7 @@ function _planApply(data, checked, boundaries) {
       next.off > 0
         ? { page: lines[next.li].page, line_index: lines[next.li].line_index, char_end: next.off }
         : { page: lines[next.li - 1].page, line_index: lines[next.li - 1].line_index, char_end: null };
-    if (starts[0].li > 0 || starts[0].off > 0) {
+    if (!(opts && opts.noFront) && (starts[0].li > 0 || starts[0].off > 0)) {
       spans.push({ title: Array.from(lines[0].text.trim()).slice(0, 20).join("") || "(앞부분)", kind: "front", level: 2, role: "article",
         start: { page: lines[0].page, line_index: lines[0].line_index, char_offset: 0 },
         end: endBefore(starts[0]) });
@@ -2713,7 +2791,7 @@ function _planApply(data, checked, boundaries) {
         end });
     });
   }
-  // ③이 《지금 경계 + 새 후보》이므로 지울 것은 《체크를 뺀 저장된 행》뿐이다(D-122 덧붙임 2). 목록에 없던
+  // 고르는 목록이 《지금 경계 + 새 후보》이므로 지울 것은 《체크를 뺀 저장된 행》뿐이다(D-122 덧붙임 2). 목록에 없던
   // 경계(행 목록 밖)는 건드리지 않는다
   const drop = (data.proposals || []).filter((p) => p.boundary_id && !checked.has(_propKey(p))).map((p) => p.boundary_id);
   // 서버와 같은 4칸 키(쪽·행·글자·깊이). 깊이가 없으면 卷은 1, 나머지는 2(_span_key)
@@ -2723,31 +2801,44 @@ function _planApply(data, checked, boundaries) {
     return `${Number(st.page) || 0}:${Number(st.line) || 0}:${Number(st.offset) || 0}:${Number(b.level) || 2}`;
   };
   const live = (boundaries || []).filter((b) => b.status !== "deprecated" && b.status !== "archived");
-  const liveKeys = new Set(live.map(bKey));
+  // 체크된 저장 줄의 깊이를 사람이 바꿨으면 제자리에서 고친다 — 서버가 깊이부터 고친 뒤 구간을 맞춘다
+  const liveById = new Map(live.map((b) => [b.id, b]));
+  const levels = {};
+  const releveled = [];
+  for (const s of starts) {
+    const b = s.p.boundary_id ? liveById.get(s.p.boundary_id) : null;
+    if (!b) continue;
+    const to = Number(_propRoleLevel(s.p).level) || 2;
+    const from = Number(b.level) || 2;
+    if (to === from) continue;
+    levels[b.id] = to;
+    releveled.push({ page: s.p.page, line_index: s.p.line_index, title: s.p.title || "", from, to });
+  }
+  const liveKeys = new Set(live.map((b) => (levels[b.id] != null ? bKey({ ...b, level: levels[b.id] }) : bKey(b))));
   const spanKeys = new Set(spans.map(spanKey));
   const dropSet = new Set(drop);
   const added = spans.filter((s) => !liveKeys.has(spanKey(s)))
     .map((s) => ({ page: s.start.page, line_index: s.start.line_index, title: s.title || "" }));
   const removed = live.filter((b) => dropSet.has(b.id) && !spanKeys.has(bKey(b)))
     .map((b) => ({ page: Number(b.start?.page) || 0, line_index: Number(b.start?.line) || 0, title: b.title || "" }));
-  return { spans, drop, added, removed };
+  return { spans, drop, levels, added, removed, releveled };
 }
 
 /**
- * 《바뀐 것》 (D-121 관문): 「적용」하면 정확히 무엇이 서고 무엇이 지워지는지. `_planApply`가 계산한 것을
+ * 《바뀐 것》 (D-121 관문): 「저장」하면 정확히 무엇이 서고 무엇이 지워지는지. `_planApply`가 계산한 것을
  * 그대로 그린다 — 미리 보기와 저장이 다른 식을 쓰면 다시 어긋난다(2026-10-05).
  * 체크가 바뀔 때마다(손·판정 들이기·저장된 판정 불러오기·상위 N 손잡이) `_refreshApplyState`가 부른다.
  */
-function _renderDiff() {
+function _renderDiff(plan) {
   const out = document.getElementById("comp-preview-out");
   const data = proposeState.data;
   if (!out) return;
-  if (!data) {
+  if (!data || !proposeState.review) {
     out.hidden = true;
     return;
   }
-  const { added, removed } = _planApply(data, proposeState.checked, compState.currentBoundaries);
-  if (!added.length && !removed.length) {
+  const { added, removed, releveled } = plan || _planApply(data, proposeState.checked, compState.currentBoundaries, _planOpts());
+  if (!added.length && !removed.length && !releveled.length) {
     out.hidden = true;
     return;
   }
@@ -2755,10 +2846,12 @@ function _renderDiff() {
   out.textContent = "";
   const head = document.createElement("div");
   head.className = "comp-preview-head";
-  head.textContent = `바뀐 것 — 새로 세울 자리 ${added.length} · 지울 자리 ${removed.length}`;
+  head.textContent = `바뀐 것 — 새로 세울 자리 ${added.length} · 지울 자리 ${removed.length}` +
+    (releveled.length ? ` · 깊이 바꿀 자리 ${releveled.length}` : "");
   head.dataset.added = String(added.length); // 검증 스크립트가 글자 대신 읽는 값
   head.dataset.removed = String(removed.length);
-  head.title = "지금 저장된 경계와 견줍니다. 체크한 것이 그대로 경계가 되므로 「적용」하면 정확히 이대로 됩니다";
+  head.dataset.releveled = String(releveled.length);
+  head.title = "지금 저장된 경계와 견줍니다. 체크한 것이 그대로 경계가 되므로 「저장」하면 정확히 이대로 됩니다";
   out.appendChild(head);
   const box = document.createElement("div");
   box.className = "comp-preview-list";
@@ -2779,27 +2872,55 @@ function _renderDiff() {
   };
   show(added, "+");
   show(removed, "−");
+  show(releveled.map((r) => ({ ...r, title: `${r.from}단 → ${r.to}단  ${r.title}` })), "↕");
   out.appendChild(box);
 }
 
 /**
- * 「적용」 단추의 상태. ②의 칸이 후보를 셀 때와 다르면 후보가 낡은 것이라 막는다 —
- * 사람이 규칙을 고쳐 놓고 옛 후보를 적용하면 《말한 것과 다른 일》이 된다(D-122).
+ * 목록 위 막대(고르는 중)와 「저장」 단추의 상태 (D-168 — 옛 ③ 「적용」 단추).
+ *
+ * 저장을 막는 것 셋:
+ *  - 그사이 다른 곳에서 경계가 바뀌었다(stale) — 서버도 지문(base)으로 거절한다.
+ *  - ②의 칸이 후보를 셀 때와 다르다 — 사람이 규칙을 고쳐 놓고 옛 후보를 저장하면 《말한 것과 다른 일》이
+ *    된다(D-122). 「자동으로 나누기」로 편 후보는 저장된 규칙으로 센 것이라 이 검사를 하지 않는다.
+ *  - 「자동으로 나누기」인데 바뀐 것이 없다. 「후보 보기」는 바뀐 경계가 없어도 저장할 수 있다 —
+ *    ②에서 고친 규칙만 저장하는 길이다(예전에는 체크가 0이면 막혀 규칙만 저장할 수 없었다).
+ * 숫자는 `_planApply` 하나에서 나온다 — 막대·《바뀐 것》·저장 요청이 같은 계획을 본다.
  */
 function _refreshApplyState() {
-  const btn = document.getElementById("comp-propose-apply-btn");
+  const btn = document.getElementById("comp-list-save");
   const note = document.getElementById("comp-apply-note");
-  if (!btn) return;
+  const txt = document.getElementById("comp-list-preview-text");
+  const bar = document.getElementById("comp-list-preview-bar");
   const data = proposeState.data;
-  if (!data || !_signalsCurrent()) {
-    btn.disabled = true;
+  if (bar) bar.hidden = !proposeState.review;
+  if (!proposeState.review || !data) {
+    if (btn) btn.disabled = true;
     if (note) note.textContent = "";
+    if (txt) txt.textContent = proposeState.review ? "고르는 중 — 후보를 세고 있습니다…" : "";
+    _renderDiff();
     return;
   }
-  const stale = _formDigest() !== proposeState.rulesDigest;
-  btn.disabled = stale || !proposeState.checked.size;
-  if (note) note.textContent = stale ? "규칙이 바뀌었습니다 — 「후보 보기」로 다시 세우세요" : proposeState.checked.size ? "" : "체크한 후보가 없습니다";
-  _renderDiff(); // 체크가 곧 《바뀐 것》이다 — 저장된 경계가 있든 없든(2026-10-05)
+  const plan = _planApply(data, proposeState.checked, compState.currentBoundaries, _planOpts());
+  const nChange = plan.added.length + plan.removed.length + plan.releveled.length;
+  const auto = proposeState.source === "auto";
+  const rulesStale = !auto && _formDigest() !== proposeState.rulesDigest;
+  const manualKept = (data.proposals || []).filter((p) => p.boundary_id && p.manual && proposeState.checked.has(_propKey(p))).length;
+  if (txt) {
+    txt.textContent = `고르는 중 — 새로 ${plan.added.length}개 · 없어짐 ${plan.removed.length}개` +
+      (plan.releveled.length ? ` · 깊이 바꿈 ${plan.releveled.length}개` : "") +
+      (manualKept ? ` · 손으로 넣은 것 ${manualKept}개는 그대로` : "");
+    txt.dataset.added = String(plan.added.length); // 검증 스크립트가 글자 대신 읽는 값
+    txt.dataset.removed = String(plan.removed.length);
+  }
+  let why = "";
+  if (proposeState.stale) why = "⚠ 그사이 경계가 바뀌었습니다 — 「취소」하고 다시 보세요";
+  else if (rulesStale) why = "규칙이 바뀌었습니다 — 「후보 보기」로 다시 세우세요";
+  else if (!nChange && auto && !proposeState.autoRules) why = "바뀐 것이 없습니다";
+  else if (!nChange && !auto) why = "경계는 그대로입니다 — 저장하면 규칙만 저장합니다";
+  if (note) note.textContent = why;
+  if (btn) btn.disabled = proposeState.busy || proposeState.stale || rulesStale || (!nChange && auto && !proposeState.autoRules);
+  _renderDiff(plan); // 체크가 곧 《바뀐 것》이다 — 저장된 경계가 있든 없든(2026-10-05)
 }
 
 /**
@@ -2891,7 +3012,7 @@ function _renderRuleCandidates(d) {
 /**
  * ① 「말로 넣기」 — 연구자가 쓴 문장을 규칙 변경으로 옮긴다 (D-121 두 번째 입구). 저장하지 않는다.
  *
- * 옮긴 것은 ②의 체크 상태·손으로 넣은 행·참고 칸에 바로 들어가고(_checkFromRules) ③이 다시 선다 —
+ * 옮긴 것은 ②의 체크 상태·손으로 넣은 행·참고 칸에 바로 들어가고(_checkFromRules) 고르는 목록이 다시 선다 —
  * 《바뀐 것》이 거기서 보인다. 옮기지 못한 말은 반드시 보인다: 비슷한 칸으로 바꿔치기하면 사람은
  * 말했다고 여기는데 시스템은 다른 일을 한다.
  */
@@ -3027,67 +3148,86 @@ function _renderTalk(talk) {
     }
   }
   if (talk.note) line(talk.note, "");
-  if (acc.length) line("→ ②에 반영했습니다. ③에서 《바뀐 것》을 보고 「적용」하세요.");
+  if (acc.length) line("→ 「규칙·목차」에 반영했습니다. 「후보 보기」로 목록에 펼쳐 《바뀐 것》을 보고 「저장」하세요.");
 }
 
 /**
- * ③ 「적용」 — ②의 규칙을 저장하고 체크한 후보로 경계를 세운다. 한 요청(D-122).
+ * 「저장」 — 체크한 줄로 경계를 세우고(체크를 뺀 저장 경계는 지우고, 깊이는 제자리에서 고치고)
+ * 규칙을 함께 저장한다. 한 요청(D-122). 편성 탭의 저장 자리는 여기 하나다(D-168).
+ *
  * 구간은 화면에서 다시 계산한다 — 사용자가 체크를 바꾸면 서버의 spans와 달라지기 때문이다.
- * 지울 수(실제 대상)는 dry_run으로 먼저 세어 묻는다.
+ * 지문(base)을 함께 보낸다 — 후보를 본 뒤에 다른 곳에서 경계·규칙·확정본이 바뀌었으면 서버가
+ * 409로 거절한다(예전 ③ 「적용」에는 이 확인이 없었다).
+ * 지울 것이 있으면 그 수(실제 대상)를 dry_run으로 먼저 세어 묻는다.
  */
 async function _applyProposals() {
   const data = proposeState.data;
-  if (!data || !_signalsCurrent()) return;
-  if (_formDigest() !== proposeState.rulesDigest) {
-    showToast("규칙이 바뀌었습니다 — 「후보 보기」로 후보를 다시 세운 뒤 적용하세요.", "warning");
+  if (!proposeState.review || !data || proposeState.busy) return;
+  if (proposeState.stale) {
+    showToast("그사이 경계가 바뀌었습니다 — 「취소」하고 다시 본 뒤 저장하세요.", "warning");
+    return;
+  }
+  const auto = proposeState.source === "auto";
+  if (!auto && _formDigest() !== proposeState.rulesDigest) {
+    showToast("규칙이 바뀌었습니다 — 「후보 보기」로 후보를 다시 세운 뒤 저장하세요.", "warning");
     _refreshApplyState();
     return;
   }
-  // 《바뀐 것》과 같은 함수로 계산한다 — 미리 보기와 저장이 갈라지지 않게(2026-10-05)
-  const { spans, drop } = _planApply(data, proposeState.checked, compState.currentBoundaries);
-  if (!spans.length) {
-    showToast("체크한 후보가 없습니다.", "warning");
+  // 막대·《바뀐 것》과 같은 함수로 계산한다 — 미리 보기와 저장이 갈라지지 않게(2026-10-05)
+  const { spans, drop, levels } = _planApply(data, proposeState.checked, compState.currentBoundaries, _planOpts());
+  const rules = _rulesToSave();
+  const hasLevels = Object.keys(levels).length > 0;
+  if (!spans.length && !drop.length && !hasLevels && rules == null) {
+    showToast("바뀐 것이 없습니다.", "warning");
     return;
   }
-  const replace = "listed";
-  const rules = _rulesFromForm();
-  const btn = document.getElementById("comp-propose-apply-btn");
   const url = `/api/documents/${encodeURIComponent(viewerState.docId)}/segmentation/apply`;
   const post = (extra) =>
     fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ part_id: viewerState.partId, spans, pages: data.pages || null, replace, drop, ...extra }),
+      body: JSON.stringify({
+        part_id: viewerState.partId, spans, pages: data.pages || null, replace: "listed", drop,
+        ...(hasLevels ? { levels } : {}), ...(proposeState.base ? { base: proposeState.base } : {}), ...extra,
+      }),
     });
-  if (btn) btn.disabled = true;
+  proposeState.busy = true;
+  _refreshApplyState();
+  let saved = false;
   try {
     // 무엇을 지우는지 실제 수로 묻는다 — 《손으로 넣은 것도》가 아니라 《M개》.
     // 세지 못했으면 멈춘다 — 확인 없이 지우는 길이 되면 안 된다(Codex 지적)
-    const dryRes = await post({ dry_run: true });
-    const dry = await dryRes.json().catch(() => ({}));
-    if (!dryRes.ok || dry.dry_run !== true) throw new Error(dry.error || `지울 수를 세지 못했습니다 (HTTP ${dryRes.status})`);
-    if (dry.removed) {
-      const msg = `새로 ${dry.would_create ?? spans.length}개를 세우고, 지금 경계 중 ${dry.removed}개를 지웁니다.\nGit으로 되돌릴 수 있습니다. 계속할까요?`;
-      if (!confirm(msg)) return;
+    if (drop.length) {
+      const dryRes = await post({ dry_run: true });
+      const dry = await dryRes.json().catch(() => ({}));
+      if (dryRes.status === 409) proposeState.stale = true;
+      if (!dryRes.ok || dry.dry_run !== true) throw new Error(dry.error || `지울 수를 세지 못했습니다 (HTTP ${dryRes.status})`);
+      if (dry.removed) {
+        const msg = `새로 ${dry.would_create ?? spans.length}개를 세우고, 지금 경계 중 ${dry.removed}개를 지웁니다.\nGit으로 되돌릴 수 있습니다. 계속할까요?`;
+        if (!confirm(msg)) return;
+      }
     }
-    const res = await post({ rules });
-    const result = await res.json();
+    const res = await post(rules != null ? { rules } : {});
+    const result = await res.json().catch(() => ({}));
+    if (res.status === 409) proposeState.stale = true;
     if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
-    const nNew = result.new ?? result.created.length;
+    const nNew = result.new ?? (result.created || []).length;
     showToast((nNew ? `경계 ${nNew}개 새로 세움` : "새로 세운 경계 없음") + (result.removed ? ` · ${result.removed}개 지움` : "") +
+      (result.releveled ? ` · 깊이 ${result.releveled}개 바꿈` : "") +
       (result.role_changed ? ` · 역할 ${result.role_changed}개 바꿈` : "") + (result.rules ? " · 규칙 저장" : ""), "success");
+    // 경계는 저장됐는데 규칙 저장만 실패할 수 있다 — 그 사실을 숨기지 않는다
     if (result.rules_error) showToast(result.rules_error, "warning");
-    else _markRulesSaved(result.rules || rules);
-    // 적용한 것이 다음 《바뀐 것》의 기준이 된다 — 저장된 경계를 다시 읽어 ③을 그 위에 다시 세운다
-    proposeState.rulesDigest = _formDigest();
-    await _loadCompositionData();
-    if (typeof refreshContentsTree === "function") refreshContentsTree();
-    compState.currentBoundariesTag = null;
-    await _proposeBoundaries();
+    else if (rules != null) _markRulesSaved(result.rules || rules);
+    saved = true;
   } catch (e) {
-    showToast(`적용 실패: ${e.message}`, "error");
+    showToast(`저장 실패: ${e.message}`, "error");
   } finally {
-    if (btn) btn.disabled = false;
-    _refreshApplyState();
+    proposeState.busy = false;
+    if (saved) {
+      // 고르는 중을 끝내고 저장된 목록으로 돌아간다 — 목록·사이드바 「내용」·《지금 경계》가 다시 읽는다
+      _exitReview();
+      compState.currentBoundariesTag = null;
+      document.dispatchEvent(new CustomEvent("boundaries-changed"));
+    } else _refreshApplyState();
   }
 }
