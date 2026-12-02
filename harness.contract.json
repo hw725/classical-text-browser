@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-4ba2bce6",
-    "ts": "2026-12-02T17:27:39",
+    "request": "A-a09d31c6",
+    "ts": "2026-12-02T18:14:34",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -718,6 +718,7 @@
       "tests/test_text_import_align.py": "b9148dbfeba8164db0969d1e0a70456470dda0202c1af001637286ac36541e3f",
       "tests/test_text_layer_pdf.py": "33f69bdf03f7f1ba09b21f25c4939d87f0fa6e0e5b8b8529948ecdfdcd7949c8",
       "tests/test_translation.py": "adeeb404ea2d9c1342807d771a218631c651081d3a45a6085845aee117d57d1e",
+      "tests/test_translation_terms_d169.py": "b151458eb75528d77a2371a563c1f56ef265ae9dfedb4f9a79f12c0e5fd984b8",
       "tests/test_ui_batch_20261201.py": "c1ed0b3449b46957531d617860275d7c29201d02211817092b44f33eca3dec05",
       "tests/test_ui_reachability.py": "d962d25340e3d2cd0ee3464fa7c59427197097bbcbe53f4765ebf376d449ab5e",
       "tests/test_updater.py": "84477565255ec49dcf976184995d9f0edc8004225be0e51b19d642d868382bf7",
