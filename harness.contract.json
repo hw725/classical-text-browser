@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-a09d31c6",
-    "ts": "2026-12-02T18:14:34",
+    "request": "A-e74467c9",
+    "ts": "2026-12-02T18:47:39",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -596,7 +596,7 @@
       "tests/test_annotation_dict_llm.py": "c3d51c56e7b2b4ec0a653146de365cefccb885d24bbc683fe7965c71d1726a04",
       "tests/test_annotation_dict_match.py": "0a0cd1b73d943f2c1dbe97885f2a1fcae33b4dd929bf52863f0bb2a9ea6203e3",
       "tests/test_annotation_editor_js.py": "90163871cc81dbe00752ae11018dd6b0e22578837ad720da62cb2287d29ff407",
-      "tests/test_annotation_router_merge.py": "ba2cf4f379519e7601e80368532a5b25920c7da94e8f585aae02ea3e18762e09",
+      "tests/test_annotation_router_merge.py": "a3fada2a9e0f24b5fe2fe599c488c900eef63720d09211282944cd74dde88d53",
       "tests/test_annotation_router_part_and_type.py": "9946658d3b1a4f5d251d8db0c8fa14caedda603c396230afd3c0fd184f1a2931",
       "tests/test_anthropic_thinking_off.py": "c936e0e9077f88ed5c30a275ec437cf07c580da8a3c9cbe9657211d96cdfcf0c",
       "tests/test_asset_detector.py": "6cc93862873d60ab79e36bf2178a4768233207d04abeebd8a6b5e2e22c0d87b6",
@@ -718,7 +718,7 @@
       "tests/test_text_import_align.py": "b9148dbfeba8164db0969d1e0a70456470dda0202c1af001637286ac36541e3f",
       "tests/test_text_layer_pdf.py": "33f69bdf03f7f1ba09b21f25c4939d87f0fa6e0e5b8b8529948ecdfdcd7949c8",
       "tests/test_translation.py": "adeeb404ea2d9c1342807d771a218631c651081d3a45a6085845aee117d57d1e",
-      "tests/test_translation_terms_d169.py": "b151458eb75528d77a2371a563c1f56ef265ae9dfedb4f9a79f12c0e5fd984b8",
+      "tests/test_translation_terms_d169.py": "43e4ad4d4f2c736f536a197f1835d6d927587be3ff083b7207152ec6ad18913d",
       "tests/test_ui_batch_20261201.py": "c1ed0b3449b46957531d617860275d7c29201d02211817092b44f33eca3dec05",
       "tests/test_ui_reachability.py": "d962d25340e3d2cd0ee3464fa7c59427197097bbcbe53f4765ebf376d449ab5e",
       "tests/test_updater.py": "84477565255ec49dcf976184995d9f0edc8004225be0e51b19d642d868382bf7",
