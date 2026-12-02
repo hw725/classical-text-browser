@@ -278,7 +278,8 @@ def update_annotation(data: dict, block_id: str, annotation_id: str, updates: di
                 ann["annotator"]["draft_id"] = None
             # 확정한 주석을 사람이 고치거나 지금 확정했으면 그 시각이 《가장 최근 확정》이다(D-169)
             if "reviewed_at" not in updates and {"content", "dictionary", "status"} & set(updates):
-                _stamp_review(ann, force="annotator" not in updates)
+                by_llm = (updates.get("annotator") or {}).get("type") == "llm"
+                _stamp_review(ann, force=not by_llm)
             return ann
     return None
 

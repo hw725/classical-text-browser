@@ -233,6 +233,36 @@ def test_batch_keeps_manual_annotation_added_during_llm_wait(interp, monkeypatch
     assert "丙丁" in labels
 
 
+def test_batch_reuses_confirmed_general_meaning(interp, monkeypatch):
+    """일괄 생성이 저장하는 사전 뜻은 다른 쪽에서 확정한 일반 풀이다(D-169) — 수도 맞게 센다."""
+    _put_l4(interp, "main", 1, "b1")
+    _put_l6(interp, "main", 1, "b1")
+    # 2쪽의 다른 단위에 같은 표제어의 확정 일반 풀이가 있다
+    other = _llm_item("from_both")
+    other["status"] = "accepted"
+    other["dictionary"]["dictionary_meaning"] = "다른 기사에서 확정한 뜻"
+    other["dictionary"]["scope"] = "general"
+    other["dictionary"]["category"] = "Concept"
+    page2 = load_annotations(interp, "main", 2)
+    add_annotation(page2, "b9", other)
+    save_annotations(interp, "main", 2, page2)
+
+    async def fake(**kw):
+        return [_llm_item("from_both")]
+
+    monkeypatch.setattr(R, "generate_stage3_from_both", fake)
+    resp = asyncio.run(
+        R.api_dict_generate_batch("interp1", R.DictBatchRequest(pages=[1]), part_id="main")
+    )
+    assert isinstance(resp, dict), getattr(resp, "body", resp)
+    assert resp["errors"] == [] and resp["reused_terms"] == 1
+    saved = load_annotations(interp, "main", 1)
+    row = next(a for b in saved["blocks"] if b["block_id"] == "b1" for a in b["annotations"])
+    assert row["dictionary"]["dictionary_meaning"] == "다른 기사에서 확정한 뜻"
+    assert row["dictionary"]["category"] == "Concept" and row["type"] == "term"
+    assert "main 2쪽" in row["dictionary"]["notes"] and row["status"] == "draft"
+
+
 def test_stage_result_is_merged_not_duplicated(interp, monkeypatch):
     """다시 읽어 병합할 때 LLM 항목이 두 번 들어가면 안 된다."""
     _put_l4(interp, "main", 1, "b1")

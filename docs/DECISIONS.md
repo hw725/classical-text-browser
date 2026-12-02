@@ -10190,3 +10190,10 @@ Grammar 아님 · 사전 뜻 있음, 표제어마다 가장 최근 확정)으로
 《이 기사의 주석 사전 n개 · 검토 전 k개(참고) · 다른 기사에서 확정한 일반 풀이 m개》다(위 본문의 인용은 줄인 것).
 시험: `tests/test_translation_terms_d169.py::test_manual_confirmed_annotation_gets_review_stamp`·
 `::test_reuse_follows_category_and_skips_kept_dictionary`.
+
+**Codex 릴리스 리뷰에서 고친 것(2026-12-02, Critical 0 · Important 2 · Minor 1)**: ① 검토(reviewed)만 한 주석의 사전도
+다른 단위의 풀이로 바꾸지 않는다 — 처음에는 accepted만 건너뛰어, LLM이 그 주석의 id를 돌려주면 사람이 본 사전 뜻이 바뀌었다.
+② 《가장 최근에 고친 것》의 시각이 사전 가져오기 「덮어쓰기」와 화면 저장(annotator를 human으로 함께 보낸다)에서 찍히지
+않았다 — 둘 다 찍는다(LLM 단계 생성만 사람의 확정 시각을 그대로 둔다). ③ 일괄 생성 시험이 호출 글자 수만 세던 것을
+라우트를 실제로 돌려 저장된 사전 뜻을 보는 시험으로 바꿨다(`tests/test_annotation_router_merge.py::test_batch_reuses_confirmed_general_meaning`).
+남긴 것: 병합(`merge_annotations`)이 reviewed 주석의 사전을 LLM 결과로 바꾸는 것은 이번 변경 전부터의 동작이다(accepted만 지킨다).

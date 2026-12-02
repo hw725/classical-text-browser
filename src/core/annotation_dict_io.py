@@ -267,6 +267,9 @@ def import_dictionary(
                 existing_dict["source_references"] = list(entry.get("source_references", []))
                 existing_dict["related_terms"] = list(entry.get("related_terms", []))
                 existing_dict["notes"] = f"[{source_doc}에서 가져와 덮어씀]"
+                # 사람이 고른 덮어쓰기다 — 사람이 본 주석이면 《가장 최근에 고친 풀이》다(D-169)
+                if existing_headwords[headword].get("status") in ("reviewed", "accepted"):
+                    existing_headwords[headword]["reviewed_at"] = datetime.now().isoformat()
                 overwritten += 1
                 continue
 

@@ -179,8 +179,8 @@ def reuse_shared_terms(
     더하지 않는다 — 옛 판이 새 파일을 못 읽게 된다). 상태는 그대로다: 가져온 것도 검토 전이다.
 
     입력: generated — 병합 전 LLM 항목(L7 형식). **제자리에서 고친다.**
-        existing — 그 단위에 지금 저장된 주석. 확정했고 사전이 이미 있는 주석은 병합이 LLM 항목을
-            버리므로(사람 것을 덮지 않는다) 고치지도 세지도 않는다.
+        existing — 그 단위에 지금 저장된 주석. 사람이 본(reviewed·accepted) 주석에 사전이 있으면
+            그 사전은 이 단위에서 사람이 본 것이다 — 다른 단위의 풀이로 바꾸지 않고 세지도 않는다.
     출력: 풀이를 가져다 쓴 항목 수.
     """
     heads = [
@@ -199,7 +199,7 @@ def reuse_shared_terms(
     kept = {
         e.get("id")
         for e in existing or []
-        if e.get("status") == "accepted" and e.get("dictionary")
+        if e.get("status") in CONFIRMED_STATUSES and e.get("dictionary")
     }
     used = 0
     for a in generated:

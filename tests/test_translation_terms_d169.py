@@ -199,10 +199,7 @@ def test_generation_routes_apply_reuse_before_saving(tmp_path, monkeypatch):
     assert row["dictionary"]["dictionary_meaning"] == "나중 풀이"
     assert row["dictionary"]["contextual_meaning"] == "B에서"
     assert any(a["id"] == "ann_0000aa" for a in merged)
-    # 일괄 생성 라우트도 같은 함수를 부른다(배선 — 빠지면 일괄로 만든 것만 제각각이 된다)
-    import inspect
-
-    assert inspect.getsource(ann_router).count("reuse_shared_terms(") >= 2
+    # 일괄 생성은 test_annotation_router_merge.py::test_batch_reuses_confirmed_general_meaning
 
 
 def test_manual_confirmed_annotation_gets_review_stamp():
@@ -233,6 +230,11 @@ def test_manual_confirmed_annotation_gets_review_stamp():
         data, "A", ann["id"], {"dictionary": {"headword": "x"}, "annotator": {"type": "llm"}}
     )
     assert ann["reviewed_at"] == "2000-01-01T00:00:00"
+    # 화면의 저장은 annotator를 human으로 함께 보낸다 — 그것도 사람이 고친 것이다
+    update_annotation(
+        data, "A", ann["id"], {"dictionary": {"headword": "x"}, "annotator": {"type": "human"}}
+    )
+    assert ann["reviewed_at"] > "2026"
     update_annotation(data, "A", draft["id"], {"status": "accepted"})
     assert draft["reviewed_at"]
 
@@ -249,6 +251,12 @@ def test_reuse_follows_category_and_skips_kept_dictionary(tmp_path):
     kept = dict(b, status="accepted", dictionary=mine)
     used = reuse_shared_terms(interp, "vol1", 3, "B", [a, b], existing=[kept])
     assert used == 1
+    # 검토(reviewed)만 한 사전도 사람이 본 것이다 — 다른 기사의 풀이로 바꾸지 않는다
+    c = _ann("嗣後", status="draft", meaning="LLM 뜻 3")
+    c["id"] = "ann_0000b2"
+    seen = [dict(kept, status="reviewed")]
+    assert reuse_shared_terms(interp, "vol1", 3, "B", [c], existing=seen) == 0
+    assert c["dictionary"]["dictionary_meaning"] == "LLM 뜻 3"
     assert a["dictionary"]["category"] == "Concept" and a["type"] == "term"
     assert b["dictionary"]["dictionary_meaning"] == "LLM 뜻 2"
 
