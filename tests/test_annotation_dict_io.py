@@ -435,7 +435,9 @@ def test_import_overwrite_keeps_position_and_replaces_meaning():
         interp = _make_interp(Path(tmp))
         before = load_annotations(interp, "main", 1)
         old = next(
-            a for b in before["blocks"] for a in b["annotations"]
+            a
+            for b in before["blocks"]
+            for a in b["annotations"]
             if (a.get("dictionary") or {}).get("headword") == "王戎"
         )
         dict_data = {
@@ -446,7 +448,9 @@ def test_import_overwrite_keeps_position_and_replaces_meaning():
         assert result["overwritten"] == 1 and result["imported"] == 0
         after = load_annotations(interp, "main", 1)
         same = [
-            a for b in after["blocks"] for a in b["annotations"]
+            a
+            for b in after["blocks"]
+            for a in b["annotations"]
             if (a.get("dictionary") or {}).get("headword") == "王戎"
         ]
         assert len(same) == 1
@@ -522,3 +526,57 @@ if __name__ == "__main__":
     test_roundtrip()
     test_export_page_range()
     print("\n모든 테스트 통과!")
+
+
+def test_export_reads_parts_other_than_main():
+    """권 이름이 vol1인 문헌도 사전을 내보낸다(2026-12-02 실서고: 15개 항목이 0개로 보였다)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        interp = _make_interp(Path(tmp))
+        ann_dir = interp / "L7_annotation" / "main_text"
+        main_count = export_dictionary(interp, "d", "문서", "i")["statistics"]["total_entries"]
+        assert main_count > 0
+        for f in list(ann_dir.glob("main_page_*_annotation.json")):
+            f.rename(ann_dir / f.name.replace("main_page_", "vol1_page_", 1))
+        out = export_dictionary(interp, "d", "문서", "i")
+        assert out["statistics"]["total_entries"] == main_count
+        occ = [o for e in out["entries"] for o in e["occurrences"]]
+        assert occ and all(o["part_id"] == "vol1" for o in occ)
+        # 권을 정해 주면 그 권만 본다
+        assert export_dictionary(interp, "d", "문서", "i", part_id="main")["entries"] == []
+
+
+def test_merge_fills_empty_dictionary_of_accepted_annotation():
+    """확정한 주석에도 비어 있는 사전 칸은 채운다 — 표제·설명·상태는 그대로(2026-12-02)."""
+    from core.annotation_dict_llm import merge_annotations
+
+    dic = {"headword": "蒙求", "dictionary_meaning": "초학서"}
+    accepted = {
+        "id": "a1",
+        "status": "accepted",
+        "type": "book_title",
+        "content": {"label": "사람이 고친 표제", "description": "사람 설명"},
+        "dictionary": None,
+        "current_stage": "none",
+    }
+    kept = {
+        "id": "a2",
+        "status": "accepted",
+        "type": "term",
+        "content": {"label": "둘"},
+        "dictionary": {"headword": "사람이 쓴 사전"},
+    }
+    llm = [
+        {
+            "id": "a1",
+            "dictionary": dic,
+            "content": {"label": "LLM 표제"},
+            "type": "term",
+            "generation_history": [{"stage": "from_both"}],
+        },
+        {"id": "a2", "dictionary": {"headword": "LLM 사전"}, "generation_history": []},
+    ]
+    out = {a["id"]: a for a in merge_annotations([accepted, kept], llm, "from_both")}
+    assert out["a1"]["dictionary"] == dic and out["a1"]["current_stage"] == "from_both"
+    assert out["a1"]["content"]["label"] == "사람이 고친 표제" and out["a1"]["type"] == "book_title"
+    assert out["a1"]["status"] == "accepted" and len(out["a1"]["generation_history"]) == 1
+    assert out["a2"]["dictionary"] == {"headword": "사람이 쓴 사전"}

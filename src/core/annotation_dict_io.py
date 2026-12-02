@@ -24,7 +24,7 @@ def export_dictionary(
     doc_id: str,
     doc_title: str,
     interp_id: str,
-    part_id: str = "main",
+    part_id: str | None = None,
     page_range: tuple[int, int] | None = None,
 ) -> dict:
     """해석 저장소의 L7 사전형 주석을 독립 사전 JSON으로 내보낸다.
@@ -35,34 +35,49 @@ def export_dictionary(
         doc_id — 문서 식별자.
         doc_title — 문서 제목 (사람이 읽기 위한 용도).
         interp_id — 해석 식별자.
-        part_id — 권 식별자 (기본: "main").
+        part_id — 권 식별자. None(기본)이면 **모든 권**을 모은다.
         page_range — 페이지 범위 (start, end). None이면 전체.
     출력: 독립 사전 JSON dict.
+
+    왜 기본이 《모든 권》인가(2026-12-02):
+        예전 기본값은 "main"이었고 라우트가 권을 넘기지 않았다. 권 이름이 vol1인 문헌은
+        주석 파일이 `vol1_page_…`라 한 장도 안 읽혀, 사전형 주석을 다 만들고도
+        「번역에 보내기」가 《보낼 사전 항목이 없습니다》로 멈췄다(실서고 15개 항목).
     """
     interp_path = Path(interp_path).resolve()
 
-    # 페이지 범위 결정
+    # (권, 쪽) 목록 결정
     # 왜 이렇게 하는가:
-    #   L7 annotation 파일은 페이지별로 존재한다.
-    #   page_range가 없으면 디렉토리를 스캔하여 모든 페이지를 수집.
+    #   L7 annotation 파일은 `{권}_page_{쪽}_annotation.json`으로 쪽마다 있다.
+    #   디렉터리를 훑어 실제로 있는 파일만 모은다.
     ann_dir = interp_path / "L7_annotation" / "main_text"
-    if page_range:
-        pages = list(range(page_range[0], page_range[1] + 1))
-    elif ann_dir.exists():
-        pages = sorted(
-            _extract_page_num(f.name)
-            for f in ann_dir.glob(f"{_safe_part(part_id)}_page_*_annotation.json")
-            if _extract_page_num(f.name) is not None
+    targets: list[tuple[str, int]] = []
+    if ann_dir.exists():
+        pattern = (
+            f"{_safe_part(part_id)}_page_*_annotation.json"
+            if part_id is not None
+            else "*_page_*_annotation.json"
         )
-    else:
-        pages = []
+        for f in ann_dir.glob(pattern):
+            page_num = _extract_page_num(f.name)
+            if page_num is None:
+                continue
+            part = f.name.split("_page_")[0]
+            try:
+                _safe_part(part)
+            except Exception:
+                continue  # 권 이름으로 쓸 수 없는 파일은 건너뛴다
+            if page_range and not (page_range[0] <= page_num <= page_range[1]):
+                continue
+            targets.append((part, page_num))
+    targets.sort()
 
     # 모든 페이지에서 사전 항목 수집
     entries = []
     by_type: dict[str, int] = {}
 
-    for page_num in pages:
-        data = load_annotations(interp_path, part_id, page_num)
+    for part, page_num in targets:
+        data = load_annotations(interp_path, part, page_num)
         for block in data.get("blocks", []):
             for ann in block.get("annotations", []):
                 # dictionary가 있는 주석만 내보내기
@@ -84,7 +99,7 @@ def export_dictionary(
                     "notes": dictionary.get("notes"),
                     "occurrences": [
                         {
-                            "part_id": part_id,
+                            "part_id": part,
                             "page_number": page_num,
                             "block_id": block["block_id"],
                             "start": ann["target"]["start"],

@@ -10050,3 +10050,18 @@ v2.5 가중치로 `/punctuate` 200 — 첫 호출 100초(모델 적재), 둘째 
 5. 시험: `tests/test_composition_redesign_d167.py`(서버 12), `tests/test_composition_list_js.py`(화면이 만든 저장 요청을 진짜
    apply에 보내 숫자가 화면과 같은지), `tests/test_ui_batch_20261201.py::test_reset_is_auto_only_and_reloads`. 사이드바
    `_shiftBoundary`(B-025)·카드 중복(D-166)·옛 리셋 시험은 그 코드와 함께 지웠다.
+
+### 덧붙임(2026-12-02) — 「LLM에게 맡기기」 칸
+사용자 요청: LLM에게 규칙을 찾게 하는 길과 규칙을 알려 주고 나누게 하는 길은 목록 가까이에 한 칸 남겨 둔다. 4항에서 두 기능을
+유지했지만 접힌 「나누는 방식」 ①과 「더 묻기」 창 안이라 찾을 수 없었다. 목록 바로 아래 접힌 칸 「LLM에게 맡기기」에 글 칸 하나와
+단추 둘(「규칙 찾게 하기」 = 표제 어휘·시작 표지 묻기, 「알려 주고 나누게 하기」 = 구조를 통째로 묻기 → 후보 보기)을 두었다.
+**새 저장 길은 없다** — 기존 함수를 부르고 결과는 ②·③에 서며 저장은 ③ 「적용」이다. 칸을 열면 보낼 크기(행·글자·호출 수)를
+먼저 보인다(dry_run). 시험: `tests/test_composition_llm_slot_js.py`.
+
+### 덧붙임(2026-12-02) — 주석 사전 「번역에 보내기」가 0개를 보내던 것
+두 겹이었다. ① `export_dictionary`의 권 기본값이 `"main"`이고 라우트가 권을 넘기지 않아, 권 이름이 `vol1`인 문헌은 주석 파일
+(`vol1_page_…`)을 한 장도 읽지 않았다 — 기본을 《모든 권》으로 바꿨다. ② 「AI 태깅 → 확정 → 일괄 사전 생성」을 거치면
+`merge_annotations`가 확정(accepted) 주석에 사전을 **이력에만** 넣고 `dictionary`는 null로 두었다(실서고 2쪽: 주석 118건 모두 dictionary=null,
+사전은 `generation_history[].dictionary_snapshot`에만). 확정은 표제·설명을 본 것이지 사전을 본 것이 아니므로, **비어 있는**
+사전 칸은 채우고 표제·설명·유형·상태와 이미 있는 사전은 그대로 둔다. 시험: `tests/test_annotation_dict_io.py`
+(`test_export_reads_parts_other_than_main`·`test_merge_fills_empty_dictionary_of_accepted_annotation`).

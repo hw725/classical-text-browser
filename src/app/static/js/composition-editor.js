@@ -98,6 +98,13 @@ function _bindCompEvents() {
   // LLM 진입점 — 「말로 넣기」와 「더 묻기」 창. 창에서 무엇을 물을지 고른다
   const llmBtn = document.getElementById("comp-llm-btn");
   if (llmBtn) llmBtn.addEventListener("click", _openLlmModal);
+  // 「LLM에게 맡기기」 칸 (2026-12-02) — 같은 두 길을 목록 바로 아래에서
+  const slot = document.getElementById("comp-llm-slot");
+  if (slot) slot.addEventListener("toggle", () => slot.open && _openLlmSlot());
+  const slotRules = document.getElementById("comp-llm-slot-rules");
+  if (slotRules) slotRules.addEventListener("click", () => _runLlmSlot("rules"));
+  const slotSplit = document.getElementById("comp-llm-slot-split");
+  if (slotSplit) slotSplit.addEventListener("click", () => _runLlmSlot("split"));
   const llmRun = document.getElementById("comp-llm-run");
   if (llmRun) llmRun.addEventListener("click", _runLlmModal);
   for (const id of ["comp-llm-close", "comp-llm-cancel"]) {
@@ -930,6 +937,87 @@ async function _askLlmStructure() {
     }
   } catch (e) {
     if (out) out.textContent = `실패: ${e.message}`;
+  }
+}
+
+/**
+ * 「LLM에게 맡기기」 칸을 열 때: ①의 글을 가져오고, 보낼 크기를 미리 보인다(실행 게이트는 도구 층에 —
+ * 「더 묻기」 창과 같은 dry_run). 입력·출력: 없음.
+ *
+ * 왜 이 칸이 있나(2026-12-02 사용자 요청): D-167에서 편성 화면을 「경계 목록」 하나로 줄이며 LLM 두 길
+ * (규칙 찾기 · 알려 주고 나누기)이 접힌 「나누는 방식」 ①과 「더 묻기」 창 안으로 들어가 보이지 않았다.
+ * 새 저장 길은 만들지 않는다 — 기존 함수(_suggestRules·_askLlmPatterns·_askLlmStructure)를 부르고
+ * 결과는 ②·③에 선다. 저장은 ③ 「적용」 하나다.
+ */
+async function _openLlmSlot() {
+  const box = document.getElementById("comp-llm-slot-say");
+  const say = document.getElementById("comp-llm-say");
+  if (box && say && !box.value.trim() && say.value.trim()) box.value = say.value;
+  const size = document.getElementById("comp-llm-slot-size");
+  if (!size || !viewerState.docId || !viewerState.partId) return;
+  size.textContent = "보낼 크기를 재는 중…";
+  try {
+    const res = await fetch(`/api/documents/${encodeURIComponent(viewerState.docId)}/segmentation/structure/llm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ part_id: viewerState.partId, dry_run: true }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+    size.textContent = `나누게 하기는 권 전문 ${d.lines}행 · ${Number(d.chars).toLocaleString()}자 · 호출 ${d.calls}번 (규칙 찾기는 표본만)`;
+  } catch (e) {
+    size.textContent = `크기 못 잼: ${e.message}`;
+  }
+}
+
+/**
+ * 「규칙 찾게 하기」(kind="rules") · 「알려 주고 나누게 하기」(kind="split").
+ * 칸의 글을 ①에 옮긴 뒤 기존 함수를 부르고, 「나누는 방식」을 펴 결과 자리(②·③)를 보인다.
+ */
+async function _runLlmSlot(kind) {
+  const out = document.getElementById("comp-llm-slot-out");
+  const btns = ["comp-llm-slot-rules", "comp-llm-slot-split"].map((id) => document.getElementById(id));
+  const tell = (t) => {
+    if (out) out.textContent = t;
+  };
+  if (!viewerState.docId || !viewerState.partId) {
+    tell("문헌과 권을 먼저 고르세요.");
+    return;
+  }
+  const box = document.getElementById("comp-llm-slot-say");
+  const say = document.getElementById("comp-llm-say");
+  if (box && say) say.value = box.value; // 세 함수가 모두 ①의 글(_llmReferenceText)을 읽는다
+  btns.forEach((b) => b && (b.disabled = true));
+  try {
+    if (!_signalsCurrent()) {
+      tell("전문을 세는 중…");
+      await _startFlow();
+      if (!_signalsCurrent()) {
+        tell("전문을 세지 못했습니다.");
+        return;
+      }
+    }
+    const more = document.getElementById("comp-list-more");
+    if (kind === "rules") {
+      tell("표본을 모델에 보내는 중… (표제 어휘 → 시작 표지)");
+      await _suggestRules();
+      await _askLlmPatterns();
+      const a = document.getElementById("comp-rules-suggest-out")?.textContent || "";
+      const b = document.getElementById("comp-llm-pattern-out")?.textContent || "";
+      tell(`${[a, b].filter(Boolean).join(" / ")} — 아래 ②에서 확인하고 「후보 보기」 → 「적용」`);
+      if (more) more.open = true;
+      document.getElementById("comp-signals")?.scrollIntoView({ block: "nearest" });
+    } else {
+      tell("권 전문을 모델에 보내는 중… (묶음마다 한 번씩 부릅니다)");
+      await _askLlmStructure();
+      await _proposeBoundaries();
+      const b = document.getElementById("comp-llm-pattern-out")?.textContent || "";
+      tell(`${b} — 아래 ③에서 체크를 확인하고 「적용」`);
+      if (more) more.open = true;
+      document.getElementById("comp-step-list")?.scrollIntoView({ block: "nearest" });
+    }
+  } finally {
+    btns.forEach((b) => b && (b.disabled = false));
   }
 }
 

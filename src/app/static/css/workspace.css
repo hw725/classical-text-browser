@@ -8440,6 +8440,10 @@ select.prop-level { max-width: 4.6em; }
 .comp-lrow-rename { flex: 1; font-size: 12px; }
 .comp-list-help { font-size: 10px; color: var(--text-muted, #777); }
 .comp-list-more > summary { cursor: pointer; font-size: 11px; color: var(--text-muted, #666); }
+.comp-llm-slot > summary { cursor: pointer; font-size: 11px; color: var(--text-muted, #666); }
+.comp-llm-slot-body { padding: 4px 6px; display: flex; flex-direction: column; gap: 4px; }
+.comp-llm-slot-body textarea { width: 100%; box-sizing: border-box; font-size: 11px; resize: vertical; }
+.comp-llm-slot-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .comp-list-more-body { padding: 4px 6px; font-size: 11px; }
 .comp-list-more-body p { margin: 0 0 6px; }
 .comp-list-more-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
