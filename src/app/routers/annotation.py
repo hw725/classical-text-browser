@@ -83,6 +83,7 @@ from core.safe_path import check_part_id as _safe_part
 from core.safe_path import check_repo_id as _safe_repo
 from core.safe_path import relative_to_root
 from core.translation import load_translations
+from core.translation_terms import reuse_shared_terms
 
 logger = logging.getLogger(__name__)
 
@@ -550,6 +551,8 @@ def _merge_generated_into_page(
         《다시 읽기 → 병합 → 저장》 사이에 다른 요청이 끼어들 수 없다. 그래서 (나)로 충분하고
         더 단순하다. 이 함수 안에 await를 넣게 되면 그때 (가)로 올린다.
     """
+    # 다른 기사에서 이미 확정한 일반 풀이가 있는 말은 그 풀이를 쓴다(D-169 덧붙임)
+    reuse_shared_terms(interp_path, part_id, page_num, block_id, generated)
     fresh = load_annotations(interp_path, part_id, page_num)
     current = _get_block_annotations(fresh, block_id)
     merged = merge_annotations(current, generated, stage)
@@ -1223,7 +1226,12 @@ async def api_dict_generate_batch(
                 )
 
         # 각 페이지별 블록에 대해 Stage 3 실행
-        total_results = {"pages_processed": 0, "total_annotations": 0, "errors": []}
+        total_results = {
+            "pages_processed": 0,
+            "total_annotations": 0,
+            "reused_terms": 0,  # 다른 기사의 확정 풀이를 그대로 쓴 수(D-169 덧붙임)
+            "errors": [],
+        }
 
         for page_num in pages:
             try:
@@ -1270,6 +1278,9 @@ async def api_dict_generate_batch(
 
                 fresh = load_annotations(interp_path, part_id, page_num)
                 for block_id, generated in page_results.items():
+                    total_results["reused_terms"] += reuse_shared_terms(
+                        interp_path, part_id, page_num, block_id, generated
+                    )
                     merged = merge_annotations(
                         _get_block_annotations(fresh, block_id), generated, "from_both"
                     )

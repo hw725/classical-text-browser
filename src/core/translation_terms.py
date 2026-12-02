@@ -71,7 +71,13 @@ def _own_terms(interp_path: Path, part_id: str, page: int, block_id: str, text: 
 
 
 def _shared_terms(
-    interp_path: Path, part_id: str, page: int, block_id: str, text: str, skip: set[str]
+    interp_path: Path,
+    part_id: str,
+    page: int,
+    block_id: str,
+    text: str,
+    skip: set[str],
+    limit: int | None = SHARED_LIMIT,
 ) -> list[dict]:
     """같은 문헌 다른 단위의 일반 풀이. 표제어마다 가장 최근에 확정한 것 하나.
 
@@ -117,7 +123,7 @@ def _shared_terms(
                 best[head] = (stamp, _row(a, d, meaning, origin))
     # 글에 먼저 나오는 말부터 — 상한에 걸려도 앞쪽 말이 남는다
     rows = sorted((r for _, r in best.values()), key=lambda r: text.index(r["headword"]))
-    return rows[:SHARED_LIMIT]
+    return rows[:limit] if limit else rows
 
 
 def collect_translation_terms(
@@ -144,3 +150,58 @@ def format_term_rows(rows: list[dict]) -> str:
         cat = f" [{r['category']}]" if r["category"] else ""
         lines.append(f"- {r['headword']}{reading}{cat}: {r['meaning']}")
     return "\n".join(dict.fromkeys(lines))
+
+
+REUSE_NOTE = (
+    "같은 문헌의 다른 기사({where})에서 확정한 일반 풀이를 가져왔습니다 — "
+    "사전 뜻은 그대로, 문맥 뜻만 이 기사의 것입니다."
+)
+
+
+def reuse_shared_terms(
+    interp_path: str | Path, part_id: str, page: int, block_id: str, generated: list[dict]
+) -> int:
+    """LLM이 방금 만든 사전 항목 중, 다른 단위에서 이미 확정한 일반 풀이가 있는 말은 그 풀이를 쓴다.
+
+    왜: 같은 말의 사전을 기사마다 새로 만들면 풀이가 조금씩 달라지고, 나중에 사람이 같은 말끼리
+    찾아 맞춰야 한다. 만들 때 맞춰 두면 그 일이 생기지 않는다(D-169 덧붙임). 고르는 규칙은
+    번역과 같다(_shared_terms — general · 확정 · Grammar 아님 · 사전 뜻 있음, 가장 최근 확정).
+
+    바꾸는 것: 사전 뜻·독음(있을 때)·범주·범위(general). **문맥 뜻과 학술 해설은 그대로** —
+    이 기사에 맞게 방금 쓴 것이다. 메모(notes)에 어디서 가져왔는지 적는다(스키마에 표지 칸을
+    더하지 않는다 — 옛 판이 새 파일을 못 읽게 된다). 상태는 그대로다: 가져온 것도 검토 전이다.
+
+    입력: generated — 병합 전 LLM 항목(L7 형식). **제자리에서 고친다.**
+    출력: 풀이를 가져다 쓴 항목 수.
+    """
+    heads = [
+        (a.get("dictionary") or {}).get("headword")
+        for a in generated
+        if isinstance(a, dict) and a.get("dictionary")
+    ]
+    heads = [h for h in heads if h]
+    if not heads:
+        return 0
+    # 표제어를 이어 붙인 글을 주어 《이 말들 가운데》로 찾는다 — 규칙을 한 벌만 두려는 것이다
+    rows = _shared_terms(
+        Path(interp_path), part_id, page, block_id, "\n".join(heads), set(), limit=None
+    )
+    by_head = {r["headword"]: r for r in rows}
+    used = 0
+    for a in generated:
+        d = a.get("dictionary") if isinstance(a, dict) else None
+        row = by_head.get((d or {}).get("headword"))
+        if not row:
+            continue
+        d["dictionary_meaning"] = row["meaning"]
+        if row["reading"]:
+            d["headword_reading"] = row["reading"]
+        if row["category"]:
+            d["category"] = row["category"]
+        d["scope"] = "general"
+        o = row["origin"]
+        note = REUSE_NOTE.format(where=f"{o['part_id']} {o['page']}쪽")
+        if note not in (d.get("notes") or ""):
+            d["notes"] = f"{d['notes']}\n{note}" if d.get("notes") else note
+        used += 1
+    return used

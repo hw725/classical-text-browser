@@ -15,14 +15,18 @@ from __future__ import annotations
 
 import json
 
-from core.translation_terms import collect_translation_terms
+from core.translation_terms import collect_translation_terms, reuse_shared_terms
 from tests.js_harness import run_js
 
 
 def _ann(head, *, scope="general", status="accepted", category="Concept", at="2026-12-01T10:00:00",
          meaning=None, ctx=None):
     return {
-        "id": f"ann_{head}_{at[-8:]}",
+        "id": f"ann_{abs(hash((head, at, scope, status))) % 0xFFFFFF:06x}",
+        "target": {"start": 0, "end": 1},
+        "type": "term",
+        "content": {"label": head, "description": "", "references": []},
+        "annotator": {"type": "llm", "model": None, "draft_id": None},
         "status": status,
         "reviewed_at": at,
         "dictionary": {
@@ -150,6 +154,55 @@ def test_dry_run_returns_terms_without_calling_a_model(tmp_path, monkeypatch):
     got = asyncio.run(reading.api_llm_translation(body))
     assert got["dry_run"] is True
     assert [r["headword"] for r in got["terms"]["shared"]] == ["嗣後"]
+
+
+def test_dictionary_generation_reuses_confirmed_general_meaning(tmp_path):
+    """사전을 만들 때 다른 기사의 확정 일반 풀이가 있으면 사전 뜻은 그것, 문맥 뜻은 새것."""
+    interp = _library(tmp_path)
+    generated = [
+        _ann("嗣後", status="draft", meaning="LLM이 새로 쓴 뜻", ctx="B 기사에서의 뜻"),
+        # 저쪽(A 기사)의 續蒙求는 《이 글에서만》이라 가져오지 않는다
+        _ann("續蒙求", status="draft", meaning="LLM의 속몽구", ctx="B의 속몽구"),
+        _ann("新語", status="draft", meaning="처음 보는 말"),
+        {"id": "x", "status": "draft", "dictionary": None},  # 사전이 없는 항목도 섞여 온다
+    ]
+    generated[1]["dictionary"]["scope"] = None
+    used = reuse_shared_terms(interp, "vol1", 3, "B", generated)
+    assert used == 1
+    d = generated[0]["dictionary"]
+    assert d["dictionary_meaning"] == "나중 풀이"  # 가장 최근에 확정한 사전 뜻
+    assert d["contextual_meaning"] == "B 기사에서의 뜻"  # 문맥 뜻은 이 기사의 것 그대로
+    assert d["scope"] == "general" and "vol1 5쪽" in d["notes"]
+    assert generated[0]["status"] == "draft"  # 가져온 것도 검토 전이다
+    assert generated[1]["dictionary"]["dictionary_meaning"] == "LLM의 속몽구"
+    assert generated[1]["dictionary"]["scope"] is None
+    assert generated[2]["dictionary"]["dictionary_meaning"] == "처음 보는 말"
+    # 다시 돌려도 메모가 겹쳐 쌓이지 않는다
+    reuse_shared_terms(interp, "vol1", 3, "B", generated)
+    assert d["notes"].count("가져왔습니다") == 1
+
+
+def test_generation_routes_apply_reuse_before_saving(tmp_path, monkeypatch):
+    """단계별 생성의 저장 길이 재사용을 거친다 — 저장된 파일에 다른 기사의 사전 뜻이 들어간다."""
+    from app.routers import annotation as ann_router
+    from core.annotation import load_annotations
+
+    interp = _library(tmp_path)
+    generated = [_ann("嗣後", status="draft", meaning="LLM이 새로 쓴 뜻", ctx="B에서")]
+    generated[0]["id"] = "ann_0000aa"
+    merged = ann_router._merge_generated_into_page(interp, "vol1", 3, "B", generated, "from_both")
+    saved = load_annotations(interp, "vol1", 3)
+    row = next(
+        a for b in saved["blocks"] if b["block_id"] == "B" for a in b["annotations"]
+        if a["id"] == "ann_0000aa"
+    )
+    assert row["dictionary"]["dictionary_meaning"] == "나중 풀이"
+    assert row["dictionary"]["contextual_meaning"] == "B에서"
+    assert any(a["id"] == "ann_0000aa" for a in merged)
+    # 일괄 생성 라우트도 같은 함수를 부른다(배선 — 빠지면 일괄로 만든 것만 제각각이 된다)
+    import inspect
+
+    assert inspect.getsource(ann_router).count("reuse_shared_terms(") >= 2
 
 
 SETUP = """
