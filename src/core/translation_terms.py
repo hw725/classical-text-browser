@@ -32,7 +32,7 @@ from core.annotation_dict_llm import TYPE_FOR_CATEGORY
 # 다른 단위에서 넘겨받는 풀이의 상한 — 긴 기사에 흔한 말이 많아도 프롬프트가 원문보다 길어지지 않게
 SHARED_LIMIT = 40
 CONFIRMED_STATUSES = ("reviewed", "accepted")
-_FILE_RE = re.compile(r"^(?P<part>.+)_page_(?P<page>\d+)_annotation\.json$")
+_FILE_RE = re.compile(r"^(?P<part>.+)_page_(?P<page>\d+)_annotation\.json\Z")
 
 
 def _row(a: dict, d: dict, meaning: str, origin: dict | None = None) -> dict:
