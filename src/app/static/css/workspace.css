@@ -7721,13 +7721,22 @@ button.mode-tab {
 }
 #comp-batch-count { font-weight: 600; margin-right: 2px; }
 /* 붙박이 발(「적용」 줄)이 마지막 행을 덮는다 — 목록 끝에 발 높이만큼 여백을 두고, 도구는 발 위로 굴려 보인다(2026-09-11 실측: 720px 창에서 둘째 행이 발 아래였다) */
-#comp-propose-list { padding-bottom: 44px; }
 #comp-batch-tools { scroll-margin-bottom: 48px; scroll-margin-top: 36px; }
 /* 저장된 경계 행 — 새 후보와 눈으로 갈린다 */
 .comp-propose-row.is-current { background: rgba(45, 106, 79, 0.06); }
 .prop-reason.current { background: rgba(45, 106, 79, 0.15); color: #2d6a4f; }
-.comp-apply-foot { position: sticky; bottom: 0; z-index: 2; background: var(--bg-primary, #fff); padding: 6px 0 2px; border-top: 1px solid var(--border); }
-.comp-propose-row.is-selected { background: var(--selected-bg, rgba(60, 120, 200, 0.12)); box-shadow: inset 2px 0 0 var(--accent, #4a7bd0); }
+/* 고르는 중 (D-168) — 옛 ③이 「경계 목록」 자리로 왔다. 저장된 목록(.comp-list-rows)과 같은 높이로 굴린다.
+   새로 설 줄(체크된 새 후보)은 초록, 없어질 줄(체크를 뺀 저장 경계)은 줄 그음 — 옛 미리 보기의 표시를 잇는다.
+   고른 줄(.is-selected)의 띠와 배경은 아래 규칙이 뒤에 와서 그 위에서도 보인다. */
+.comp-review { border-top: 1px solid var(--border, #ddd); font-size: 11px; }
+.comp-review-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 6px 2px; }
+.comp-review #comp-propose-list { max-height: 46vh; overflow-y: auto; padding-bottom: 8px; }
+.comp-propose-row.is-new { background: rgba(46, 160, 67, 0.10); }
+.comp-propose-row.is-drop .prop-title { text-decoration: line-through; color: #b33; }
+#comp-apply-note { color: #b36b00; }
+/* 후보 행도 경계 목록과 같은 색 규칙(2026-12-02) — 마우스오버가 없었다 */
+.comp-propose-row:hover { background: color-mix(in srgb, var(--accent, #4a7bd0) 26%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent, #4a7bd0) 55%, transparent); }
+.comp-propose-row.is-selected { background: color-mix(in srgb, var(--accent, #4a7bd0) 40%, transparent); box-shadow: inset 3px 0 0 var(--accent, #4a7bd0); }
 .prop-lvl { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
 .prop-goto { cursor: pointer; text-decoration: underline dotted; }
 .comp-propose-head {
@@ -8422,17 +8431,20 @@ select.prop-level { max-width: 4.6em; }
 .comp-list-empty { padding: 10px 4px; color: var(--text-muted, #777); }
 .comp-lrow { display: flex; align-items: center; gap: 6px; padding: 2px 4px; cursor: pointer;
   border-bottom: 1px solid var(--border-light, #eee); }
-.comp-lrow:hover { background: var(--bg-hover, rgba(0, 0, 0, 0.04)); }
-.comp-lrow.is-selected { background: var(--accent-soft, #e6f0ff); }
+/* 마우스오버·고른 줄 (2026-12-02 사용자 지적: 잘 안 보인다). 예전에는 정의되지 않은 토큰(--bg-hover·
+   --accent-soft)의 대체값을 써서, 어두운 테마에서 마우스오버는 검정 4%라 보이지 않고 고른 줄은 밝은 하늘색 위
+   밝은 글씨가 되었다. 테마의 --accent를 섞어 두 테마 모두에서 보이게 하고, 고른 줄은 왼쪽 띠로도 표시한다 —
+   고르는 중의 《새》(초록)·《없어짐》(줄 그음) 줄 위에서도 고른 것이 가려지지 않도록. */
+.comp-lrow { box-shadow: inset 3px 0 0 transparent; }
+.comp-lrow:hover { background: color-mix(in srgb, var(--accent, #4a7bd0) 26%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent, #4a7bd0) 55%, transparent); }
+.comp-lrow.is-selected {
+  background: color-mix(in srgb, var(--accent, #4a7bd0) 40%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent, #4a7bd0);
+}
+.comp-lrow.is-selected:hover { background: color-mix(in srgb, var(--accent, #4a7bd0) 46%, transparent); }
 .comp-lrow-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comp-lrow-where { flex: none; font-size: 10px; color: var(--text-muted, #777); }
 .comp-lrow-mark { flex: none; font-size: 10px; padding: 0 4px; border-radius: 6px; background: var(--bg-secondary, #eee); }
-.comp-lrow.is-new { background: rgba(46, 160, 67, 0.10); }
-.comp-lrow.is-new .comp-lrow-mark { background: rgba(46, 160, 67, 0.25); }
-.comp-lrow.is-drop .comp-lrow-title { text-decoration: line-through; color: #b33; }
-.comp-lrow.is-drop .comp-lrow-mark { background: rgba(200, 50, 50, 0.18); }
-.comp-lrow.is-off { opacity: 0.5; }
-.comp-lrow.is-drop.is-off .comp-lrow-title { text-decoration: none; color: inherit; }
 .comp-lrow-tools { flex: none; display: none; gap: 1px; }
 .comp-lrow:hover .comp-lrow-tools, .comp-lrow.is-selected .comp-lrow-tools { display: inline-flex; }
 .comp-lrow-tools button { font-size: 11px; padding: 0 3px; border: none; background: transparent; cursor: pointer; }

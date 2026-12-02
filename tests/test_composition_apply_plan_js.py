@@ -4,7 +4,7 @@
   - 《바뀐 것》은 **체크한 행**에서 나온다. 저장된 경계가 없을 때 판정의 확신 후보(accept)를 세던
     옛 식은, 애매한 후보(escalate)를 「판정 들이기」·손으로 체크하면 《새로 잡히는 자리 27》인데
     「적용」은 45개를 쓰는 어긋남을 냈다(headless 확인).
-  - 미리 보기 숫자 == 실제 서버가 쓴 수. 화면 함수 `_planApply`의 구간을 **진짜 apply 라우트**에
+  - 미리 보기 숫자 == 실제 서버가 쓴 수. 화면 함수 `_planApply`의 계획을 **진짜 apply 라우트**에
     보내 `new`·`removed`가 미리 보기와 같은지 본다 — 저장된 경계가 (a) 없을 때 (b) 있고 일부 체크를
     뺐을 때(+ 깊이만 바꾼 행, 「(앞부분)」 구간).
   - 가림(2차 아니오 숨기기)은 표시일 뿐 — 체크만 같으면 숫자가 같다.
@@ -58,6 +58,7 @@ def _apply(client, part_id, plan):  # noqa: F811
             "spans": plan["spans"],
             "replace": "listed",
             "drop": plan["drop"],
+            "levels": plan.get("levels") or None,
         },
     )
     assert r.status_code == 200, r.text
@@ -118,16 +119,21 @@ def test_preview_matches_apply_with_saved_boundaries_some_unchecked(client, tmp_
       const saved = data.proposals.filter((p) => p.boundary_id && p.kind !== "front");
       // 체크 해제 → 지움. 첫 행은 피한다: 빼면 「(앞부분)」이 같은 자리에 서서 남는다
       proposeState.checked.delete(_propKey(saved[1]));
-      proposeState.levels.set(_propKey(saved[2]), 3);            // 깊이만 바꿈 → 서버는 새로 세운다
+      proposeState.levels.set(_propKey(saved[2]), 3);  // 깊이만 바꿈 → 제자리에서 고친다(D-168)
       const extra = data.proposals.find((p) => !p.boundary_id);  // 저장 안 된 후보 하나 더 체크
       if (extra) proposeState.checked.add(_propKey(extra));
       const plan = _planApply(data, proposeState.checked, compState.currentBoundaries);
-      console.log(JSON.stringify({ spans: plan.spans, drop: plan.drop, added: plan.added.length,
-        removed: plan.removed.length }));
+      console.log(JSON.stringify({ spans: plan.spans, drop: plan.drop, levels: plan.levels,
+        added: plan.added.length, removed: plan.removed.length, releveled: plan.releveled,
+        extra: extra ? 1 : 0 }));
     """
     data2.setdefault("stats", {})
     got = _plan(tmp_path, data2, saved, body)
-    assert got["removed"] == 1 and got["added"] >= 1
+    # 깊이만 바꾼 줄은 《새로 세움》이 아니다 — 예전에는 새 경계가 하나 더 서고 옛 깊이가 남았다.
+    # 새로 서는 것은 따로 체크한 후보(있으면 하나)뿐이다.
+    assert got["removed"] == 1 and got["added"] == got["extra"]
+    assert len(got["releveled"]) == 1 and got["releveled"][0]["to"] == 3
+    (moved_id,) = got["levels"]
     # dry_run 숫자(확인창)도 같아야 한다
     r = client.post(
         "/api/documents/d1/segmentation/apply",
@@ -136,14 +142,19 @@ def test_preview_matches_apply_with_saved_boundaries_some_unchecked(client, tmp_
             "spans": got["spans"],
             "replace": "listed",
             "drop": got["drop"],
+            "levels": got["levels"],
             "dry_run": True,
         },
     )
     assert r.json()["would_create"] == got["added"] and r.json()["removed"] == got["removed"]
+    assert r.json()["releveled"] == 1
     res = _apply(client, part_id, got)
     assert res["new"] == got["added"] and res["removed"] == got["removed"]
-    after = client.get(f"/api/documents/d1/boundaries?part_id={part_id}").json()["total"]
-    assert after == len(saved) + got["added"] - got["removed"]
+    assert res["releveled"] == 1
+    rows = client.get(f"/api/documents/d1/boundaries?part_id={part_id}").json()
+    assert rows["total"] == len(saved) + got["added"] - got["removed"]
+    # 같은 id가 새 깊이로 남는다 — 그 단위에 단 표점·번역·주석이 따라온다
+    assert next(b for b in rows["boundaries"] if b["id"] == moved_id)["level"] == 3
 
 
 def test_hiding_second_no_does_not_change_preview(tmp_path):

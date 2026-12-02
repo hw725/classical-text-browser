@@ -8,13 +8,18 @@
  * 3단계(같은 날): 옛 ①②③은 「나누는 방식」 펼침 안으로 옮겼고, 「단위 손보기」 구역과 사이드바의
  * 고치기 도구·「자동 트리」는 걷어냈다 — 쪼개기는 줄 도구 ✂, 리셋은 「처음부터 다시」가 맡는다.
  *
- * 두 가지 모드:
- *   보통 — 목록에서 고친 것(깊이·시작 줄·제목·지우기)은 바로 저장된다(서버 `boundaries/batch`, 한 번 커밋).
- *   미리 보기 — 「자동으로 나누기」를 누르면 서버가 아무것도 저장하지 않고 세울 것·지울 것을 돌려준다
- *     (`segmentation/auto` preview). 새 줄은 초록, 없어질 줄은 줄 그음. 체크로 빼거나 살린 뒤
- *     「저장」하면 한 번에 저장한다. 미리 보기 동안 줄 도구는 잠근다 — 고친 것이 미리 보기와 저장본
- *     어느 쪽에 들어가는지 헷갈리지 않게(Codex 지적 2026-12-01). 저장 때 서버가 지문(base)을 견주어
- *     그사이 바뀌었으면 거절한다.
+ * 두 가지 상태(D-168 — 옛 ③ 「후보 고르기」를 이 목록에 합쳤다):
+ *   평소 — 저장된 경계. 목록에서 고친 것(깊이·시작 줄·제목·지우기)은 바로 저장된다
+ *     (서버 `boundaries/batch`, 한 번 커밋). 이 파일이 그린다.
+ *   고르는 중 — 「자동으로 나누기」·「후보 보기」·「LLM에게 맡기기」·판정 모델의 결과가 이 자리에
+ *     펼쳐진다. 체크(☑)한 줄이 저장 뒤에 남을 경계다(저장된 경계의 체크를 빼면 지워진다). 위 막대의
+ *     「저장」 하나가 규칙과 경계를 함께 저장한다. 그리는 것·세는 것·저장은 composition-editor.js가
+ *     맡고(`compReviewFromAuto`·`_renderProposals`·`_planApply`·`_applyProposals`), 이 파일은 그동안
+ *     저장된 목록과 줄 도구를 감춘다 — 고친 것이 어느 쪽에 들어가는지 헷갈리지 않게
+ *     (Codex 지적 2026-12-01). 저장 때 서버가 지문(base)을 견주어 그사이 바뀌었으면 거절한다.
+ *
+ * 왜 체크 상태를 여기서 따로 들지 않는가: 예전 미리 보기는 《없어짐》 줄의 체크가 「지운다」였고
+ * ③은 체크를 빼야 지웠다 — 같은 화면에서 체크의 뜻이 반대였다. 상태를 한 곳(proposeState)에만 둔다.
  *
  * 손으로 넣은 경계는 자동 나누기·「처음부터 다시」가 지우지 않는다(사용자 결정 2026-12-01).
  */
@@ -26,8 +31,7 @@ const compListState = {
   anchorId: null, // Shift 범위 고르기의 기준
   loading: false,
   busy: false, // 저장 중 — 겹쳐 누르지 않게
-  preview: null, // 자동 나누기 미리 보기 응답 + 사람이 고친 체크
-  previewStale: false, // 미리 보기 뒤에 다른 길로 경계가 바뀌었다
+  review: false, // 고르는 중인가 — composition-editor.js가 compListSetReview로 알려 준다
 };
 
 /* ── 작은 도우미 ── */
@@ -85,10 +89,7 @@ async function compListLoad(force) {
   }
   const key = `${docId}|${partId}`;
   if (!force && key === compListState.key) return;
-  if (key !== compListState.key) {
-    compListState.selected.clear();
-    compListState.preview = null;
-  }
+  if (key !== compListState.key) compListState.selected.clear();
   compListState.key = key;
   compListState.loading = true;
   try {
@@ -111,16 +112,13 @@ async function compListLoad(force) {
 /* ── 그리기 ── */
 
 /**
- * 화면에 그릴 줄 목록. 미리 보기 중이면 지금 경계 + 새로 설 것을 자리순으로 섞는다.
- * 출력: [{type:"keep"|"new"|"drop", id?, title, level, page, line, offset, auto, on, idx?}]
+ * 화면에 그릴 줄 목록 — 저장된 경계를 자리순으로.
+ * 출력: [{id, title, level, page, line, offset, auto}]
  */
 function _clViewRows() {
-  const pv = compListState.preview;
   const out = compListState.rows.map((r) => {
     const st = r.start || {};
-    const dropped = pv && pv.dropIds.has(r.id);
     return {
-      type: dropped ? "drop" : "keep",
       id: r.id,
       title: r.title,
       level: Number(r.level) || 2,
@@ -128,26 +126,8 @@ function _clViewRows() {
       line: st.line,
       offset: st.offset || 0,
       auto: _clIsAuto(r),
-      on: dropped ? pv.dropOn.has(r.id) : true,
     };
   });
-  if (pv) {
-    pv.data.spans.forEach((s, idx) => {
-      if (pv.existingIdx.has(idx)) return;
-      const st = s.start || {};
-      out.push({
-        type: "new",
-        idx,
-        title: s.title,
-        level: Number(s.level) || 2,
-        page: st.page,
-        line: st.line_index,
-        offset: st.char_offset || 0,
-        auto: true,
-        on: !pv.newOff.has(idx),
-      });
-    });
-  }
   out.sort((a, b) =>
     _clCmp(_clPosKey(a.page, a.line, a.offset, a.level), _clPosKey(b.page, b.line, b.offset, b.level)),
   );
@@ -157,7 +137,6 @@ function _clViewRows() {
 function _clRender() {
   const box = document.getElementById("comp-list-rows");
   if (!box) return;
-  const pv = compListState.preview;
   const rows = _clViewRows();
   const stats = document.getElementById("comp-list-stats");
   if (stats) {
@@ -174,31 +153,23 @@ function _clRender() {
     const minLevel = Math.min(...rows.map((r) => r.level));
     box.innerHTML = rows
       .map((r) => {
-        const cls = ["comp-lrow", `is-${r.type}`];
-        if (r.type !== "new" && compListState.selected.has(r.id)) cls.push("is-selected");
-        if (!r.on) cls.push("is-off");
+        const cls = ["comp-lrow"];
+        if (compListState.selected.has(r.id)) cls.push("is-selected");
         const indent = Math.max(0, r.level - minLevel) * 16;
         const where = `${r.page}쪽 ${Number(r.line) + 1}줄${r.offset ? `·${r.offset}자` : ""}`;
-        const mark = r.type === "new" ? "새" : r.type === "drop" ? "없어짐" : r.auto ? "" : "손";
-        const check = pv && r.type !== "keep"
-          ? `<input type="checkbox" class="comp-lrow-check" ${r.on ? "checked" : ""} ` +
-            `title="${r.type === "new" ? "빼면 이 경계는 세우지 않습니다" : "빼면 이 경계를 지우지 않고 남깁니다"}">`
-          : "";
-        const tools = pv
-          ? ""
-          : '<span class="comp-lrow-tools">' +
-            '<button type="button" data-act="out" title="얕게(깊이 −1)">⇤</button>' +
-            '<button type="button" data-act="in" title="깊게(깊이 +1)">⇥</button>' +
-            '<button type="button" data-act="up" title="시작 줄을 한 줄 위로">▲</button>' +
-            '<button type="button" data-act="down" title="시작 줄을 한 줄 아래로">▼</button>' +
-            '<button type="button" data-act="rename" title="제목 고치기">✎</button>' +
-            '<button type="button" data-act="split" title="이 단위 《안》을 한 단 깊은 조각으로 나누기">✂</button>' +
-            '<button type="button" data-act="del" title="이 경계 지우기(앞 단위에 합쳐짐)">✕</button>' +
-            "</span>";
-        const data = r.type === "new" ? `data-idx="${r.idx}"` : `data-id="${_clEsc(r.id)}"`;
+        const mark = r.auto ? "" : "손";
+        const tools =
+          '<span class="comp-lrow-tools">' +
+          '<button type="button" data-act="out" title="얕게(깊이 −1)">⇤</button>' +
+          '<button type="button" data-act="in" title="깊게(깊이 +1)">⇥</button>' +
+          '<button type="button" data-act="up" title="시작 줄을 한 줄 위로">▲</button>' +
+          '<button type="button" data-act="down" title="시작 줄을 한 줄 아래로">▼</button>' +
+          '<button type="button" data-act="rename" title="제목 고치기">✎</button>' +
+          '<button type="button" data-act="split" title="이 단위 《안》을 한 단 깊은 조각으로 나누기">✂</button>' +
+          '<button type="button" data-act="del" title="이 경계 지우기(앞 단위에 합쳐짐)">✕</button>' +
+          "</span>";
         return (
-          `<div class="${cls.join(" ")}" ${data} data-page="${_clEsc(r.page)}" style="padding-left:${indent + 4}px">` +
-          check +
+          `<div class="${cls.join(" ")}" data-id="${_clEsc(r.id)}" data-page="${_clEsc(r.page)}" style="padding-left:${indent + 4}px">` +
           `<span class="comp-lrow-title">${_clEsc(r.title || "(제목 없음)")}</span>` +
           (mark ? `<span class="comp-lrow-mark">${mark}</span>` : "") +
           `<span class="comp-lrow-where">${where}</span>` +
@@ -211,34 +182,41 @@ function _clRender() {
   _clRenderBars();
 }
 
+/**
+ * 막대와 단추의 상태. 고르는 중이면 저장된 목록·줄 도구·경계 넣기를 감춘다 —
+ * 그 자리에 후보(`#comp-review`)가 펼쳐져 있고, 저장·취소 막대는 composition-editor.js가 채운다.
+ */
 function _clRenderBars() {
-  const pv = compListState.preview;
+  const review = compListState.review;
   const autoBtn = document.getElementById("comp-list-auto");
-  if (autoBtn) autoBtn.disabled = !!pv || compListState.busy;
-  const pbar = document.getElementById("comp-list-preview-bar");
-  if (pbar) {
-    pbar.hidden = !pv;
-    if (pv) {
-      const nNew = pv.data.spans.length - pv.existingIdx.size;
-      const newOn = nNew - pv.newOff.size;
-      const dropOn = pv.dropOn.size;
-      const txt = document.getElementById("comp-list-preview-text");
-      if (txt) {
-        txt.textContent =
-          `미리 보기 — 새로 ${newOn}개 · 없어짐 ${dropOn}개 · 손으로 넣은 것 ${pv.data.manual_kept}개는 그대로` +
-          (compListState.previewStale ? " · ⚠ 그사이 경계가 바뀌었습니다. 취소하고 다시 나누세요" : "");
-      }
-      const save = document.getElementById("comp-list-save");
-      if (save) save.disabled = compListState.busy || compListState.previewStale || (newOn === 0 && dropOn === 0);
-    }
-  }
+  if (autoBtn) autoBtn.disabled = review || compListState.busy;
+  const resetBtn = document.getElementById("comp-list-reset");
+  if (resetBtn) resetBtn.disabled = review || compListState.busy;
+  const box = document.getElementById("comp-list-rows");
+  if (box) box.hidden = review;
+  const host = document.getElementById("comp-insert-host");
+  if (host) host.hidden = review;
+  const help = document.querySelector("#comp-list .comp-list-help");
+  if (help) help.hidden = review;
   const bbar = document.getElementById("comp-list-batch");
   if (bbar) {
     const n = compListState.selected.size;
-    bbar.hidden = !!pv || n < 2;
+    bbar.hidden = review || n < 2;
     const cnt = document.getElementById("comp-list-batch-count");
     if (cnt) cnt.textContent = `고른 ${n}개`;
   }
+}
+
+/**
+ * 고르는 중을 켜고 끈다 — composition-editor.js(`_enterReview`·`_exitReview`)가 부른다.
+ * 켜는 동안에는 줄 도구로 저장본을 고칠 수 없다(고른 줄도 푼다).
+ */
+// eslint-disable-next-line no-unused-vars
+function compListSetReview(on) {
+  if (compListState.review === !!on) return;
+  compListState.review = !!on;
+  if (on) compListState.selected.clear();
+  _clRender();
 }
 
 /* ── 고르기·이동 ── */
@@ -420,17 +398,22 @@ function _clOpenSplit(id) {
   _selectUnit(tb);
 }
 
-/* ── 자동으로 나누기 (미리 보기 → 저장) ── */
+/* ── 자동으로 나누기 (고르는 중 → 저장) ── */
 
+/**
+ * 서버에 자동 나누기를 미리 보게 하고(`segmentation/auto` preview — 아무것도 저장하지 않는다)
+ * 그 결과를 목록 자리에 펼친다. 응답은 `segmentation/propose`와 같은 모양이라(D-168) 고르는 일은
+ * 「후보 보기」와 같은 줄·같은 도구로 한다. 저장은 위 막대의 「저장」.
+ */
 async function _clAutoPreview() {
-  if (compListState.preview || compListState.busy) return;
+  if (compListState.review || compListState.busy) return;
   const { partId } = viewerState;
   compListState.busy = true;
   _clRenderBars();
   const btn = document.getElementById("comp-list-auto");
   if (btn) btn.textContent = "나누는 중…";
   try {
-    // 목차 설정은 옛 ② 칸을 그대로 따른다(3단계에서 「나누는 방식」 안으로 옮긴다)
+    // 목차 설정은 「규칙·목차」의 목차 줄을 그대로 따른다
     const useTocEl = document.getElementById("comp-toc-use");
     const body = { part_id: partId, preview: true, use_toc: useTocEl ? useTocEl.checked : true };
     if (typeof _tocPagesFromInput === "function") {
@@ -447,30 +430,17 @@ async function _clAutoPreview() {
       _clToast(data.error || "자동으로 나누지 못했습니다.", "error");
       return;
     }
-    const live = new Set(
-      compListState.rows.map((r) => {
-        const st = r.start || {};
-        return _clPosKey(st.page, st.line, st.offset, r.level).join(",");
-      }),
-    );
-    const existingIdx = new Set();
-    data.spans.forEach((s, i) => {
-      const st = s.start || {};
-      if (live.has(_clPosKey(st.page, st.line_index, st.char_offset, s.level).join(","))) existingIdx.add(i);
-    });
-    const dropIds = new Set((data.drop || []).map((d) => d.id));
-    compListState.preview = { data, existingIdx, dropIds, dropOn: new Set(dropIds), newOff: new Set() };
-    compListState.previewStale = false;
-    compListState.selected.clear();
     if (data.pages_with_text != null && data.pages_total && data.pages_with_text < data.pages_total) {
       _clToast(
         `확정본이 있는 쪽은 ${data.pages_with_text}/${data.pages_total}쪽입니다 — 나머지 쪽은 나누지 못했습니다.`,
         "warning",
       );
     }
-    if (!data.spans.length && !dropIds.size) {
-      _clToast("나눌 자리를 찾지 못했습니다. 「나누는 방식」에서 규칙을 알려 주세요.", "warning");
+    if (!(data.spans || []).length && !(data.drop || []).length) {
+      _clToast("나눌 자리를 찾지 못했습니다. 「규칙·목차」에서 규칙을 알려 주세요.", "warning");
     }
+    compListState.busy = false;
+    await compReviewFromAuto(data);
   } catch (e) {
     _clToast(`자동으로 나누지 못했습니다: ${e.message}`, "error");
   } finally {
@@ -480,71 +450,10 @@ async function _clAutoPreview() {
   }
 }
 
-function _clCancelPreview() {
-  compListState.preview = null;
-  compListState.previewStale = false;
-  _clRender();
-}
-
-/**
- * 미리 보기를 저장한다.
- * 세울 것 = 체크가 남은 새 줄 + 이미 있는 줄(다시 보내도 같은 경계라 아무 일 없다).
- * 지울 것 = 체크가 남은 《없어짐》 줄만(replace="listed") — 손으로 넣은 것은 처음부터 목록에 없다.
- */
-async function _clSavePreview() {
-  const pv = compListState.preview;
-  if (!pv || compListState.busy) return;
-  const spans = pv.data.spans.filter((_s, i) => pv.existingIdx.has(i) || !pv.newOff.has(i));
-  const drop = [...pv.dropOn];
-  compListState.busy = true;
-  _clRenderBars();
-  let res;
-  let data = {};
-  try {
-    if (spans.length) {
-      const body = { part_id: viewerState.partId, spans, replace: "listed", drop, base: pv.data.base };
-      if (pv.data.suggested_rules) body.rules = pv.data.suggested_rules;
-      res = await fetch(_clUrl("/segmentation/apply"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } else {
-      // 세울 것이 하나도 없고 지우기만 남았다 — apply는 빈 구간을 받지 않으므로 일괄 지우기로
-      res = await fetch(_clUrl("/boundaries/batch"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          part_id: viewerState.partId,
-          base: pv.data.base,
-          ops: drop.map((id) => ({ op: "delete", id })),
-        }),
-      });
-    }
-    data = await res.json().catch(() => ({}));
-  } catch (e) {
-    data = { error: e.message };
-  } finally {
-    compListState.busy = false;
-  }
-  if (!res || !res.ok) {
-    if (res && res.status === 409) compListState.previewStale = true;
-    _clToast(data.error || "저장하지 못했습니다.", "error");
-    _clRender();
-    return;
-  }
-  const made = data.new != null ? data.new : 0;
-  const removed = data.removed != null ? data.removed : (data.deleted || []).length;
-  _clToast(`저장했습니다 — 새 경계 ${made}개, 지운 경계 ${removed}개`, "success");
-  compListState.preview = null;
-  if (data.rules && typeof _markRulesSaved === "function") _markRulesSaved(data.rules);
-  document.dispatchEvent(new CustomEvent("boundaries-changed"));
-}
-
 /* ── 처음부터 다시 ── */
 
 async function _clResetAuto() {
-  if (compListState.preview || compListState.busy) return;
+  if (compListState.review || compListState.busy) return;
   const nAuto = compListState.rows.filter(_clIsAuto).length;
   if (!nAuto) {
     _clToast("자동으로 생긴 경계가 없습니다.", "info");
@@ -583,19 +492,6 @@ function _clBind() {
   box.addEventListener("click", (ev) => {
     const rowEl = ev.target.closest(".comp-lrow");
     if (!rowEl) return;
-    const pv = compListState.preview;
-    if (ev.target.classList.contains("comp-lrow-check") && pv) {
-      if (rowEl.dataset.idx != null) {
-        const i = Number(rowEl.dataset.idx);
-        if (ev.target.checked) pv.newOff.delete(i);
-        else pv.newOff.add(i);
-      } else if (rowEl.dataset.id) {
-        if (ev.target.checked) pv.dropOn.add(rowEl.dataset.id);
-        else pv.dropOn.delete(rowEl.dataset.id);
-      }
-      _clRender();
-      return;
-    }
     if (ev.target.classList.contains("comp-lrow-rename")) return;
     const btn = ev.target.closest("button[data-act]");
     if (btn && rowEl.dataset.id) {
@@ -605,7 +501,7 @@ function _clBind() {
     }
     if (rowEl.dataset.id) {
       const row = _clRowById(rowEl.dataset.id);
-      if (!pv) _clSelect(rowEl.dataset.id, ev);
+      _clSelect(rowEl.dataset.id, ev);
       if (row) _clJump(row);
     } else {
       _clJumpPage(rowEl.dataset.page);
@@ -613,7 +509,7 @@ function _clBind() {
   });
   box.addEventListener("dblclick", (ev) => {
     const rowEl = ev.target.closest(".comp-lrow");
-    if (!rowEl || !rowEl.dataset.id || compListState.preview) return;
+    if (!rowEl || !rowEl.dataset.id || compListState.review) return;
     if (ev.target.closest(".comp-lrow-title")) _clStartRename(rowEl.dataset.id);
   });
   const on = (id, fn) => {
@@ -621,8 +517,7 @@ function _clBind() {
     if (el) el.addEventListener("click", fn);
   };
   on("comp-list-auto", _clAutoPreview);
-  on("comp-list-save", _clSavePreview);
-  on("comp-list-cancel", _clCancelPreview);
+  // 「저장」·「취소」는 composition-editor.js가 단다(_applyProposals·_exitReview) — 저장 자리는 하나다
   on("comp-list-reset", _clResetAuto);
   on("comp-list-batch-out", () => _clRowActionOnSelection("out"));
   on("comp-list-batch-in", () => _clRowActionOnSelection("in"));
@@ -638,10 +533,9 @@ function _clRowActionOnSelection(act) {
   if (first) _clRowAction(first.id, act);
 }
 
-// 다른 길(이미지 찍기·사이드바·옛 구역)로 경계가 바뀌면 다시 읽는다.
-// 미리 보기 중이면 미리 보기는 낡은 것이 된다 — 저장은 서버가 거절하므로 미리 알린다.
+// 다른 길(이미지 찍기·사이드바)로 경계가 바뀌면 다시 읽는다.
+// 고르는 중이었다면 펼친 후보가 낡았다는 표시는 composition-editor.js가 한다(같은 이벤트를 듣는다).
 document.addEventListener("boundaries-changed", () => {
-  if (compListState.preview && !compListState.busy) compListState.previewStale = true;
   compListLoad(true);
 });
 

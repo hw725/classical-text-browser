@@ -91,6 +91,10 @@ class SegmentationApplyRequest(BaseModel):
     # D-167: 미리 본 때의 지문(`segmentation/auto` preview가 준 `base`). 주면 저장 직전 지금의
     # 경계·규칙·확정본과 견주어 다르면 409로 거절한다 — 낡은 미리 보기로 남의 수정을 덮지 않게.
     base: str | None = None
+    # D-168: 저장된 경계의 깊이를 **제자리에서** 바꾼다({경계 id: 깊이}). 예전 ③은 깊이를 바꾼 행을
+    # 새 깊이의 구간으로만 보내서, 옛 깊이의 경계가 그대로 남고 새 경계가 하나 더 섰다. 지우고 새로
+    # 세우면 id가 바뀌어 그 단위에 단 표점·번역·주석이 길을 잃으므로 id를 지키며 깊이만 고친다.
+    levels: dict[str, int] | None = None
 
 
 class SegmentationAutoRequest(BaseModel):
@@ -139,9 +143,9 @@ class SegmentationWordsRequest(BaseModel):
     # 화면의 초안 규칙(아직 저장 안 된 체크 상태). 없으면 저장된 규칙 위에 얹는다(D-122).
     rules: dict | None = None
 
-
 class SegmentationSignalsLlmRequest(BaseModel):
     """4단 — LLM에 시작 표지의 공통점을 묻는 요청 (D-117). 저장하지 않는다."""
+
     # 해제는 문헌에 저장되지만, 화면에서 막 붙여 넣고 아직 저장하지 않았을 수 있다 —
     # 모달이 《해제 N자를 함께 보냅니다》라고 적으므로 온 것을 그대로 쓴다(없으면 저장본)
     reference_text: str | None = None
@@ -436,6 +440,22 @@ def _replace_boundaries(data: dict, spans, mode: str, drop_ids=None) -> int:
     return removed
 
 
+def _relevel_boundaries(data: dict, levels: dict | None) -> int:
+    """살아 있는 경계의 깊이를 제자리에서 바꾼다(D-168). 바뀐 수를 돌려준다. id는 그대로다."""
+    if not levels:
+        return 0
+    changed = 0
+    for b in data.get("boundaries") or []:
+        want = levels.get(b.get("id"))
+        if want is None or not _live(b):
+            continue
+        want = max(1, int(want))
+        if int(b.get("level") or 2) != want:
+            b["level"] = want
+            changed += 1
+    return changed
+
+
 def _composition_base(data: dict, rules, page_texts: dict) -> str:
     """편성 상태의 지문 (D-167) — 살아 있는 경계·저장된 규칙·확정본(L4) 쪽 텍스트의 해시.
 
@@ -576,6 +596,12 @@ async def api_segmentation_propose(doc_id: str, body: SegmentationProposeRequest
             {"error": "확정 텍스트(L4)가 있는 쪽이 없습니다. OCR·교정을 먼저 하세요."},
             status_code=400,
         )
+    # 지문(D-168): 후보를 본 때의 경계·저장된 규칙·확정본. 화면이 저장할 때 apply의 base로
+    # 돌려보내면 그사이 바뀐 것을 잡는다. 지문은 권 전체로 재므로(apply가 그렇게 견준다) 쪽을
+    # 골라 물었으면 다시 읽고, 아래에서 목차 쪽을 빼기 전에 잰다.
+    base = _current_base(
+        doc_path, doc_id, body.part_id, None, dict(page_texts) if body.pages is None else None
+    )
 
     # 목차 신호 (D-089): 목차 쪽은 본문 후보에서 빼고, 항목을 본문 행에 순서대로 대응시킨다.
     # 규칙의 signals.toc(D-122)가 꺼져 있으면 요청이 켜 달라고 해도 안 쓴다 — 「목차가 없다」는
@@ -606,7 +632,10 @@ async def api_segmentation_propose(doc_id: str, body: SegmentationProposeRequest
         else:
             toc_pages = detect_toc_pages(page_lines, rules["max_title_chars"])
             entries = extract_toc_entries_rule(page_lines, toc_pages) if toc_pages else []
-        if entries:
+        # 목차 쪽이 잡혔으면 항목을 하나도 못 읽었어도 그 쪽은 본문 후보에서 뺀다(D-168).
+        # 예전에는 항목이 있을 때만 뺐고 `segmentation/auto`는 늘 뺐다 — 같은 책에서 두 길의
+        # 후보가 달랐다(목차 쪽의 줄이 후보로 올라왔다).
+        if entries or toc_pages:
             body_lines = [ln for ln in lines if ln.page not in set(toc_pages)]
             matches, unmatched = align_toc_to_body(entries, body_lines)
             toc_matches = [m.to_dict() for m in matches]
@@ -635,6 +664,7 @@ async def api_segmentation_propose(doc_id: str, body: SegmentationProposeRequest
     ]
     result["pages"] = sorted(page_texts)
     result["toc"] = toc_info
+    result["base"] = base
     return result
 
 
@@ -1318,11 +1348,23 @@ async def api_segmentation_apply(doc_id: str, body: SegmentationApplyRequest):
     doc_path, err = _doc(doc_id)
     if err is not None:
         return err
-    if not body.spans:
+    # 세울 구간이 없어도 되는 것은 《지목한 것만 지운다》(listed)일 때뿐이다(D-168) — 지우기만
+    # 하거나 규칙만 저장하는 것도 편성 목록의 저장 하나로 간다. 다른 replace 값은 구간이 없으면
+    # 《제안에서 온 경계를 전부 지운다》가 되므로 받지 않는다.
+    if not body.spans and not (
+        body.replace == "listed" and (body.drop or body.levels or body.rules is not None)
+    ):
         return JSONResponse({"error": "적용할 구간이 없습니다."}, status_code=400)
     if body.dry_run:
         # 확인창의 숫자 — 《지금 경계 중 M개를 지운다》는 실제 대상 수여야 한다(Codex 지적).
         data = load_doc_boundaries(doc_path, doc_id, body.part_id)
+        # 낡은 목록으로 센 숫자를 확인창에 보이지 않는다(D-168) — 저장과 같은 지문 확인
+        if (
+            body.base is not None
+            and _current_base(doc_path, doc_id, body.part_id, data, None) != body.base
+        ):
+            return _stale_response()
+        releveled = _relevel_boundaries(data, body.levels)
         # 이미 같은 자리·층위에 살아 있는 경계는 《세우는》 것이 아니다 — 확인창은 새로 서는 수만
         # 말한다
         live_keys = {_boundary_key(b) for b in data.get("boundaries") or [] if _live(b)}
@@ -1333,6 +1375,7 @@ async def api_segmentation_apply(doc_id: str, body: SegmentationApplyRequest):
             "would_create": would_create,
             "existing": len(body.spans) - would_create,
             "removed": removed,
+            "releveled": releveled,
             "dry_run": True,
         }
 
@@ -1346,6 +1389,8 @@ async def api_segmentation_apply(doc_id: str, body: SegmentationApplyRequest):
         full_texts = page_texts if body.pages is None else None
         if _current_base(doc_path, doc_id, body.part_id, data, full_texts) != body.base:
             return _stale_response()
+    # 깊이를 먼저 고친다 — 그래야 같은 자리의 새 깊이 구간이 《이미 있는 경계》로 맞는다
+    releveled = _relevel_boundaries(data, body.levels)
     removed = _replace_boundaries(data, body.spans, body.replace, body.drop)
     created = []
     errors = []
@@ -1409,12 +1454,14 @@ async def api_segmentation_apply(doc_id: str, body: SegmentationApplyRequest):
             status_code=400,
         )
     git = None
-    if new_count or removed or role_changed:
+    if new_count or removed or role_changed or releveled:
         save_doc_boundaries(doc_path, data)
         git = git_commit_boundaries(
             doc_path,
             f"feat: 경계 제안 적용 — 새 경계 {new_count}개(구간 {len(created)}), "
-            f"바꿔치기로 {removed}개 제거 (D-088·D-092)",
+            f"바꿔치기로 {removed}개 제거"
+            + (f", 깊이 {releveled}개 바꿈" if releveled else "")
+            + " (D-088·D-092)",
         )
     # 규칙은 경계를 쓴 **뒤에** 저장한다 — 경계가 실패하면 규칙도 저장되지 않는다(D-122)
     rules_saved = None
@@ -1429,6 +1476,7 @@ async def api_segmentation_apply(doc_id: str, body: SegmentationApplyRequest):
         "new": new_count,
         "removed": removed,
         "role_changed": role_changed,
+        "releveled": releveled,
         "errors": errors,
         "git": git,
         "rules": rules_saved,
@@ -1466,6 +1514,7 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
         detect_toc_pages,
         extract_toc_entries_llm,
         extract_toc_entries_rule,
+        locate_title,
     )
 
     doc_path, err = _doc(doc_id)
@@ -1531,6 +1580,7 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
     toc_matches = None
     unmatched = []
     toc_meta = None
+    toc_info = None  # `segmentation/propose`의 "toc"와 같은 모양(D-168) — 미리 보기만 쓴다
     if toc_pages:
         if use_llm_toc:
             entries, toc_meta = await extract_toc_entries_llm(
@@ -1547,6 +1597,17 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
         matches, un = align_toc_to_body(entries, body_lines)
         toc_matches = [m.to_dict() for m in matches]
         unmatched = [entries[i].to_dict() for i in un]
+        if body.preview:
+            toc_info = {
+                "pages": toc_pages,
+                "entries": [e.to_dict() for e in entries],
+                "matches": toc_matches,
+                "unmatched": [
+                    entries[i].to_dict()
+                    | {"index": i, "near": locate_title(entries[i].title, body_lines)}
+                    for i in un
+                ],
+            }
         lines = body_lines
     result = propose_boundaries(lines, rules, toc_matches=toc_matches)
     toc_only = body.toc_only if body.toc_only is not None else bool(toc_matches)
@@ -1585,6 +1646,15 @@ async def api_segmentation_auto(doc_id: str, body: SegmentationAutoRequest):
             chosen=chosen,
             page_texts=page_texts,
             extra={
+                # 목록의 「고르는 중」 상태가 ③ 행을 그대로 그리는 데 쓰는 것(D-168) —
+                # `segmentation/propose`와 같은 이름·같은 모양이다
+                "lines": [
+                    {"page": ln.page, "line_index": ln.line_index, "text": ln.text} for ln in lines
+                ],
+                "pages": sorted(p for p in page_texts if p not in set(toc_pages)),
+                "toc": toc_info,
+                "stats": result.get("stats"),
+                "rules": result.get("rules"),
                 "toc_pages": toc_pages,
                 "toc_meta": toc_meta,
                 "llm_toc": bool(use_llm_toc),
@@ -1671,22 +1741,9 @@ def _auto_preview(
             int(p.get("char_offset") or 0),
             int(p.get("level") or 2),
         )
-        rows.append(
-            {
-                "title": p.get("title"),
-                "kind": p.get("kind") or "",
-                "level": int(p.get("level") or 2),
-                "role": p.get("role"),
-                "page": p["page"],
-                "line_index": p["line_index"],
-                "char_offset": p.get("char_offset") or 0,
-                "accepted": bool(p.get("accepted")),
-                "chosen": id(p) in chosen_ids,
-                "existing": key in live_keys,
-                "confidence": p.get("confidence"),
-                "reasons": p.get("reasons") or [],
-            }
-        )
+        # 후보는 `segmentation/propose`가 주는 것 그대로다(D-168 — 날짜·장소·억제·근거를
+        # 빠뜨리면 목록이 ③의 표지를 못 그린다). 미리 보기만의 두 칸(chosen·existing)을 얹는다.
+        rows.append({**p, "chosen": id(p) in chosen_ids, "existing": key in live_keys})
     would_create = sum(1 for s in spans if _span_key(s) not in live_keys)
     return {
         "preview": True,
