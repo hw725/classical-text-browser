@@ -127,3 +127,51 @@ def test_truncated_json_keeps_completed_items():
     whole = '{"annotations": [' + good + ", " + good + "]}"
     assert len(_parse_llm_annotations(whole)) == 2
     assert _parse_llm_annotations("아무 JSON도 없음") == []
+
+
+def test_merge_keeps_human_touched_dictionary():
+    """사람이 보았거나 손댄 주석의 사전은 사전 생성을 다시 돌려도 그대로다 — 확정만이 아니다."""
+    from core.annotation_dict_llm import human_touched, merge_annotations
+
+    def ann(ann_id, status, annotator, meaning="사람이 고친 뜻"):
+        return {
+            "id": ann_id,
+            "type": "term",
+            "content": {"label": "書", "description": "사람이 쓴 설명", "references": []},
+            "dictionary": {"headword": "書", "dictionary_meaning": meaning} if meaning else None,
+            "annotator": annotator,
+            "status": status,
+            "generation_history": [],
+        }
+
+    llm_made = {"type": "llm", "model": "m", "draft_id": "draft_1"}
+    edited = {"type": "llm", "model": "m", "draft_id": None}  # 고치면 초안 id가 떼어진다
+    human = {"type": "human", "model": None, "draft_id": None}
+    existing = [
+        ann("a_accepted", "accepted", llm_made),
+        ann("a_reviewed", "reviewed", llm_made),
+        ann("a_edited_draft", "draft", edited),
+        ann("a_human_draft", "draft", human),
+        ann("a_reviewed_empty", "reviewed", llm_made, meaning=None),
+        ann("a_untouched", "draft", llm_made),
+    ]
+    assert [human_touched(a) for a in existing] == [True, True, True, True, True, False]
+
+    def llm(ann_id):
+        new = ann(ann_id, "draft", {"type": "llm", "model": "m2", "draft_id": "draft_2"})
+        new["dictionary"]["dictionary_meaning"] = "LLM이 다시 쓴 뜻"
+        new["content"]["description"] = "LLM이 다시 쓴 설명"
+        new["generation_history"] = [{"stage": "from_both"}]
+        return new
+
+    out = {a["id"]: a for a in merge_annotations(existing, [llm(a["id"]) for a in existing], "s")}
+    for kept in ("a_accepted", "a_reviewed", "a_edited_draft", "a_human_draft"):
+        assert out[kept]["dictionary"]["dictionary_meaning"] == "사람이 고친 뜻", kept
+        assert out[kept]["content"]["description"] == "사람이 쓴 설명", kept
+        assert out[kept]["generation_history"], kept  # 제안은 이력에 남는다
+    # 사전 칸이 비어 있던 것은 채우되 설명·상태는 그대로
+    assert out["a_reviewed_empty"]["dictionary"]["dictionary_meaning"] == "LLM이 다시 쓴 뜻"
+    assert out["a_reviewed_empty"]["content"]["description"] == "사람이 쓴 설명"
+    assert out["a_reviewed_empty"]["status"] == "reviewed"
+    # 손대지 않은 LLM 초안만 새 결과로 바뀐다
+    assert out["a_untouched"]["dictionary"]["dictionary_meaning"] == "LLM이 다시 쓴 뜻"

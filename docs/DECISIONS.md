@@ -10196,4 +10196,12 @@ Grammar 아님 · 사전 뜻 있음, 표제어마다 가장 최근 확정)으로
 ② 《가장 최근에 고친 것》의 시각이 사전 가져오기 「덮어쓰기」와 화면 저장(annotator를 human으로 함께 보낸다)에서 찍히지
 않았다 — 둘 다 찍는다(LLM 단계 생성만 사람의 확정 시각을 그대로 둔다). ③ 일괄 생성 시험이 호출 글자 수만 세던 것을
 라우트를 실제로 돌려 저장된 사전 뜻을 보는 시험으로 바꿨다(`tests/test_annotation_router_merge.py::test_batch_reuses_confirmed_general_meaning`).
-남긴 것: 병합(`merge_annotations`)이 reviewed 주석의 사전을 LLM 결과로 바꾸는 것은 이번 변경 전부터의 동작이다(accepted만 지킨다).
+남긴 것으로 적었던 《병합이 reviewed 주석의 사전을 LLM 결과로 바꾼다》는 같은 날 고쳤다(아래).
+
+**사람이 손댄 주석은 사전 생성이 덮지 않는다(2026-12-02, 사용자 지적)**: `merge_annotations`는 accepted만 지켜, 검토(reviewed)만
+했거나 초안의 사전을 손으로 고치고 확정을 누르지 않은 주석은 사전 생성을 다시 돌리면 오류 없이 LLM의 것으로 바뀌었다.
+`annotation_dict_llm.human_touched` — 상태가 reviewed·accepted이거나, annotator가 human이거나, LLM 초안의 `draft_id`가 떼어진 것
+(사람이 고치면 `update_annotation`이 뗀다) — 이면 표제·설명·사전·유형을 그대로 두고, 사전 칸이 비어 있을 때만 채운다.
+다른 기사 풀이 재사용도 같은 판정을 쓴다. 대가: 손댄 주석의 사전을 LLM에게 다시 쓰게 하려면 사전 칸을 비워야 한다.
+옛 판이 `draft_id` 없이 저장한 LLM 주석도 《손댄 것》으로 읽혀 지켜진다 — 잃는 쪽보다 안 바뀌는 쪽을 골랐다.
+시험: `tests/test_annotation_dict_llm.py::test_merge_keeps_human_touched_dictionary`.
