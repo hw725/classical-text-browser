@@ -250,7 +250,7 @@ src/app/
   SikuRoBERTa 표점 Docker는 2026-12-01부터 시작 때 띄우지 않는다 — 표점 탭의 첫 외부 표점 호출이
   `POST /api/llm/punctuation/external/start`(`core/punct_service.py`)로 켠다(`PUNCT_AUTO_START=1`이면 예전처럼 시작 때).
 - 프론트(static/)가 약 4.7만 줄 — index.html 약 5.1천 줄 단일 파일, workspace.css 약 8.2천 줄,
-  JS 36개(약 3.3만 줄). 테스트 143파일 — 그중 화면 JS를 node로 돌리는 것(`tests/js_harness.py`)은
+  JS 36개(약 3.3만 줄). 테스트 144파일 — 그중 화면 JS를 node로 돌리는 것(`tests/js_harness.py`)은
   `tests/test_annotation_editor_js.py`(2026-09-16 Codex 교차검증 반영 때 처음)·
   `tests/test_entity_manager_js.py`(D-128)·`tests/test_structure_jev.py`·
   `tests/test_read_path_writes.py`(화면을 열기만 해도 쓰던 것, 2026-09-30)·

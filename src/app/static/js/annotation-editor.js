@@ -2375,7 +2375,8 @@ async function _generateDictBatch() {
 
     const result = await resp.json();
     _showSaveStatus(
-      `일괄 생성 완료: ${result.pages_processed}페이지, ${result.total_annotations}개 항목`,
+      `일괄 생성 완료: ${result.pages_processed}페이지, ${result.total_annotations}개 항목` +
+        (result.reused_terms ? ` · 다른 기사에서 확정한 풀이 ${result.reused_terms}개를 그대로 썼습니다` : ""),
     );
 
     // 현재 블록 갱신

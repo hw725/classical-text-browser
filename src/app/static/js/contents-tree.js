@@ -228,7 +228,7 @@ function _rowTitle(block, role) {
   const stale = block.anchor && block.anchor.status === "stale";
   return (
     `${seq}${block.preview}  (${block.char_count}자 · 깊이 ${level}${block.status ? ", " + block.status : ""})` +
-    (stale ? "\n⚠ 확정본이 바뀐 뒤 자리를 못 찾았습니다 — ▲▼로 옮겨 주세요" : "")
+    (stale ? "\n⚠ 확정본이 바뀐 뒤 자리를 못 찾았습니다 — 편성 탭 「경계 목록」의 ▲▼로 옮겨 주세요" : "")
   );
 }
 

@@ -12,6 +12,7 @@ v2 추가 기능:
 
 import json
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from jsonschema import validate
@@ -232,9 +233,23 @@ def add_annotation(data: dict, block_id: str, annotation: dict) -> dict:
             else:
                 annotation[key] = default_value
 
+    _stamp_review(annotation)
     block = _ensure_block(data, block_id)
     block["annotations"].append(annotation)
     return annotation
+
+
+def _stamp_review(annotation: dict, force: bool = False) -> None:
+    """사람이 본 주석(reviewed·accepted)에 본 시각을 적는다.
+
+    왜: 번역·사전 생성은 같은 말의 일반 풀이가 여럿이면 《가장 최근에 확정한 것》을 쓴다(D-169).
+    손으로 단 주석은 시각 없이 accepted로 저장되어 Draft를 확정한 풀이에 언제나 졌다.
+    force — 사람이 내용·사전을 고쳤을 때. 고친 것이 가장 최근 판단이다.
+    """
+    if annotation.get("status") in ("reviewed", "accepted") and (
+        force or not annotation.get("reviewed_at")
+    ):
+        annotation["reviewed_at"] = datetime.now().isoformat()
 
 
 def update_annotation(data: dict, block_id: str, annotation_id: str, updates: dict) -> dict | None:
@@ -261,6 +276,10 @@ def update_annotation(data: dict, block_id: str, annotation_id: str, updates: di
                 and isinstance(ann.get("annotator"), dict)
             ):
                 ann["annotator"]["draft_id"] = None
+            # 확정한 주석을 사람이 고치거나 지금 확정했으면 그 시각이 《가장 최근 확정》이다(D-169)
+            if "reviewed_at" not in updates and {"content", "dictionary", "status"} & set(updates):
+                by_llm = (updates.get("annotator") or {}).get("type") == "llm"
+                _stamp_review(ann, force=not by_llm)
             return ann
     return None
 
