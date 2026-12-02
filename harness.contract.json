@@ -577,8 +577,8 @@
   ],
   "approved": {
     "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-e74467c9",
-    "ts": "2026-12-02T18:47:39",
+    "request": "A-b27b9872",
+    "ts": "2026-12-02T20:15:36",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -593,7 +593,7 @@
       "tests/test_alignment_variant.py": "aa14282a2550328591899da558f81bdcdf797bc7df06e287af4b1a731f596fce",
       "tests/test_annotation.py": "8533345510f406ee6785b66abb2d8307b8e50d3c7a8a1b342952f4315b076595",
       "tests/test_annotation_dict_io.py": "47aa6501c3002c91b99f0c85cff86456f11cf37ca6249bc4b4270a98dc90b81f",
-      "tests/test_annotation_dict_llm.py": "c3d51c56e7b2b4ec0a653146de365cefccb885d24bbc683fe7965c71d1726a04",
+      "tests/test_annotation_dict_llm.py": "94271aef9fe91c6f9d085ec4782d995919a3cb3230a311c0a16d480e05d9a58f",
       "tests/test_annotation_dict_match.py": "0a0cd1b73d943f2c1dbe97885f2a1fcae33b4dd929bf52863f0bb2a9ea6203e3",
       "tests/test_annotation_editor_js.py": "90163871cc81dbe00752ae11018dd6b0e22578837ad720da62cb2287d29ff407",
       "tests/test_annotation_router_merge.py": "a3fada2a9e0f24b5fe2fe599c488c900eef63720d09211282944cd74dde88d53",
