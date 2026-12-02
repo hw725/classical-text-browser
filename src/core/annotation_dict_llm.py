@@ -313,6 +313,25 @@ def _build_annotation_from_raw(
 # ──────────────────────────────────────
 
 
+def human_touched(ann: dict) -> bool:
+    """사람이 보았거나 손댄 주석인가 — 그렇다면 LLM이 그 표제·설명·사전을 바꾸지 않는다.
+
+    셋 가운데 하나면 그렇다:
+    - 상태가 reviewed·accepted — 사람이 보았다.
+    - annotator.type이 human — 사람이 달았거나 들여왔다.
+    - annotator.draft_id가 비었다 — LLM 초안을 사람이 고치면 `core.annotation.update_annotation`이
+      초안 id를 뗀다. 상태는 draft 그대로라 상태만 보면 놓친다.
+    왜: 예전에는 accepted만 지켜, 검토만 했거나 고치고 확정을 누르지 않은 사전이 사전 생성을
+    다시 돌릴 때 오류 없이 LLM의 것으로 바뀌었다(2026-12-02 Codex 리뷰·사용자 지적).
+    """
+    if ann.get("status") in ("reviewed", "accepted"):
+        return True
+    who = ann.get("annotator")
+    if not isinstance(who, dict):
+        return True  # 누가 만들었는지 모르면 지키는 쪽으로
+    return who.get("type") == "human" or not who.get("draft_id")
+
+
 def merge_annotations(
     existing: list[dict],
     llm_results: list[dict],
@@ -324,7 +343,8 @@ def merge_annotations(
         2/3단계에서 LLM은 기존 항목의 id를 유지하면서 필드를 보강한다.
         id가 매칭되면 dictionary 필드를 업데이트하고 history에 추가.
         매칭되지 않는 새 항목은 리스트에 추가.
-        사람이 편집한(status=accepted) 항목은 덮어쓰지 않고 history에만 기록.
+        사람이 보았거나 손댄 항목(human_touched)은 덮어쓰지 않고 history에만 기록 —
+        사전 칸이 비어 있을 때만 채운다.
 
     입력:
         existing — 기존 annotation 목록.
@@ -343,8 +363,8 @@ def merge_annotations(
             # 매칭된 기존 항목 업데이트
             target_ann = existing_by_id[llm_id]
 
-            # 사람이 확정한 항목은 덮어쓰지 않음
-            if target_ann.get("status") == "accepted":
+            # 사람이 보았거나 손댄 항목은 덮어쓰지 않음(확정·검토·손으로 고친 초안)
+            if human_touched(target_ann):
                 # history에 LLM 제안 기록
                 if llm_ann.get("generation_history"):
                     target_ann.setdefault("generation_history", [])
