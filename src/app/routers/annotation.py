@@ -552,9 +552,9 @@ def _merge_generated_into_page(
         더 단순하다. 이 함수 안에 await를 넣게 되면 그때 (가)로 올린다.
     """
     # 다른 기사에서 이미 확정한 일반 풀이가 있는 말은 그 풀이를 쓴다(D-169 덧붙임)
-    reuse_shared_terms(interp_path, part_id, page_num, block_id, generated)
     fresh = load_annotations(interp_path, part_id, page_num)
     current = _get_block_annotations(fresh, block_id)
+    reuse_shared_terms(interp_path, part_id, page_num, block_id, generated, current)
     merged = merge_annotations(current, generated, stage)
     _set_block_annotations(fresh, block_id, merged)
     save_annotations(interp_path, part_id, page_num, fresh)
@@ -1279,7 +1279,12 @@ async def api_dict_generate_batch(
                 fresh = load_annotations(interp_path, part_id, page_num)
                 for block_id, generated in page_results.items():
                     total_results["reused_terms"] += reuse_shared_terms(
-                        interp_path, part_id, page_num, block_id, generated
+                        interp_path,
+                        part_id,
+                        page_num,
+                        block_id,
+                        generated,
+                        _get_block_annotations(fresh, block_id),
                     )
                     merged = merge_annotations(
                         _get_block_annotations(fresh, block_id), generated, "from_both"

@@ -27,6 +27,8 @@ import json
 import re
 from pathlib import Path
 
+from core.annotation_dict_llm import TYPE_FOR_CATEGORY
+
 # 다른 단위에서 넘겨받는 풀이의 상한 — 긴 기사에 흔한 말이 많아도 프롬프트가 원문보다 길어지지 않게
 SHARED_LIMIT = 40
 CONFIRMED_STATUSES = ("reviewed", "accepted")
@@ -159,7 +161,12 @@ REUSE_NOTE = (
 
 
 def reuse_shared_terms(
-    interp_path: str | Path, part_id: str, page: int, block_id: str, generated: list[dict]
+    interp_path: str | Path,
+    part_id: str,
+    page: int,
+    block_id: str,
+    generated: list[dict],
+    existing: list[dict] | None = None,
 ) -> int:
     """LLM이 방금 만든 사전 항목 중, 다른 단위에서 이미 확정한 일반 풀이가 있는 말은 그 풀이를 쓴다.
 
@@ -172,6 +179,8 @@ def reuse_shared_terms(
     더하지 않는다 — 옛 판이 새 파일을 못 읽게 된다). 상태는 그대로다: 가져온 것도 검토 전이다.
 
     입력: generated — 병합 전 LLM 항목(L7 형식). **제자리에서 고친다.**
+        existing — 그 단위에 지금 저장된 주석. 확정했고 사전이 이미 있는 주석은 병합이 LLM 항목을
+            버리므로(사람 것을 덮지 않는다) 고치지도 세지도 않는다.
     출력: 풀이를 가져다 쓴 항목 수.
     """
     heads = [
@@ -187,17 +196,24 @@ def reuse_shared_terms(
         Path(interp_path), part_id, page, block_id, "\n".join(heads), set(), limit=None
     )
     by_head = {r["headword"]: r for r in rows}
+    kept = {
+        e.get("id")
+        for e in existing or []
+        if e.get("status") == "accepted" and e.get("dictionary")
+    }
     used = 0
     for a in generated:
         d = a.get("dictionary") if isinstance(a, dict) else None
         row = by_head.get((d or {}).get("headword"))
-        if not row:
+        if not row or a.get("id") in kept:
             continue
         d["dictionary_meaning"] = row["meaning"]
         if row["reading"]:
             d["headword_reading"] = row["reading"]
-        if row["category"]:
+        if row["category"] and row["category"] != d.get("category"):
             d["category"] = row["category"]
+            # 주석 유형(색·필터)은 범주에서 정한다(D-019 덧붙임) — 범주만 바꾸면 옛 유형이 남는다
+            a["type"] = TYPE_FOR_CATEGORY.get(row["category"], "term")
         d["scope"] = "general"
         o = row["origin"]
         note = REUSE_NOTE.format(where=f"{o['part_id']} {o['page']}쪽")

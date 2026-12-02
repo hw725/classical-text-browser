@@ -10181,3 +10181,12 @@ Grammar 아님 · 사전 뜻 있음, 표제어마다 가장 최근 확정)으로
 
 시험: `tests/test_translation_terms_d169.py::test_dictionary_generation_reuses_confirmed_general_meaning`·
 `::test_generation_routes_apply_reuse_before_saving`. **실제 모델로 사전을 만들어 본 것은 아니다** — 저장 길에 가짜 항목을 넣어 쟀다.
+
+**문서 대조 검토에서 고친 것(2026-12-02)**: ① 손으로 단 주석은 `reviewed_at` 없이 accepted로 저장되어 《가장 최근 확정》
+비교에서 언제나 졌다 — `core.annotation`이 사람이 본 주석을 더하거나(시각이 없을 때) 내용·사전·상태를 고칠 때 시각을 찍는다.
+② 풀이를 가져오며 범주가 바뀌면 주석 유형도 범주에서 다시 정한다. ③ 확정했고 사전이 이미 있는 주석은 병합이 LLM 항목을
+버리므로 재사용 수에 세지 않는다. ④ 《가져온 것도 검토 전》은 새로 생긴 주석에만 맞다 — 이미 확정한 주석의 빈 사전 칸에
+들어간 풀이는 확정 상태 그대로다(이미 사람이 확정한 사전 뜻의 사본이라 그대로 두었다). 번역 탭 알림 줄의 실제 문구는
+《이 기사의 주석 사전 n개 · 검토 전 k개(참고) · 다른 기사에서 확정한 일반 풀이 m개》다(위 본문의 인용은 줄인 것).
+시험: `tests/test_translation_terms_d169.py::test_manual_confirmed_annotation_gets_review_stamp`·
+`::test_reuse_follows_category_and_skips_kept_dictionary`.

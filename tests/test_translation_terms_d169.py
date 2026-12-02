@@ -205,6 +205,54 @@ def test_generation_routes_apply_reuse_before_saving(tmp_path, monkeypatch):
     assert inspect.getsource(ann_router).count("reuse_shared_terms(") >= 2
 
 
+def test_manual_confirmed_annotation_gets_review_stamp():
+    """손으로 단 확정 주석에도 시각이 찍히고, 확정한 주석의 사전을 고치면 시각이 새로워진다."""
+    from core.annotation import add_annotation, update_annotation
+
+    data = {"part_id": "vol1", "page_number": 1, "blocks": []}
+    ann = add_annotation(
+        data,
+        "A",
+        {
+            "target": {"start": 0, "end": 1},
+            "type": "term",
+            "content": {"label": "x", "description": "", "references": []},
+            "status": "accepted",
+            "reviewed_at": None,
+        },
+    )
+    assert ann["reviewed_at"]
+    draft = add_annotation(data, "A", {"target": {"start": 1, "end": 2}, "type": "term"})
+    assert draft["status"] == "draft" and draft["reviewed_at"] is None
+    ann["reviewed_at"] = "2000-01-01T00:00:00"
+    update_annotation(data, "A", ann["id"], {"dictionary": {"headword": "x"}})
+    assert ann["reviewed_at"] > "2026"
+    # LLM 단계 생성(annotator를 직접 준다)은 사람의 확정 시각을 바꾸지 않는다
+    ann["reviewed_at"] = "2000-01-01T00:00:00"
+    update_annotation(
+        data, "A", ann["id"], {"dictionary": {"headword": "x"}, "annotator": {"type": "llm"}}
+    )
+    assert ann["reviewed_at"] == "2000-01-01T00:00:00"
+    update_annotation(data, "A", draft["id"], {"status": "accepted"})
+    assert draft["reviewed_at"]
+
+
+def test_reuse_follows_category_and_skips_kept_dictionary(tmp_path):
+    """가져온 범주가 다르면 유형도 따라가고, 확정·사전 있는 주석으로 갈 항목은 세지 않는다."""
+    interp = _library(tmp_path)
+    a = _ann("嗣後", status="draft", meaning="LLM 뜻")
+    a["dictionary"]["category"] = "Person"
+    a["type"] = "person"
+    b = _ann("嗣後", status="draft", meaning="LLM 뜻 2")
+    a["id"], b["id"] = "ann_0000a1", "ann_0000b2"
+    mine = {"headword": "嗣後", "dictionary_meaning": "사람 것"}
+    kept = dict(b, status="accepted", dictionary=mine)
+    used = reuse_shared_terms(interp, "vol1", 3, "B", [a, b], existing=[kept])
+    assert used == 1
+    assert a["dictionary"]["category"] == "Concept" and a["type"] == "term"
+    assert b["dictionary"]["dictionary_meaning"] == "LLM 뜻 2"
+
+
 SETUP = """
 const els = {};
 function el(id) { return (els[id] = els[id] || { id, textContent: "", title: "" }); }
