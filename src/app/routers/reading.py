@@ -165,6 +165,27 @@ class AiTranslationRequest(BaseModel):
     # 번역 탭 《참조 사전 → 적용》이 만든 문맥(다른 문헌에서 들여온 사전의 매칭 항목). 화면이
     # 적어 두기만 하고 보내지 않아 「적용」이 아무 효과가 없었다(B-018).
     reference_context: str | None = None
+    # True면 모델을 부르지 않고 《무엇이 실릴지》만 돌려준다(D-169) — 번역 탭이 단위를 열 때 묻는다.
+    dry_run: bool = False
+
+
+def _translation_terms(body: AiTranslationRequest) -> dict:
+    """이 요청에 실릴 용어 풀이 — 이 단위의 주석 사전 + 같은 문헌 다른 단위의 일반 풀이(D-169).
+
+    자리(해석 저장소·쪽·단위)가 없으면 빈 것을 돌려준다. 고르는 규칙은 core.translation_terms.
+    """
+    empty = {"confirmed": [], "drafts": [], "shared": []}
+    if not (body.interp_id and body.block_id and body.page):
+        return empty
+    try:
+        from core.translation_terms import collect_translation_terms
+
+        interp_path = require_repo_path("interpretations", body.interp_id)
+        return collect_translation_terms(
+            interp_path, body.part_id or "main", int(body.page), body.block_id, body.text
+        )
+    except Exception:  # noqa: BLE001 — 용어 풀이를 못 읽어도 번역은 된다
+        return empty
 
 
 def _translation_input(body: AiTranslationRequest) -> str:
@@ -182,43 +203,29 @@ def _translation_input(body: AiTranslationRequest) -> str:
         if ref
         else []
     )
-    if not (body.interp_id and body.block_id and body.page):
-        return "\n\n".join(ref_part + ["[원문]\n" + body.text]) if ref_part else body.text
-    try:
-        from core.annotation import load_annotations
+    from core.translation_terms import format_term_rows
 
-        interp_path = require_repo_path("interpretations", body.interp_id)
-        data = load_annotations(interp_path, body.part_id or "main", int(body.page))
-    except Exception:  # noqa: BLE001 — 용어 풀이를 못 읽어도 번역은 된다
-        data = {}
+    terms = _translation_terms(body)
     # 확정(reviewed·accepted)과 검토 전(draft)을 나눈다 — 사용자 지침은 《검토 완료된 용어사전》을
     # 우선하라는 것이다. 초안까지 《확정》이라 부르면 검토 전 풀이가 번역을 끌고 간다(Codex 지적).
-    confirmed, drafts = [], []
-    for blk in data.get("blocks") or []:
-        if blk.get("block_id") != body.block_id:
-            continue
-        for a in blk.get("annotations") or []:
-            d = a.get("dictionary") or {}
-            head = d.get("headword")
-            if not head or head not in body.text:
-                continue
-            reading = f"({d['headword_reading']})" if d.get("headword_reading") else ""
-            cat = f" [{d['category']}]" if d.get("category") else ""
-            meaning = d.get("contextual_meaning") or d.get("dictionary_meaning") or ""
-            row = f"- {head}{reading}{cat}: {meaning}"
-            (confirmed if a.get("status") in ("reviewed", "accepted") else drafts).append(row)
-    if not (confirmed or drafts or ref_part):
+    confirmed, drafts, shared = terms["confirmed"], terms["drafts"], terms["shared"]
+    if not (confirmed or drafts or shared or ref_part):
         return body.text
     parts = []
     if confirmed:
         parts.append(
-            "[확정 용어 풀이 — 번역은 이 풀이를 우선 따를 것]\n"
-            + "\n".join(dict.fromkeys(confirmed))
+            "[확정 용어 풀이 — 번역은 이 풀이를 우선 따를 것]\n" + format_term_rows(confirmed)
+        )
+    if shared:
+        # 한 단계 낮춘다 — 《일반 용법》이라는 표시(scope)는 LLM이 채운 값이라 틀릴 수 있다(D-169)
+        parts.append(
+            "[같은 문헌의 다른 기사에서 확정한 일반 풀이 — 이 문맥과 맞으면 따를 것]\n"
+            + format_term_rows(shared)
         )
     if drafts:
         parts.append(
             "[검토 전 용어 풀이 — 참고만 할 것, 원문과 맞지 않으면 따르지 말 것]\n"
-            + "\n".join(dict.fromkeys(drafts))
+            + format_term_rows(drafts)
         )
     parts += ref_part
     return "\n\n".join(parts) + "\n\n[원문]\n" + body.text
@@ -1137,8 +1144,10 @@ async def api_llm_translation(body: AiTranslationRequest):
     """AI 번역.
 
     입력: 원문 텍스트
-    출력: 한국어 번역 + 참고사항
+    출력: 한국어 번역 + 참고사항. dry_run이면 모델을 부르지 않고 실릴 용어 풀이만(D-169).
     """
+    if body.dry_run:
+        return {"dry_run": True, "terms": _translation_terms(body)}
     try:
         result = await _call_llm_text(
             "translation",

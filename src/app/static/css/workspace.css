@@ -8461,3 +8461,7 @@ select.prop-level { max-width: 4.6em; }
 .comp-list-more-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .comp-list-more-note { font-size: 10px; color: var(--text-muted, #777); }
 .comp-lrow-tools button[data-act="split"] { font-size: 10px; }
+
+/* 번역에 자동으로 실리는 용어 풀이 한 줄(D-169) */
+.trans-terms-note { font-size: 11px; color: var(--text-muted); margin-left: 6px; }
+.trans-terms-hint { font-size: 10px; font-weight: 400; color: var(--text-muted); margin-left: 6px; }

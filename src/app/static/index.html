@@ -2637,7 +2637,7 @@
               <button
                 id="trans-refdict-toggle"
                 class="text-btn"
-                title="참조 사전 사용 ON/OFF"
+                title="다른 문헌에서 들여온 사전을 골라 번역에 싣습니다. 이 문헌의 주석 사전은 켜지 않아도 자동으로 실립니다"
               >
                 참조 사전 ON
               </button>
@@ -2648,6 +2648,9 @@
               >
                 사전 관리
               </button>
+              <!-- 번역에 자동으로 실리는 용어 풀이(D-169) — 단위를 열 때 서버에 묻는다(모델은 부르지 않는다).
+                   이 줄이 없으면 《적용을 안 눌러서 안 실렸나》 하고 참조 사전을 다시 누르게 된다 -->
+              <span id="trans-terms-note" class="trans-terms-note"></span>
             </div>
 
             <!-- 참조 사전 매칭 패널 (토글 시 표시) -->
@@ -2656,7 +2659,7 @@
               class="trans-refdict-panel"
               style="display: none"
             >
-              <div class="props-section-title">참조 사전 매칭</div>
+              <div class="props-section-title">참조 사전 매칭 <span class="trans-terms-hint">다른 문헌의 사전용 — 이 문헌의 주석 사전은 누르지 않아도 실립니다</span></div>
               <div
                 id="trans-refdict-list"
                 class="trans-refdict-list"
@@ -2833,7 +2836,7 @@
               <button
                 id="ann-dict-to-translation-btn"
                 class="text-btn"
-                title="이 해석의 사전형 주석을 번역 탭 「참조 사전」에 바로 등록합니다(내려받기·다시 고르기 없이). 다시 누르면 같은 사전을 새것으로 바꿉니다"
+                title="이 해석의 사전형 주석을 번역 탭 「참조 사전」에 바로 등록합니다(내려받기·다시 고르기 없이). 다시 누르면 같은 사전을 새것으로 바꿉니다. 같은 문헌 안에서는 누를 필요가 없습니다 — 그 기사의 주석 사전과 다른 기사에서 확정한 일반 풀이는 번역에 자동으로 실립니다"
               >
                 번역에 보내기
               </button>

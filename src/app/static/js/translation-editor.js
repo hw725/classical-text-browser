@@ -302,6 +302,7 @@ async function _loadTranslationData() {
     _renderTransSourceText();
     _renderTransCards();
     _renderTransStatusSummary();
+    _loadTransTermsNote();
   } catch (e) {
     console.error("번역 데이터 로드 실패:", e);
   }
@@ -974,6 +975,62 @@ const refDictState = {
   matches: [],          // 매칭 결과
   selectedHeadwords: new Set(), // 사용자가 선택한 headword
 };
+
+
+/**
+ * 번역에 자동으로 실리는 용어 풀이를 한 줄로 알린다(D-169).
+ *
+ * 왜: 이 단위의 주석 사전과 같은 문헌 다른 기사에서 확정한 일반 풀이는 서버가 스스로 싣는다.
+ * 화면에 아무 표시가 없으면 《적용을 안 눌렀다》고 여겨 참조 사전을 다시 누르고 번역을 다시 돌린다.
+ * 서버의 번역 라우트에 dry_run으로 물어 같은 규칙으로 센다 — 모델은 부르지 않는다.
+ * 입력·출력: 없음(#trans-terms-note를 채운다). 실패하면 줄을 비운다.
+ */
+async function _loadTransTermsNote() {
+  const note = document.getElementById("trans-terms-note");
+  if (!note) return;
+  note.textContent = "";
+  note.title = "";
+  if (!interpState?.interpId || !transState.blockId || !transState.originalText) return;
+  const asked = transState.blockId;
+  try {
+    const res = await fetch("/api/llm/translation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: transState.originalText,
+        interp_id: interpState.interpId,
+        part_id: viewerState.partId || "main",
+        page: viewerState.pageNum,
+        block_id: _transApiBlockId(),
+        dry_run: true,
+      }),
+    });
+    if (!res.ok || transState.blockId !== asked) return; // 그사이 다른 기사로 옮겼으면 버린다
+    const t = (await res.json()).terms || {};
+    note.textContent = _transTermsText(t);
+    const names = (rows) => (rows || []).map((r) => r.headword).join(" · ");
+    note.title = [
+      t.confirmed?.length ? `이 기사(확정): ${names(t.confirmed)}` : "",
+      t.drafts?.length ? `이 기사(검토 전): ${names(t.drafts)}` : "",
+      t.shared?.length ? `다른 기사의 일반 풀이: ${names(t.shared)}` : "",
+    ].filter(Boolean).join("\n");
+  } catch {
+    /* 알림 한 줄이라 못 불러와도 번역은 된다 */
+  }
+}
+
+/** 실리는 풀이의 수를 한 문장으로. 입력: {confirmed, drafts, shared}. 출력: 문장(없으면 그렇다고 말한다). */
+function _transTermsText(t) {
+  const own = (t.confirmed || []).length;
+  const drafts = (t.drafts || []).length;
+  const shared = (t.shared || []).length;
+  if (!own && !drafts && !shared) return "자동으로 실리는 주석 사전이 없습니다";
+  const parts = [];
+  if (own) parts.push(`이 기사의 주석 사전 ${own}개`);
+  if (drafts) parts.push(`검토 전 ${drafts}개(참고)`);
+  if (shared) parts.push(`다른 기사에서 확정한 일반 풀이 ${shared}개`);
+  return `AI 번역에 자동으로 실립니다 — ${parts.join(" · ")}`;
+}
 
 
 function initRefDictUI() {
