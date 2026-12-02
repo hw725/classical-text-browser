@@ -2120,6 +2120,23 @@
                      contents-tree.js::mountBoundaryInsertBox가 채운다 -->
                 <div id="comp-insert-host" class="comp-insert-host"></div>
                 <div class="comp-list-help">줄을 누르면 그 쪽으로 갑니다 · Shift·Ctrl로 여러 줄 고르기 · 제목은 두 번 눌러 고치기</div>
+                <!-- LLM에게 맡기기 (2026-12-02 사용자 요청): 「나누는 방식」 ①·「더 묻기」에 있던 두 길을
+                     한 칸에 꺼내 둔다. 새 저장 길은 없다 — 결과는 아래 ②(규칙)·③(후보)에 서고 「적용」이 저장한다 -->
+                <details id="comp-llm-slot" class="comp-llm-slot">
+                  <summary title="규칙을 LLM이 찾게 하거나, 규칙을 말로 알려 주고 LLM이 나누게 합니다">LLM에게 맡기기 <span class="llm-tag">LLM</span></summary>
+                  <div class="comp-llm-slot-body">
+                    <textarea id="comp-llm-slot-say" rows="2"
+                      placeholder="(선택) 이 책이 어떻게 나뉘는지 아는 것 — 예: 글마다 ○ 뒤에 날짜가 온다 · 해제를 붙여 넣어도 됩니다"></textarea>
+                    <div class="comp-llm-slot-tools">
+                      <button id="comp-llm-slot-rules" class="text-btn text-btn-sm" type="button"
+                        title="표본을 보내 표제 어휘와 시작 표지를 찾게 합니다. 찾은 것은 ② 규칙 목록에 들어가고, 저장은 「후보 보기」→「적용」입니다">규칙 찾게 하기</button>
+                      <button id="comp-llm-slot-split" class="text-btn text-btn-sm" type="button"
+                        title="위에 쓴 것을 함께 보내고 권 전문을 읽혀 글이 시작하는 행을 고르게 합니다. 결과는 ③ 후보로 서고, 저장은 「적용」입니다">알려 주고 나누게 하기</button>
+                      <span id="comp-llm-slot-size" class="comp-list-more-note"></span>
+                    </div>
+                    <div id="comp-llm-slot-out" class="comp-list-more-note"></div>
+                  </div>
+                </details>
                 <details id="comp-list-more" class="comp-list-more">
                   <summary title="규칙·목차·말로 알려 주기·LLM 묻기·후보를 하나씩 고르기">나누는 방식</summary>
                   <div class="comp-list-more-body">

@@ -345,10 +345,18 @@ def merge_annotations(
 
             # 사람이 확정한 항목은 덮어쓰지 않음
             if target_ann.get("status") == "accepted":
-                # history에만 LLM 제안 기록
+                # history에 LLM 제안 기록
                 if llm_ann.get("generation_history"):
                     target_ann.setdefault("generation_history", [])
                     target_ann["generation_history"].extend(llm_ann["generation_history"])
+                # 사전 칸이 **비어 있으면** 채운다(2026-12-02). 확정은 표제·설명을 사람이 본 것이고
+                # 사전은 아직 없었다 — 채워도 사람이 쓴 것을 덮지 않는다. 예전에는 이력에만 넣어
+                # 「AI 태깅 → 확정 → 일괄 사전 생성」을 거친 주석이 전부 dictionary=null로 남았고
+                # 「번역에 보내기」가 《보낼 사전 항목이 없습니다》로 멈췄다. 표제·설명·유형·상태는
+                # 그대로 둔다. 사전이 이미 있으면(사람이 고쳤을 수 있다) 손대지 않는다.
+                if llm_ann.get("dictionary") and not target_ann.get("dictionary"):
+                    target_ann["dictionary"] = llm_ann["dictionary"]
+                    target_ann["current_stage"] = stage
                 continue
 
             # dictionary 필드 업데이트 — 범주가 바뀌면 type도 따라간다(⑧). type은 범주에서
