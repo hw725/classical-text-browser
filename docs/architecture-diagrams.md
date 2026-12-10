@@ -1,21 +1,26 @@
 # 아키텍처 다이어그램
 
-> **2026-07-26 v1.2.0(D-055 ~ D-069)에 맞춰 크게 갱신했고, 그 뒤 v1.4.3(D-139, 2026-10-11)까지 그림마다
-> 부분 갱신했다.** 그림 안의 《(v1.2.0)》 표지는 《그 판에서 들어온 것》이라는 뜻이다. Mermaid 문법으로 작성.
+> **2026-12-10: v1.5.0(D-169, 2026-12-02 · 커밋 e808326)의 코드와 대조해 다시 맞췄다.** 그 전에는 2026-07-26
+> v1.2.0(D-055 ~ D-069)에 맞춰 크게 갱신한 뒤 v1.4.3(D-139, 2026-10-11)까지 그림마다 부분 갱신한 상태였다.
+> 그림 안의 《(v1.2.0)》 표지는 《그 판에서 들어온 것》이라는 뜻이다. Mermaid 문법으로 작성.
 > GitHub, VSCode (Mermaid 확장), [Mermaid Live Editor](https://mermaid.live)에서 렌더링 가능.
 >
 > **구성**: 14개 다이어그램 — 데이터 모델·스키마(1·3·7), 시스템·모듈(2·8),
 > 처리 엔진(4·5), 워크플로우(6·12·13·14), 저장소·의존(9·10), 화면(11)
 >
-> **이번 판에서 손댄 곳**
+> **이번 판(v1.5.0 대조)에서 손댄 곳** — 앞선 판의 내역은 이 파일의 Git 이력에 있다
 >
 > | 다이어그램 | 무엇이 바뀌었나 |
 > |---|---|
-> | 6 · 11 · 13 | 추출 모드와 화면 구조 — 전면 개작. 13번은 새로 만든 것 |
-> | 1 · 5 · 9 · 10 | 텍스트 레이어 PDF 산출, 쪽 전면 1블록, 부분 재-OCR, 되돌리기 |
-> | 2 · 8 | 라우트 238개 · JS 모듈 36개 · API 캐시 금지 미들웨어 |
-> | 4 | LLM 사용량을 화면에 표시(D-056), LLM Vision OCR을 소비자로 추가 |
-> | 3 · 7 · 12 | **v1.3.0에서 바뀜** — 코어 엔티티가 6종으로(경계 목록 추가 D-092, Work 삭제 D-099), 경계 목록은 **원본 저장소**에 산다(D-097). 스키마 21개(v1.4.2에서 작업 계획 추가 — 강독 결과는 새 스키마 없이 기존 층에, D-131. LLM 연결 정의 설정 스키마 추가, D-157), L7 주석 4단계는 그대로 |
+> | 2 · 8 | 화면 모듈의 구성(수는 같고 일곱이 새로 들어옴 — 내용 트리·경계 목록·말로 지시·들이기/내보내기·LLM 연결·연결/업데이트·검증), 라우터별 라우트 수(library·documents·composition·reading), 이 PC 전용 미들웨어(D-153), 웹 판(`web/`)과 묶음 들이기 |
+> | 4 | 《5단 폴백》 → 연결 아홉과 「자동」 순서(D-154·D-157), Claude CLI 넘침분, 요청마다 받는 키(D-153) |
+> | 5 | NDLOCR-Lite 2.0.0·古典籍-Lite 1.4.3(D-150), 표 구조(D-151), 글자 상자(D-163), PaddleOCR 자식 프로세스(D-091), LLM 교정 패스(D-082) |
+> | 6 | 문헌 등록에 웹 판 묶음 들이기 |
+> | 7 | 설정 스키마(`llm_providers`)와 L2의 표(OcrTable)를 그림에 넣음 |
+> | 9 | 해석 저장소 층 폴더의 실제 이름, `read_plan/`·`variant_approvals.json` |
+> | 11 | 편성 탭 「경계 목록」(D-167·D-168), 사이드바 「내용」 트리(D-098), 설정 「LLM 연결」(D-157), 검증 패널(D-101) |
+> | 12 | 같은 말은 같은 사전 뜻(D-169) |
+> | 1 · 3 · 10 · 13 · 14 | 코드와 대조해 그대로 둠 |
 >
 > 그림과 코드가 어긋나면 **코드가 기준**이다.
 
@@ -116,11 +121,12 @@ flowchart TB
 ## 2. 전체 시스템 아키텍처
 
 프론트엔드(36개 JS 모듈) · 백엔드(FastAPI + 9 라우터, 라우트 238개) ·
-처리 엔진(OCR 6종 + LLM 5단 + 산출·검출 보조) · Git 저장소 · 외부 서비스.
+처리 엔진(OCR 6종 + LLM 연결 아홉 + 산출·검출 보조) · Git 저장소 · 외부 서비스 · 웹 판(`web/`).
 
 **여기서 읽어야 할 것**: 화면과 서버 사이에는 REST API 하나뿐이고 빌드 도구도
 프레임워크도 없다. v1.2.0에서 서버가 API 응답에 캐시 금지를 붙여
 「고쳤는데 화면이 그대로」를 원천 차단한다 — 호출부 47곳이 아니라 미들웨어 한 곳에서다(D-066).
+v1.5.0부터 서버는 **이 PC에서 온 요청만** 받는다(D-153) — 다른 기기·터널을 거친 요청은 화면까지 전부 거부한다.
 
 ```mermaid
 flowchart TB
@@ -139,6 +145,7 @@ flowchart TB
             TREE["sidebar-tree.js<br/>문헌/권/페이지 탐색"]
             DD["drag-drop.js<br/>파일 끌어다 놓기 · 첫 서고 자동 생성"]
             CD["create-document.js<br/>URL/파일에서 문헌 생성"]
+            CTR["contents-tree.js<br/>사이드바 「내용」 -- 문헌 > 권 > 단위 (D-098)"]
         end
         subgraph FE_SRC["원본 작업 (L1-L4)"]
             direction LR
@@ -147,6 +154,9 @@ flowchart TB
             TXE["text-editor.js<br/>L4 텍스트 편집"]
             BC["batch-correction.js<br/>일괄 이체자 교정"]
             COMP["composition-editor.js<br/>편성 — 권별 경계 목록"]
+            CLIST["composition-list.js<br/>편성 탭 「경계 목록」 하나 (D-167)"]
+            WORD["work-order.js<br/>말로 지시 · 자동 스캔 (D-131)"]
+            EXV["export-view.js<br/>교정 탭 들이기·내보내기 (D-132)"]
         end
         subgraph FE_EXT["추출 모드 전용 (v1.2.0)"]
             EXP["extract-panel.js<br/>진단 · 권 일괄 OCR · 쪽별 검수 · PDF 산출"]
@@ -174,6 +184,9 @@ flowchart TB
             RL["reader-line.js"]
             KLD["koten-layout-detector.js"]
             TOAST["toast.js"]
+            LLC["llm-connections.js<br/>설정 「LLM 연결」 (D-157)"]
+            SETUP["setup-panel.js<br/>연결·업데이트 (D-102)"]
+            VALP["validation-panel.js<br/>검증 결과 (D-101)"]
         end
     end
 
@@ -183,16 +196,16 @@ flowchart TB
         direction TB
         SRV["server.py<br/>앱 생성 + 라우터 마운트 + 캐시 금지"]
         ST["_state.py<br/>공유 상태 · 헬퍼 · LLM/OCR 캐시"]
-        MW["미들웨어<br/>API 응답에 Cache-Control no-store<br/>정적 파일에는 no-cache + ETag (D-066)"]
+        MW["미들웨어<br/>이 PC에서 온 요청만 받는다 · 요청 머리로 LLM 키 (D-153)<br/>경로·출처 검사 (request_guard.py) · 본문 크기 한도<br/>API 응답에 Cache-Control no-store<br/>정적 파일에는 no-cache + ETag (D-066)"]
         subgraph ROUTERS["9개 도메인 라우터 (라우트 238개)"]
             direction LR
-            R1["library <b>30</b>"]
-            R2["documents <b>48</b>"]
+            R1["library <b>31</b>"]
+            R2["documents <b>49</b>"]
             R3["interpretations <b>24</b>"]
-            R9["composition <b>20</b>"]
+            R9["composition <b>21</b>"]
             R4["llm_ocr <b>27</b>"]
             R5["alignment <b>20</b>"]
-            R6["reading <b>24</b>"]
+            R6["reading <b>25</b>"]
             R7["annotation <b>34</b>"]
             R8["version <b>7</b>"]
         end
@@ -204,18 +217,20 @@ flowchart TB
         direction LR
         subgraph OCR_ENG["OCR 엔진 (registry.py)"]
             O1["NDL古典籍OCR Full (TrOCR)"]
-            O2["NDL古典籍OCR-Lite (ONNX)"]
+            O2["NDL古典籍OCR-Lite 1.4.3 (ONNX)"]
             O6["みんなで翻刻OCR (honkoku)"]
-            O3["NDLOCR-Lite"]
+            O3["NDLOCR-Lite 2.0.0 · 표 구조"]
             O4["LLM Vision OCR"]
-            O5["PaddleOCR"]
+            O5["PaddleOCR (자식 프로세스)"]
         end
-        subgraph LLM_ENG["LLM 라우터 (router.py)"]
+        subgraph LLM_ENG["LLM 라우터 (router.py) -- 연결 아홉 · 「자동」 순서"]
             LR1["1. Ollama (텍스트·비전 kimi-k3:cloud)"]
-            LR2["2. OpenAI OAuth (gpt-6.1-sol · 추론 medium)"]
+            LR2["2. OpenAI OAuth (gpt-6.1-sol · 구독 한도)"]
+            LRC["Claude CLI -- OAuth가 넘칠 때만"]
             LR3["3. Gemini"]
             LR4["4. OpenAI"]
             LR5["5. Anthropic"]
+            LR6["OpenRouter · LM Studio · OpenAI 호환<br/>「자동」에 넣었을 때만 (D-154)"]
         end
         subgraph OUT_ENG["산출 · 보조 (v1.2.0)"]
             X1["export/text_layer_pdf.py<br/>검색되는 PDF 산출 + 다시 열어 재기"]
@@ -223,6 +238,8 @@ flowchart TB
             X3["ocr/full_page_block.py<br/>쪽 전면 1블록 L3 생성"]
             X4["ocr/layout_staleness.py<br/>다시 돌릴 쪽 판정"]
             X5["ocr/page_backup.py<br/>직전 상태 백업 (되돌리기)"]
+            X6["ocr/char_boxes.py<br/>글자 상자 -- 먹 분포로 (D-163)"]
+            X7["export/text_export.py · reading_note.py<br/>원문·노트 내보내기 (D-131)"]
         end
         subgraph ETC_ENG["기타"]
             JS_VAL["jsonschema 검증"]
@@ -234,7 +251,7 @@ flowchart TB
     subgraph EXT["외부 서비스"]
         EXT_LLM["OpenAI OAuth · Gemini · OpenAI · Anthropic"]
         EXT_OLL["Ollama Server"]
-        EXT_PUNCT["punctuation-service<br/>(SikuRoBERTa)"]
+        EXT_PUNCT["punctuation-service<br/>(SikuRoBERTa)<br/>표점 탭에서 처음 쓸 때 켠다 (D-166)"]
         EXT_GIT["GitHub · GitLab<br/>(백업/동기화)"]
         EXT_BIB["NDL · KORCIS<br/>(서지 API)"]
         EXT_JUDGE["판정 모델 -- LlmRouter 밖 (llm/jev.py 계열)<br/>OpenRouter decisions — 설정에서 고른 모델<br/>(직결은 추가 예정)"]
@@ -242,6 +259,13 @@ flowchart TB
 
     ENGINE -.-> EXT
 
+    subgraph WEB["웹 판 (web/ -- Netlify 정적 배포 · 서버 없음)"]
+        WEBAPP["ctblite -- 브라우저 안에서 읽는 OCR<br/>js/engine은 파이썬 엔진을 셈 단위까지 옮긴 것<br/>연결 정의는 로컬 앱의 사본 (sync_web_shared.py) · 판독 지시문도 로컬 앱 것을 옮김"]
+    end
+
+    WEB -->|"「로컬 앱으로 이어 작업」 zip<br/>core/web_import.py -- 새 형식 없이 L1~L4로(번역은 비고)"| BE
+
+    style WEB fill:#e0f2fe,stroke:#0369a1,stroke-width:2px
     style GIT fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
     style GIT_SRC fill:#fef3c7,stroke:#b45309
     style GIT_INT fill:#fef3c7,stroke:#b45309
@@ -265,6 +289,7 @@ flowchart TB
 - **앱**: 관계, 의미, 경고, UI → 만들어야 할 것
 - **원격 호스팅**: 백업, 동기화 → 교체 가능
 - **오프라인 퍼스트**: 핵심 작업(교정, 열람, 커밋)은 인터넷 없이 완전히 동작
+- **웹 판은 같은 저장소의 `web/`**: 서버 없이 브라우저에서 도는 별개 화면이다. 로컬 앱과는 내보낸 zip(`ctb-web-export`)으로만 이어진다 — 들이는 쪽은 `POST /api/documents/import-web-bundle`
 - **판정 모델은 LlmRouter 밖**: 확률만 답하는 판정 모델(본문·목차 텍스트 모델과 그 폴백, 자동 스캔 이미지 모델 — D-142)은 《프롬프트 → 글》 계약이 아니라 `llm/jev.py`의 `JevClient`를 물려받은 `OpenRouterModelClient`가 직접 부른다(D-129·D-142). 모델은 설정 ▸ 판정 모델에서 OpenRouter 목록으로 고르고, 키는 OpenRouter 하나다. TypeSafe·Perplexity·Cloudflare 직결은 추가 예정
 
 ---
@@ -319,34 +344,52 @@ flowchart TB
 
 ---
 
-## 4. LLM 5단 폴백 아키텍처
+## 4. LLM 연결과 「자동」 순서
 
 전체 프로젝트 공용 LLM 연동. `src/llm/router.py`가 단일 진입점.
-자동으로 1순위부터 시도, 실패 시 다음으로 폴백.
+연결 정의의 정본은 `src/llm/providers.json`(아홉, D-157)이고, 「자동」은 그 가운데 정해진 순서대로
+앞에서부터 시도해 실패하면 다음으로 넘어간다.
 
-**여기서 읽어야 할 것**: 순서는 로컬·구독 → 저렴 → 최후 폴백이다. 구독(OAuth)은 《무료》가 아니라 한도가 있는
-구독이다 — 화면도 그렇게 보인다(D-056).
-v1.2.0에서 달라진 것은 폴백 구조가 아니라 **투명성**이다 —
-어느 모델로 몇 번 불렀고 얼마가 나갔는지가 화면에 표시된다(D-056).
+**여기서 읽어야 할 것**: v1.4.3까지의 《5단 폴백》은 「자동」의 **기본 순서**로 남아 있다 — 로컬·구독 → 저렴 → 최후.
+달라진 것은 셋이다. 순서를 설정에서 바꾸고 넣고 뺄 수 있다(`LLM_AUTO_ORDER`, D-154·D-157).
+새 연결 셋(OpenRouter·LM Studio·OpenAI 호환)은 넣었을 때만 「자동」에 든다 — 사용자 모르게 경로·과금이 바뀌지 않게.
+키는 기본으로 브라우저에만 두고 요청마다 머리로 받는다(D-153). 구독(OAuth)은 《무료》가 아니라 한도가 있는
+구독이고(D-056), 한도가 넘치면 Claude CLI → Anthropic 차례로 먼저 넘긴다.
 
 ```mermaid
 flowchart TB
-    ENTRY["<b>src/llm/router.py</b><br/>LLMRouter -- 단일 진입점 · 자동 폴백"]
+    ENTRY["<b>src/llm/router.py</b><br/>LlmRouter -- 단일 진입점 · 「자동」 순서대로 시도"]
 
-    ENTRY -->|"시도"| TIER1
-
-    subgraph TIER1_GROUP["1순위: Ollama (로컬 서버 · 클라우드 모델은 구독 한도)"]
-        TIER1["127.0.0.1:11434 -- 텍스트·비전 kimi-k3:cloud"]
+    subgraph AUTO["「자동」의 기본 순서 -- 앞에서 실패하면 다음으로"]
+        direction TB
+        TIER1["<b>1. Ollama</b> (이 PC)<br/>127.0.0.1:11434 · 기본 kimi-k3:cloud (텍스트·비전) · 클라우드 모델은 구독 한도"]
+        TIER2["<b>2. OpenAI OAuth</b> (구독 로그인)<br/>start_server.bat/openai-oauth · 기본 gpt-6.1-sol · 구독 한도(《무료》 아님, D-056)"]
+        TIER3["<b>3. Gemini</b> (자사 API)<br/>기본 gemini-4-hydrogen · 저렴 · 비전 포함"]
+        TIER4["<b>4. OpenAI API</b> (자사 API)<br/>기본 gpt-6.1-terra · 중간 비용 · 비전 포함"]
+        TIER5["<b>5. Anthropic</b> (자사 API)<br/>기본 claude-sonnet-5-5 · 최후 폴백"]
+        TIER1 -->|"실패 시"| TIER2 -->|"실패 시"| TIER3 -->|"실패 시"| TIER4 -->|"실패 시"| TIER5
     end
 
-    TIER1_GROUP -->|"실패 시"| TIER2
-    TIER2["<b>2순위: OpenAI OAuth</b><br/>start_server.bat/openai-oauth · 구독 한도(《무료》 아님, D-056) · 비전 포함"]
-    TIER2 -->|"실패 시"| TIER3
-    TIER3["<b>3순위: Gemini (Google AI)</b><br/>GOOGLE_API_KEY · 저렴 · 비전 포함"]
-    TIER3 -->|"실패 시"| TIER4
-    TIER4["<b>4순위: OpenAI API</b><br/>OPENAI_API_KEY · 중간 비용 · 비전 포함"]
-    TIER4 -->|"실패 시"| TIER5
-    TIER5["<b>5순위: Anthropic (Claude)</b><br/>ANTHROPIC_API_KEY · 최후 폴백"]
+    OVER["<b>Claude CLI</b> (구독 로그인) -- 넘침분 전용<br/>OAuth의 남은 사용량이 예비분 이하·조회 실패·한도 오류일 때만<br/>그때는 Claude CLI → Anthropic을 앞으로 당긴다"]
+    TIER2 -.->|"한도가 넘치면"| OVER
+
+    subgraph OPT["「자동」에 넣었을 때만 (D-154) -- 쓸 모델을 직접 고른다"]
+        direction LR
+        OP1["OpenRouter (중계)"]
+        OP2["LM Studio (이 PC)"]
+        OP3["OpenAI 호환 주소"]
+    end
+
+    ORDER["<b>LLM_AUTO_ORDER</b> (서고 .env)<br/>설정 「LLM 연결」에서 순서를 옮기고 넣고 뺀다 (D-157)<br/>값이 없으면 기본 순서"]
+    ORDER --> AUTO
+    ORDER -.-> OPT
+
+    DEFS["<b>providers.json</b> -- 연결 정의 정본 (아홉, D-157)<br/>schemas/config/llm_providers.schema.json이 형식을 정한다<br/>웹 판은 사본에서 web: true인 넷만 (Gemini·OpenAI·Anthropic·OpenRouter)"]
+    KEYS["<b>키</b> (credentials.py · D-153)<br/>기본은 이 브라우저에만 -- 요청 머리 X-CTB-LLM-Credentials<br/>서고 .env 저장은 「고급」 · 둘 다 있으면 브라우저 키가 먼저"]
+    DEFS --> ENTRY
+    KEYS --> ENTRY
+    ENTRY -->|"시도"| AUTO
+    ENTRY -.-> OPT
 
     subgraph CONSUMERS["LLM 소비자 (src/ 아래 — 따로 적지 않은 것은 core/)"]
         direction LR
@@ -356,7 +399,7 @@ flowchart TB
         C4["annotation_llm.py<br/>L7 주석 자동생성"]
         C5["annotation_dict_llm.py<br/>L7 사전 생성"]
         C6["parsers/generic_llm·text_import/text_separator<br/>서지·원문 분리 보조"]
-        C7["ocr/llm_ocr_engine.py<br/>LLM Vision OCR"]
+        C7["ocr/llm_ocr_engine.py · correction_pass.py<br/>LLM Vision OCR · LLM 교정 패스"]
     end
 
     CONSUMERS --> ENTRY
@@ -368,10 +411,11 @@ flowchart TB
         CF1 --> CF2 --> CF3
     end
 
-    subgraph USAGE["사용량 추적 (D-056)"]
+    subgraph USAGE["투명성 (D-056)"]
         direction TB
         UT["usage_tracker.py<br/>토큰 · 비용 · 모델별 집계"]
         UT2["추출 패널에 표시<br/>어느 모델로 몇 번, 얼마"]
+        FB["fallback_notice.py<br/>앞 순위가 실패해 다음으로 넘어가면<br/>응답 머리에 실어 화면에 알린다"]
         UT --> UT2
     end
 
@@ -385,6 +429,11 @@ flowchart TB
     style TIER3 fill:#fff3e0,stroke:#e65100
     style TIER4 fill:#f3e5f5,stroke:#7b1fa2
     style TIER5 fill:#fce4ec,stroke:#c62828
+    style OVER fill:#e0f2fe,stroke:#0369a1,stroke-dasharray: 5 5
+    style OPT fill:#eceff1,stroke:#546e7a,stroke-dasharray: 5 5
+    style ORDER fill:#fef3c7,stroke:#b45309
+    style DEFS fill:#fef3c7,stroke:#b45309
+    style KEYS fill:#fef3c7,stroke:#b45309
     style CONSUMERS fill:#eceff1,stroke:#546e7a,stroke-width:2px
     style CONFIG fill:#e8f5e9,stroke:#2e7d32
     style CF1 fill:#fef3c7,stroke:#b45309
@@ -431,11 +480,11 @@ flowchart LR
     subgraph ENGINES["OCR 엔진 (우선순위순)"]
         direction TB
         E1["<b>1.</b> NDL古典籍OCR Full<br/><i>TrOCR · RTMDet · GPU 권장</i>"]
-        E2["<b>2.</b> NDL古典籍OCR-Lite<br/><i>ONNX 경량 · CPU 가능</i>"]
+        E2["<b>2.</b> NDL古典籍OCR-Lite 1.4.3<br/><i>ONNX 경량 · CPU 가능 (D-150)</i>"]
         E6["<b>2-1.</b> みんなで翻刻OCR<br/><i>くずし字 · ONNX · 오프라인 (D-124)</i>"]
-        E3["<b>3.</b> NDLOCR-Lite<br/><i>현대/인쇄 · ParseQ · DEIM</i>"]
+        E3["<b>3.</b> NDLOCR-Lite 2.0.0<br/><i>현대/인쇄 · ParseQ · DEIM<br/>행 길이에 맞는 인식 모델 · 표 구조 (D-150·D-151)</i>"]
         E4["<b>4.</b> LLM Vision OCR<br/><i>LLM 비전 모델 활용</i>"]
-        E5["<b>5.</b> PaddleOCR<br/><i>다국어 · 멀티라인</i>"]
+        E5["<b>5.</b> PaddleOCR<br/><i>다국어 · 멀티라인<br/>자식 프로세스로 돈다 -- torch와 한 프로세스 불가 (D-091)</i>"]
     end
 
     subgraph PIPELINE["파이프라인 (pipeline.py)"]
@@ -444,12 +493,14 @@ flowchart LR
         P2["전처리<br/>(BGR/RGB · 리사이즈)"]
         P3["글자 인식<br/>(엔진별 추론)"]
         P4["후처리<br/>(신뢰도 필터 · 좌표 매핑)"]
-        P1 --> P2 --> P3 --> P4
+        P5["글자 상자<br/>char_boxes.py -- 엔진이 준 상자 → 먹 분포 → 균등 분할 (D-163)"]
+        P1 --> P2 --> P3 --> P4 --> P5
     end
 
     subgraph OUTPUT["출력"]
         OUT1["<b>L2 OcrResult</b><br/>ocr_page.json"]
         OUT2["OcrLine → OcrCharacter<br/>char · bbox · confidence"]
+        OUT3["OcrTable<br/>표의 행·열·병합 칸 -- ndlocr_table.py (D-151)"]
     end
 
     subgraph ORDERING["읽기 순서"]
@@ -474,6 +525,18 @@ flowchart LR
     OUTPUT --- SAFE
     OUTPUT --> DOWN
 
+    subgraph LADDER["LLM 교정 패스 (correction_pass.py · D-082)"]
+        direction TB
+        LD1["1단계 교정 -- 블록 이미지 + 엔진 결과, 사고 끔"]
+        LD2["2단계 정밀 판독 -- 앞뒤 문맥, 사고 켬"]
+        LD3["3단계 사람"]
+        LD1 --> LD2 --> LD3
+    end
+    OUTPUT -.-> LADDER
+
+    FETCH["model_fetch.py<br/>모델은 태그에 고정 · 크기·SHA-256으로 판을 가린다"]
+    FETCH -.-> ENGINES
+
     style INPUT fill:#fff3e0,stroke:#e65100,stroke-width:2px
     style REGISTRY fill:#fff3e0,stroke:#e65100,stroke-width:2px
     style REG fill:#fef3c7,stroke:#b45309,stroke-width:2px
@@ -486,6 +549,7 @@ flowchart LR
     style SAFE fill:#eceff1,stroke:#546e7a,stroke-width:2px
     style DOWN fill:#fff3e0,stroke:#e65100,stroke-width:2px
     style DN1 fill:#fef3c7,stroke:#b45309,stroke-width:2px
+    style LADDER fill:#eceff1,stroke:#546e7a,stroke-width:2px
 ```
 
 ---
@@ -502,7 +566,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    START["<b>문헌 등록</b><br/>창에 파일 끌어다 놓기 · URL · 폴더<br/>또는 명령 한 줄 -- ctb ocr 논문.pdf"]
+    START["<b>문헌 등록</b><br/>창에 파일 끌어다 놓기 · URL · 폴더<br/>또는 명령 한 줄 -- ctb ocr 논문.pdf<br/>웹 판에서 내보낸 zip 들이기 (v1.5.0)"]
     BIBP["서지정보 파싱<br/>NDL · KORCIS · Archives.JP"]
     MODE{"작업 모드를 고른다<br/>문헌마다 기억된다"}
     START --> BIBP --> MODE
@@ -591,7 +655,7 @@ flowchart TB
         direction TB
         S_MAN["<b>manifest</b><br/><i>document_id, parts, completeness_status</i>"]
         S_BIB["<b>bibliography</b><br/><i>서지정보, raw_metadata, _mapping_info</i>"]
-        S_OCR["<b>ocr_page</b><br/><i>OcrResult · char, bbox, confidence</i>"]
+        S_OCR["<b>ocr_page</b><br/><i>OcrResult · char, bbox, confidence · OcrTable (D-151)</i>"]
         S_LAY["<b>layout_page</b><br/><i>LayoutBlock · block_id, bbox, reading_order</i>"]
         S_COR["<b>corrections</b><br/><i>Correction · type, original_ocr, corrected</i>"]
         S_IMP["<b>interp_manifest</b><br/><i>interpretation_id, source_document_id</i>"]
@@ -620,6 +684,10 @@ flowchart TB
 
     subgraph EXCHANGE["교환 형식 (1개)"]
         EX["<b>exchange</b><br/><i>단일 JSON 스냅샷 · 내보내기/가져오기</i>"]
+    end
+
+    subgraph CONFIG_SCHEMA["설정 (1개)"]
+        CFG["<b>llm_providers</b><br/><i>LLM 연결 정의 -- src/llm/providers.json의 형식 (D-157)</i>"]
     end
 
     S_LAY --> S_MAN
@@ -664,6 +732,7 @@ flowchart TB
 
 `server.py`(조립) → 9개 라우터 → `_state.py`(공유 상태) → core/llm/ocr/export 모듈.
 라우터 간 직접 import 금지. `_state.py`가 lazy import로 순환 방지.
+모듈 상자는 대표만 적는다 — 전부는 `docs/module-map.md`와 폴더를 본다(`src/core/`만 50개가 넘는다).
 
 **여기서 읽어야 할 것**: 새 기능은 새 라우터를 만들지 않고 기존 도메인 라우터에 붙었다.
 v1.2.0에서 늘어난 27개 라우트는 `documents`(텍스트 레이어 진단 · 가져오기 · PDF 산출 · 권 추가)와
@@ -674,17 +743,18 @@ flowchart TB
     subgraph APP["src/app/ -- API 레이어"]
         direction TB
         MAIN["__main__.py<br/>CLI 진입점"]
-        SRV["<b>server.py</b><br/>FastAPI 앱 생성 · 라우터 마운트 · 캐시 금지"]
+        SRV["<b>server.py</b><br/>FastAPI 앱 생성 · 라우터 마운트 · 미들웨어(이 PC 전용 · 캐시 금지)"]
+        GUARD["request_guard.py<br/>경로 탈출 · 다른 출처 요청 거르기 (D-153·D-155)"]
         STATE["<b>_state.py</b><br/>공유 상태, 헬퍼 · LLM 캐시, 토큰 계산"]
         subgraph ROUTERS["routers/ -- 9개 도메인 · 라우트 238개"]
             direction LR
-            R1["library <b>30</b>"]
-            R2["documents <b>48</b>"]
+            R1["library <b>31</b>"]
+            R2["documents <b>49</b>"]
             R3["interpretations <b>24</b>"]
-            R9["composition <b>20</b>"]
+            R9["composition <b>21</b>"]
             R4["llm_ocr <b>27</b>"]
             R5["alignment <b>20</b>"]
-            R6["reading <b>24</b>"]
+            R6["reading <b>25</b>"]
             R7["annotation <b>34</b>"]
             R8["version <b>7</b>"]
         end
@@ -710,21 +780,32 @@ flowchart TB
         CM10["alignment"]
         CM11["git_graph"]
         CM12["snapshot / snapshot_validator"]
-        CM13["backup"]
+        CM13["backup / recycle"]
+        CM14["boundaries / segmentation / toc<br/>structure_llm / rule_induction / rule_talk / rule_preview<br/><i>편성 -- 경계 목록</i>"]
+        CM15["read_plan / reading_ingest / page_survey<br/><i>말로 작업 지시 · 강독 결과 들이기</i>"]
+        CM16["web_import<br/><i>웹 판 묶음 들이기</i>"]
+        CM17["connectome / promotion / concept_scope"]
+        CM18["safe_path / url_guard / git_commit_guard"]
+        CM19["validation / punct_service / updater / env_doctor"]
     end
 
     subgraph LLM_MOD["src/llm/ -- LLM 통합"]
         direction TB
-        LM1["<b>router.py -- 5단 폴백</b>"]
+        LM1["<b>router.py -- 「자동」 순서</b>"]
         LM2["config.py"]
         LM3["draft.py"]
-        LM4["usage_tracker.py"]
+        LM4["usage_tracker.py / fallback_notice.py / oauth_quota.py"]
+        LM5["providers.json / provider_catalog.py<br/>연결 정의 정본 (D-157)"]
+        LM6["credentials.py<br/>요청마다 받는 키 (D-153)"]
+        LM7["jev / clef_cf / decider<br/>openrouter_decider / decision_models<br/><i>판정 모델 -- 라우터 밖</i>"]
         subgraph PROVIDERS["providers/"]
             LP1["ollama (텍스트·비전 kimi-k3:cloud)"]
             LP2["openai_oauth (gpt-6.1-sol)"]
             LP3["gemini"]
             LP4["openai"]
             LP5["anthropic"]
+            LP6["claude_cli (넘침분 전용)"]
+            LP7["openai_compat<br/>(openrouter · lmstudio · 호환 주소)"]
         end
     end
 
@@ -741,10 +822,16 @@ flowchart TB
         OM9["<b>layout_staleness.py</b> (v1.2.0)"]
         OM10["<b>page_backup.py</b> (v1.2.0)"]
         OM11["<b>line_detector.py</b> (v1.2.0)"]
+        OM12["honkoku (みんなで翻刻)"]
+        OM13["ndlocr_table.py · char_boxes.py (v1.5.0)"]
+        OM14["correction_pass.py · read_book.py"]
+        OM15["paddle_worker.py · model_fetch.py · ort_device.py"]
     end
 
     subgraph EXPORT_MOD["src/export/ -- 산출물 (v1.2.0)"]
         EM1["<b>text_layer_pdf.py</b><br/>검색되는 PDF 산출 + 다시 열어 재기"]
+        EM2["text_export.py<br/>판면 줄바꿈만 지운 원문 (D-131)"]
+        EM3["reading_note.py · note_template.py<br/>노트 조립 · 틀"]
     end
 
     subgraph MISC["기타 모듈"]
@@ -752,7 +839,7 @@ flowchart TB
         MI1["src/parsers/<br/>ndl, korcis, archives_jp,<br/>kyujanggak, kostma, jsg, generic_llm"]
         MI2["src/hwp/<br/>reader, text_cleaner"]
         MI3["src/text_import/<br/>pdf_extractor, text_separator"]
-        MI4["src/cli/<br/>ctb 진입점 · embed_folder<br/>models(모델 고르기) · config(기본값 기억)"]
+        MI4["src/cli/<br/>ctb 진입점 · embed_folder<br/>models(모델 고르기) · config(기본값 기억) · read_book(ctb read)"]
     end
 
     CORE_MOD --> LLM_MOD
@@ -805,6 +892,8 @@ flowchart TB
         SR_L4["L4_text/<br/>corrections JSON · 교정 텍스트"]
         SR_BIB["bibliography.json"]
         SR_BND["boundaries/{part}.json<br/>편성 경계 목록 (D-097)"]
+        SR_PLAN["read_plan/{part}.json<br/>작업 계획 (D-131)"]
+        SR_VAR["variant_approvals.json<br/>이체자 문헌별 승인"]
         SR_EXP["<b>exports/</b> (v1.2.0)<br/>텍스트 레이어 PDF -- 밖으로 내보내는 산출물"]
         SR_BAK["<b>.page_backup/</b> (v1.2.0)<br/>덮어쓰기 직전 L2 + L4 한 벌<br/><i>로컬 되돌리기 · Git 이력과 무관 · 한 세대만</i>"]
         SR_GIT["Git 이력: commit, diff, log"]
@@ -818,9 +907,10 @@ flowchart TB
         direction TB
         IA_MAN["interp_manifest.json -- interpreter: 김"]
         IA_DEP["<b>dependency.json -- base_commit 추적</b>"]
-        IA_L5["L5/<br/>punctuation, hyeonto"]
-        IA_L6["L6/<br/>translation"]
-        IA_L7["L7/<br/>annotation, citation"]
+        IA_L5["L5_reading/<br/>main_text · annotation -- 표점, 현토"]
+        IA_L6["L6_translation/<br/>main_text · annotation -- 번역"]
+        IA_L7["L7_annotation/<br/>주석, 인용마크"]
+        IA_L8["L8_external/"]
         IA_CORE["core/ -- Tag, Concept, Agent, Relation<br/><i>단위는 원본의 경계 목록에서 만든 읽기 보기</i>"]
     end
 
@@ -957,14 +1047,14 @@ flowchart TB
         subgraph LEFT["왼쪽: 액티비티 바 + 사이드바"]
             direction TB
             ACT["<b>액티비티 바</b><br/>아이콘으로 사이드바 패널 전환"]
-            A1["서고 브라우저 -- sidebar-tree.js<br/>문헌 · 권 · 쪽 트리 · 새 문헌 · 권 추가"]
+            A1["서고 브라우저 -- sidebar-tree.js<br/>문헌 · 권 · 쪽 트리 · 새 문헌 · 권 추가<br/>「내용」 트리 -- contents-tree.js · 문헌 > 권 > 단위 (D-098)<br/><i>「내용」·해석 목록은 추출 모드에서 숨음</i>"]
             A2["Git 이력 -- git-graph.js<br/><i>추출 모드에서 숨음</i>"]
-            A3["검증 결과<br/><i>추출 모드에서 숨음</i>"]
+            A3["검증 결과 -- validation-panel.js (D-101)<br/><i>추출 모드에서 숨음</i>"]
             A4["의존 추적 -- interpretation.js<br/>해석 저장소 목록 · dependency 상태<br/><i>추출 모드에서 숨음</i>"]
             A5["엔티티 -- entity-manager.js<br/><i>추출 모드에서 숨음</i>"]
             A6["비고 -- notes-panel.js<br/><i>추출 모드에서 숨음</i>"]
             A7["인용 양식 -- cite-format-manager.js<br/><i>추출 모드에서 숨음</i>"]
-            A8["설정 · 서지정보 · 테마<br/><i>원격 저장소 절만 추출 모드에서 숨음</i>"]
+            A8["설정 · 서지정보 · 테마<br/>「LLM 연결」 -- llm-connections.js (D-157) · 연결·업데이트 -- setup-panel.js<br/><i>원격 저장소 절만 추출 모드에서 숨음</i>"]
             ACT --> A1
             ACT --> A2
             ACT --> A3
@@ -983,8 +1073,8 @@ flowchart TB
         end
         subgraph RIGHT["오른쪽: 작업 패널 -- 탭으로 전환"]
             direction TB
-            TAB0["교정 -- correction-editor.js · text-editor.js"]
-            TAB1["편성 -- composition-editor.js"]
+            TAB0["교정 -- correction-editor.js · text-editor.js<br/>들이기·내보내기 -- export-view.js (D-132)"]
+            TAB1["편성 -- composition-editor.js · composition-list.js<br/>「경계 목록」 하나 + 접힌 칸 둘 (D-167·D-168)"]
             TAB2["표점 -- punctuation-editor.js"]
             TAB3["현토 -- hyeonto-editor.js"]
             TAB4["번역 -- translation-editor.js"]
@@ -1019,6 +1109,7 @@ flowchart TB
         P5["ocr-panel.js -- 쪽 단위 OCR 실행"]
         P6["batch-correction.js -- 일괄 교정"]
         P7["hwp-import.js -- D-037로 잠김"]
+        P8["work-order.js -- 말로 지시 · 자동 스캔 (D-131·D-132)"]
     end
 
     style TABS fill:#ffe0b2,stroke:#e65100,stroke-width:2px
@@ -1041,6 +1132,8 @@ flowchart TB
 ## 12. L7 주석 4단계 누적 생성 워크플로우
 
 annotation_page v2의 4단계 `current_stage` 전이. 각 단계마다 `generation_history`에 스냅샷 저장.
+v1.5.0: 같은 문헌의 다른 기사에서 이미 확정한 일반 풀이가 있으면 사전 뜻은 그것을 그대로 쓰고 문맥 뜻만 새로 쓴다(D-169).
+사람이 손댄 주석의 사전은 생성이 덮지 않는다.
 
 ```mermaid
 flowchart TB
