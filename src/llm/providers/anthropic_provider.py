@@ -81,6 +81,8 @@ class AnthropicProvider(BaseLlmProvider):
         {"name": "claude-sonnet-5-5", "vision": True, "cost": "medium"},
         {"name": "claude-haiku-5-5", "vision": True, "cost": "low"},
         {"name": "claude-opus-5-5", "vision": True, "cost": "high"},
+        {"name": "claude-opus-5-6", "vision": True, "cost": "high"},
+        {"name": "claude-sonnet-5-6", "vision": True, "cost": "medium"},
         {"name": "claude-fable-5-2", "vision": True, "cost": "high"},
         {"name": "claude-haiku-4-5-20251001", "vision": True, "cost": "low"},
         {"name": "claude-sonnet-5", "vision": True, "cost": "medium"},
@@ -95,6 +97,9 @@ class AnthropicProvider(BaseLlmProvider):
         "claude-sonnet-5-5": {"input": 0.002, "output": 0.01},
         "claude-haiku-5-5": {"input": 0.0001, "output": 0.0005},
         "claude-opus-5-5": {"input": 0.004, "output": 0.02},
+        # 5.6 두 모델은 5.5와 같은 값이다(2026-12-22 확인).
+        "claude-opus-5-6": {"input": 0.004, "output": 0.02},
+        "claude-sonnet-5-6": {"input": 0.002, "output": 0.01},
         "claude-fable-5-2": {"input": 0.008, "output": 0.04},
         "claude-sonnet-5": {"input": 0.002, "output": 0.01},
         "claude-opus-5": {"input": 0.005, "output": 0.025},
@@ -202,6 +207,18 @@ class AnthropicProvider(BaseLlmProvider):
 
         # 현행 모델은 사고가 기본으로 켜져 있어 첫 블록이 thinking일 수 있다 — text 블록만 고른다.
         text = self._text_from_content(response.content)
+        stop_reason = str(getattr(response, "stop_reason", "") or "")
+        # 이미지 경로·Gemini와 같은 규칙(D-083 원칙 3): JSON이 잘렸거나 비었으면 실패로 드러낸다.
+        # 사고를 끌 수 없는 모델(Opus 5.6 등)은 사고 토큰이 max_tokens를 먼저 써서 답이 잘리기 쉽다.
+        if response_format == "json" and stop_reason == "max_tokens":
+            raise LlmProviderError(
+                f"Anthropic JSON output {TRUNCATED_MARK} (stop_reason={stop_reason}, "
+                f"max_tokens={max_tokens})"
+            )
+        if response_format == "json" and not text.strip():
+            raise LlmProviderError(
+                f"Anthropic empty JSON output (stop_reason={stop_reason}, max_tokens={max_tokens})"
+            )
         tokens_in = response.usage.input_tokens
         tokens_out = response.usage.output_tokens
 
@@ -213,7 +230,7 @@ class AnthropicProvider(BaseLlmProvider):
             tokens_out=tokens_out,
             cost_usd=self._estimate_cost(selected_model, tokens_in, tokens_out),
             elapsed_sec=round(elapsed, 2),
-            raw={"id": response.id},
+            raw={"id": response.id, "stop_reason": stop_reason},
         )
 
     async def call_with_image(
@@ -363,7 +380,8 @@ class AnthropicProvider(BaseLlmProvider):
             effort를 따로 올려 보내지 않으므로(기본 high) 언제나 성립한다.
           - {"thinking": {"type": "disabled"}} — Haiku 5.5·Opus 5·Sonnet 5·4.x 세대.
             4.6 이하는 필드가 없어도 꺼져 있지만, 보내도 같은 뜻이라 표를 단순하게 둔다.
-          - {"output_config": {"effort": "low"}} — Opus 5.5·Fable·Mythos. 사고를 끌 수 없다
+          - {"output_config": {"effort": "low"}} — Opus 5.6·5.5, Sonnet 5.6, Fable, Mythos.
+            사고를 끌 수 없다
             (between_tools·disabled 모두 400). 깊이만 가장 낮게 줄인다.
           - {} — 표에 없는 이름. 끄는 값을 잘못 보내면 400으로 호출이 통째로 죽으므로,
             모르는 새 모델에는 모델 기본(대개 adaptive)을 그대로 두는 쪽이 덜 위험하다.

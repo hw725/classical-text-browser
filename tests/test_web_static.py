@@ -2412,7 +2412,7 @@ def test_web_anthropic_thinking_off_matches_local_table(tmp_path):
     table = [n for names in raw["models"].values() for n in names]
     near = [
         "claude-mythos-1", "claude-mythos-6", "claude-fable-6", "claude-fable-5-3",
-        "claude-opus-5-6", "claude-opus-4", "claude-opus-4-9", "claude-haiku-5",
+        "claude-opus-5-7", "claude-opus-4", "claude-opus-4-9", "claude-haiku-5",
         "claude-sonnet-4", "claude-sonnet-5-5-x", "claude-sonnet-5-55", "claude-mythos",
         "claude-3-5-sonnet-20241022", "gpt-6", "",
     ]
@@ -2431,7 +2431,7 @@ def test_web_anthropic_thinking_off_matches_local_table(tmp_path):
         if web != AnthropicProvider.thinking_off_config(n)
     ]
     assert not bad, bad
-    assert len(table) == 19
+    assert len(table) == 21
     assert all(AnthropicProvider.thinking_off_config(n) == {} for n in near)
 
 
