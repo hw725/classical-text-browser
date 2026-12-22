@@ -1,6 +1,5 @@
 {
-  "v": 2,
-  "intake": "approved",
+  "v": 3,
   "intent": {
     "purpose": {
       "text": "물리적 원본(PDF·이미지)과 디지털 텍스트의 연결이 끊어지지 않는, 사람과 LLM이 함께 고전 텍스트를 읽고 번역하고 연구하는 통합 작업 환경(AGENTS.md 첫머리). 포괄 하네스 v2 두 번째 파일럿",
@@ -49,7 +48,7 @@
     "*.sh",
     "pyproject.toml"
   ],
-  "sweep": {
+  "audit": {
     "required": false,
     "scope": [
       "*.bat",
@@ -576,9 +575,9 @@
     }
   ],
   "approved": {
-    "hash": "ec6b35d19648db762dc723348a1de93682f5a2ca2a8de9de7bb242284ec99665",
-    "request": "A-b27b9872",
-    "ts": "2026-12-02T20:15:36",
+    "hash": "e5e22d293a256557ebd4b5d64e681c3fa98d54841c5c6f0d8223f151cd3684ba",
+    "request": "G-20261222-181341-8e2ecc52",
+    "ts": "2026-12-22T18:15:46",
     "guards": {
       "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "tests/conftest.py": "dbec4faea91cdd536ed1b5a1d340b7758bf1f35d4ae73a04d57d64afe829bb99",
@@ -598,7 +597,7 @@
       "tests/test_annotation_editor_js.py": "90163871cc81dbe00752ae11018dd6b0e22578837ad720da62cb2287d29ff407",
       "tests/test_annotation_router_merge.py": "a3fada2a9e0f24b5fe2fe599c488c900eef63720d09211282944cd74dde88d53",
       "tests/test_annotation_router_part_and_type.py": "9946658d3b1a4f5d251d8db0c8fa14caedda603c396230afd3c0fd184f1a2931",
-      "tests/test_anthropic_thinking_off.py": "c936e0e9077f88ed5c30a275ec437cf07c580da8a3c9cbe9657211d96cdfcf0c",
+      "tests/test_anthropic_thinking_off.py": "efc7081d4e7e4ac582aae1e4bedbc437ceaad46957df87f9bfb4729ebc9d17f6",
       "tests/test_asset_detector.py": "6cc93862873d60ab79e36bf2178a4768233207d04abeebd8a6b5e2e22c0d87b6",
       "tests/test_atomic_write.py": "c849f851f2084763584adb1cdca85cce71e3577731b35b12cdbe44d6693b0dce",
       "tests/test_b085_1_line_detection_gpu.py": "9b607448bd99d495f9c08e8d1afe14702094d837b62fa6f36c2116125471cca8",
@@ -728,7 +727,7 @@
       "tests/test_variant_tiers.py": "55030247fe2432ea7439a739bc8ca1544a40104e5468588367fe4bef0ee7b0b8",
       "tests/test_vision_default_20261018.py": "286ca4b2c0aca64dc4f1c50c4644bcd01fcd14d9fc87386420a2958b3191d8e5",
       "tests/test_web_import.py": "b786c0b023f5ef73d8613c7577f1faf98dc97ff809a3aed7389bd4c8741c05c9",
-      "tests/test_web_static.py": "b7f0ce4bba68e32680789344a05e0f8f28e2bfa9533d5c59712536863a476dd2"
+      "tests/test_web_static.py": "20b7d226e81cd1731f396c6f22bbde39da5704dfb8e249005ea92b80b0a112fb"
     }
   }
 }

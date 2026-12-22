@@ -9555,6 +9555,9 @@ SSE·원격 403·전달 머리 403·다른 출처 403·무타입 415·`%5C`·`%2
 
 ## D-160: Anthropic 《사고 끔》을 모델마다 맞게 보낸다 — 필드를 빼는 것은 끄기가 아니다 (2026-11-30)
 
+> 2026-12-22 추가: Opus 5.6·Sonnet 5.6도 사고를 끌 수 없어 `effort_low`에 넣었다(웹 판 표도 같이). 텍스트 `call`도 이미지
+> 경로처럼 JSON이 잘리거나 비면 오류를 낸다. 기본 모델은 바꾸지 않았다.
+
 **상황.** D-159 5항은 《Anthropic은 고칠 분기가 없었다》고 적었지만, 그것은 사고 **켬**만 본 판단이었다.
 `_vision_create_kwargs`는 think=False/None이면 사고 설정을 아무것도 보내지 않았고, 텍스트 `call`은 아예 보내지 않았다.
 공식 사고 문서(platform.claude.com/docs/en/build-with-claude/thinking 「Configuring thinking」 표, 2026-11-30 확인)상

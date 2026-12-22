@@ -58,6 +58,8 @@ EXPECTED = [
     ("claude-mythos-5-1", EFFORT_LOW),
     ("claude-mythos-5", EFFORT_LOW),
     ("claude-mythos-preview", EFFORT_LOW),
+    ("claude-opus-5-6", EFFORT_LOW),
+    ("claude-sonnet-5-6", EFFORT_LOW),
 ]
 
 
@@ -178,3 +180,27 @@ def test_text_call_think_true_sends_no_off_config(monkeypatch):
     asyncio.run(prov.call("p", model="claude-sonnet-5-5", max_tokens=500, think=True))
     assert sink[0].get("thinking") != {"type": "between_tools"}
     assert "output_config" not in sink[0]
+
+
+@pytest.mark.parametrize("stop,text", [("max_tokens", '{"a": 1'), ("end_turn", "")])
+def test_text_json_truncated_or_empty_raises(monkeypatch, stop, text):
+    """JSON을 부탁한 텍스트 호출이 잘리거나 비면 이미지 경로처럼 오류로 드러낸다(D-083 원칙 3)."""
+    from llm.providers.base import LlmProviderError
+
+    prov = _provider_with_fake(monkeypatch, [])
+
+    async def create(self, **kwargs):
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=text)],
+            usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            model=kwargs["model"],
+            id="msg_fake",
+            stop_reason=stop,
+        )
+
+    monkeypatch.setattr(_FakeMessages, "create", create)
+    with pytest.raises(LlmProviderError):
+        asyncio.run(prov.call("p", model="claude-opus-5-6", response_format="json"))
+    if text:  # 글 답은 예전처럼 돌려주되 멈춘 까닭을 남긴다
+        out = asyncio.run(prov.call("p", model="claude-opus-5-6"))
+        assert out.text == text and out.raw["stop_reason"] == stop
